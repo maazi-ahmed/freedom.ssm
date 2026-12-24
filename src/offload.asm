@@ -97,6 +97,7 @@ opt_ngl         resq 1                  ; layers for graphics processors: a numb
 opt_dev         resq 1                  ; which ones
 opt_gpu_check   resd 1
 opt_gpu_list    resd 1
+opt_gpu_apart   resd 1                  ; for tests: memory of the devices is only reached with copies
 opt_gpu_times   resd 1
 
 section .mbss
