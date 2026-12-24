@@ -25,6 +25,7 @@ talk_arena      resb AR_size            ; the conversation in this window
 ct_text         resb VAL_size           ; the template
 thoughts_text   resb VAL_size           ; what thoughts_learn has got from it
 ct_typed        resd 1                  ; 1 = it wants content as [{"type": "text", "text": ...}]
+ct_refs         resd 1                  ; 1 = it knows {"type": "tool_reference", "name": ...} in the content: a tool that another tool has found
 ct_system       resd 1                  ; 1 = it knows system messages
 ct_developer    resd 1                  ; 1 = and messages of a developer
 ct_tools        resd 1                  ; 1 = it shows tools to the model
@@ -212,6 +213,8 @@ template_use:                           ; rdi, rsi = template -> ecx = 1; 0: it 
         mov     [ct_developer], ecx
         HAS_TEXT "[source_lang_code]"
         mov     [ct_langs], ecx
+        HAS_TEXT "tool_reference"
+        mov     [ct_refs], ecx
 
         ; is a message of the user written at all, and in which form?
         mov     dword [ct_typed], 0
@@ -779,8 +782,10 @@ fit_messages:
         je      .tools
         mov     rsi, rax
         call    guard_value
-        mov     rcx, rax
-        mov     r8, rdx
+        push    rdx
+        call    fit_tools
+        pop     r8
+        mov     ecx, V_LIST
 .tools:
         DICT_SET rbx, "tools"
 .ret:
@@ -788,6 +793,97 @@ fit_messages:
         ret
 .no_messages:
         DIE     "messages must be a list of objects with role and content"
+
+; rdx = LS of the tools: every one gets the members type and function (name, description, parameters) in this order
+fit_tools:
+        SAVE    rbx, r12, r13, r14
+        mov     rbx, [rdx+LS.at]
+        mov     r12d, [rdx+LS.n]
+.next:
+        dec     r12d
+        js      .done
+        mov     rsi, [rbx]
+        mov     rdx, [rbx+8]
+        add     rbx, 16
+        FIELD   "function"
+        cmp     eax, V_DICT
+        jne     .next
+        mov     r13, rdx
+        call    dict_new
+        mov     r14, rdx
+        lea     rdi, [.name]
+        xor     r8d, r8d                ; (V_UNDEF: not without one)
+        call    .member
+        lea     rdi, [.description]
+        mov     r8d, V_STR
+        call    .member
+        call    dict_new
+        mov     r9, rdx
+        lea     rdi, [.parameters]
+        mov     r8d, V_DICT
+        call    .member
+        mov     esi, V_DICT             ; a tool that the model has to look for
+        mov     rdx, r13
+        FIELD   "defer_loading"
+        cmp     eax, V_BOOL
+        je      .defer
+        mov     rsi, [rbx-16]
+        mov     rdx, [rbx-8]
+        FIELD   "defer_loading"
+        cmp     eax, V_BOOL
+        jne     .no_defer
+.defer:
+        test    edx, edx
+        jz      .no_defer
+        mov     rcx, rax
+        mov     r8, rdx
+        DICT_SET r14, "defer_loading"
+.no_defer:
+        call    dict_new
+        push    rdx
+        VTEXT   "function"
+        mov     rcx, rax
+        mov     r8, rdx
+        DICT_SET [rsp], "type"
+        mov     ecx, V_DICT
+        mov     r8, r14
+        DICT_SET [rsp], "function"
+        pop     rdx
+        mov     [rbx-8], rdx
+        jmp     .next
+.done:
+        RESTORE rbx, r12, r13, r14
+        ret
+.member:                                ; rdi = its name with a length in front, r8, r9 = its value when it has none
+        SAVE    rdi, r8, r9
+        movzx   ecx, byte [rdi]
+        inc     rdi
+        mov     esi, V_DICT
+        mov     rdx, r13
+        call    member
+        RESTORE rdi, r8, r9
+        cmp     eax, V_NONE
+        ja      .known
+        mov     rax, r8
+        mov     rdx, r9
+        test    eax, eax
+        jz      .member_ret
+.known:
+        mov     rcx, rax
+        mov     r8, rdx
+        movzx   esi, byte [rdi]
+        lea     rdx, [rdi+1]
+        shl     rsi, 32
+        or      rsi, V_STR
+        mov     rdi, r14
+        jmp     dict_set
+.member_ret:
+        ret
+section .rdata
+.name:          db 4, "name"
+.description:   db 11, "description"
+.parameters:    db 10, "parameters"
+section CODE
 
 fit_role:                               ; r14 = LS of a message -> ZF set: a system message that is kept for the next one
         mov     esi, V_DICT
@@ -862,6 +958,9 @@ fit_content:                            ; r14 = LS of a message: its content bec
         je      .text_known
         cmp     eax, V_LIST
         jne     .no_list
+        cmp     dword [ct_refs], 0
+        jne     refs_kept
+.list:
         call    parts_text
         jmp     .text_known
 .no_list:
@@ -901,6 +1000,8 @@ parts_text:                             ; rdx = LS of texts and of objects with 
         mov     rsi, rax
         FIELD   "text"
         cmp     eax, V_STR
+        je      .text
+        call    part_named
         jne     .no_text
 .text:
         test    r13d, r13d
@@ -920,6 +1021,78 @@ parts_text:                             ; rdx = LS of texts and of objects with 
         ret
 .no_text:
         DIE     "this program reads only text, no pictures and no sound"
+
+part_named:                             ; rbx = place behind a part -> ZF set: it is the name of a tool, rax, rdx
+        mov     rsi, [rbx-16]
+        mov     rdx, [rbx-8]
+        TEXT_FIELD "type"
+        mov     rsi, rax
+        IS      "tool_reference"
+        jne     .ret
+        mov     rsi, [rbx-16]
+        mov     rdx, [rbx-8]
+        TEXT_FIELD "name"
+        cmp     eax, eax
+.ret:
+        ret
+
+refs_kept:                              ; rdx = LS of the parts of the message r14: with a name among them they stay a list
+        push    rdx
+        SAVE    rbx, rbp, r12, r13
+        mov     rbx, [rdx+LS.at]
+        mov     r12d, [rdx+LS.n]
+        xor     ebp, ebp
+        call    list_new
+        mov     r13, rdx
+.part:
+        dec     r12d
+        js      .end
+        mov     rsi, [rbx]
+        mov     rdx, [rbx+8]
+        add     rbx, 16
+        call    part_named
+        je      .name
+        mov     rax, [rbx-16]
+        mov     rdx, [rbx-8]
+        cmp     eax, V_STR
+        je      .text
+        mov     rsi, rax
+        FIELD   "text"
+        cmp     eax, V_STR
+        jne     parts_text.no_text
+.text:
+        SAVE    rax, rdx
+        call    dict_new
+        push    rdx
+        VTEXT   "text"
+        mov     rcx, rax
+        mov     r8, rdx
+        DICT_SET [rsp], "type"
+        mov     rcx, [rsp+16]
+        mov     r8, [rsp+8]
+        DICT_SET [rsp], "text"
+        mov     esi, V_DICT
+        pop     rdx
+        add     rsp, 16
+        jmp     .add
+.name:
+        inc     ebp
+        mov     rsi, [rbx-16]
+        mov     rdx, [rbx-8]
+.add:
+        mov     rdi, r13
+        call    list_add
+        jmp     .part
+.end:
+        mov     eax, ebp
+        mov     r8, r13
+        RESTORE rbx, rbp, r12, r13
+        pop     rdx
+        test    eax, eax
+        jz      fit_content.list
+        mov     ecx, V_LIST
+        DICT_SET r14, "content"
+        ret
 
 ; LANGUAGE "name"      from the variables rbx (--chat-template-kwargs) to the content on the stack
 %macro LANGUAGE 1
@@ -968,8 +1141,10 @@ set_content:                            ; rax, rdx = text: the content of the me
         DICT_SET r14, "content"
         ret
 
-fit_calls:                              ; r14 = LS of a message: arguments of its tool calls that are a text with JSON
-        mov     esi, V_DICT             ; become objects
+; r14 = LS of a message: arguments of its tool calls that are a text with JSON become objects.  Every call has the
+; members type, function (name, arguments) and id in this order: some templates write them as they are
+fit_calls:
+        mov     esi, V_DICT
         mov     rdx, r14
         FIELD   "tool_calls"
         cmp     eax, V_LIST
@@ -993,28 +1168,69 @@ fit_calls:                              ; r14 = LS of a message: arguments of it
         cmp     dword [fit_objects], 0
         je      .as_text
         cmp     eax, V_STR
-        jne     .next
+        jne     .set
+        SAVE    rax, rdx
         mov     rdi, rdx
         shr     rax, 32
         mov     rsi, rax
         call    json_read
+        RESTORE rcx, r8
         cmp     eax, V_DICT
-        jne     .next
+        je      .set
+        mov     rax, rcx                ; no JSON: it stays a text
+        mov     rdx, r8
         jmp     .set
 .as_text:
         cmp     eax, V_STR
-        je      .next
+        je      .set
         cmp     eax, V_UNDEF
-        je      .next
+        je      .set
         mov     rsi, rax
         call    json_plain
         SB_BEGIN
         call    json_put
         SB_END
 .set:
+        SAVE    rax, rdx
+        call    dict_new
+        push    rdx
+        mov     esi, V_DICT
+        mov     rdx, r13
+        FIELD   "name"
         mov     rcx, rax
         mov     r8, rdx
-        DICT_SET r13, "arguments"
+        cmp     eax, V_UNDEF
+        je      .no_name
+        DICT_SET [rsp], "name"
+.no_name:
+        mov     rcx, [rsp+16]
+        mov     r8, [rsp+8]
+        cmp     ecx, V_UNDEF
+        je      .no_arguments
+        DICT_SET [rsp], "arguments"
+.no_arguments:
+        pop     r13
+        add     rsp, 16
+        call    dict_new
+        push    rdx
+        VTEXT   "function"
+        mov     rcx, rax
+        mov     r8, rdx
+        DICT_SET [rsp], "type"
+        mov     ecx, V_DICT
+        mov     r8, r13
+        DICT_SET [rsp], "function"
+        mov     rsi, [rbx-16]
+        mov     rdx, [rbx-8]
+        FIELD   "id"
+        mov     rcx, rax
+        mov     r8, rdx
+        cmp     eax, V_NONE
+        jbe     .no_id
+        DICT_SET [rsp], "id"
+.no_id:
+        pop     rdx
+        mov     [rbx-8], rdx            ; (the list is a copy)
         jmp     .next
 .done:
         RESTORE rbx, r12, r13

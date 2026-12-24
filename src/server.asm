@@ -8,6 +8,7 @@
 ;   GET  /                           the page (chat.html is inside the program)
 ;   POST /v1/chat/completions        a conversation goes on
 ;   POST /v1/completions             a text goes on
+;   POST /v1/messages, /v1/responses other ways to ask, see apis.asm
 ;   GET  /v1/models                  the models on this computer
 ;   POST /models/load, /models/unload, /models (download), DELETE /models
 ;   ...                              see route_table
@@ -29,6 +30,12 @@ route_table:
         ROUTE   'GET ', "/slots", h_slots, R_DESK
         ROUTE   'POST', "/v1/chat/completions", h_chat, R_JSON
         ROUTE   'POST', "/chat/completions", h_chat, R_JSON
+        ROUTE   'POST', "/v1/messages", h_messages, R_JSON
+        ROUTE   'POST', "/v1/messages/count_tokens", h_messages_count, R_JSON | R_DESK
+        ROUTE   'POST', "/v1/responses", h_responses, R_JSON
+        ROUTE   'POST', "/responses", h_responses, R_JSON
+        ROUTE   'POST', "/v1/responses/input_tokens", h_responses_count, R_JSON | R_DESK
+        ROUTE   'POST', "/responses/input_tokens", h_responses_count, R_JSON | R_DESK
         ROUTE   'POST', "/v1/completions", h_text, R_JSON
         ROUTE   'POST', "/completions", h_own, R_JSON
         ROUTE   'POST', "/completion", h_own, R_JSON
@@ -56,7 +63,9 @@ ST_FAILED       equ 3
 
 RK_CHAT         equ 0                   ; what is answered: a conversation,
 RK_TEXT         equ 1                   ;   a text, in the form of OpenAI,
-RK_OWN          equ 2                   ;   or in that of llama.cpp
+RK_OWN          equ 2                   ;   or in that of llama.cpp,
+RK_MESSAGES     equ 3                   ;   a conversation in the form of Anthropic,
+RK_RESPONSES    equ 4                   ;   or in the other one of OpenAI (apis.asm)
 
 section .bss
         alignb  8
@@ -75,16 +84,21 @@ rq_conn         resq 1
 rq_time         resq 1
 rq_model        resb VAL_size           ; how the request calls the model
 rq_prompt       resb VAL_size
+rq_text         resb VAL_size           ; the text of a conversation as the model gets it
+rq_since        resq 1                  ; when somebody looked whether the other side is still there
+rq_choice:                              ; what tools_vars finds out:
 rq_tools        resq 1                  ; LS of the tools that the model can call, 0 = none
 rq_names        resq 1                  ; LS of the names of those that are allowed, 0 = all of them
+rq_must         resd 1                  ; 1 = the reply has to call a tool
+rq_one_call     resd 1                  ; 1 = and not more than one of them
+rq_choice_end:
 rq_kind         resd 1
 rq_stream       resd 1
 rq_usage        resd 1                  ; stream_options.include_usage
 rq_progress     resd 1                  ; return_progress
 rq_timings      resd 1                  ; timings_per_token
 rq_plain        resd 1                  ; reasoning_format none: thoughts stay in the answer
-rq_must         resd 1                  ; 1 = the reply has to call a tool
-rq_one_call     resd 1                  ; 1 = and not more than one of them
+rq_ping         resd 1                  ; seconds
 rq_begun        resd 1                  ; the first piece of the answer has gone out
 rq_end          resd 1                  ; GEN_*
 rq_budget       resd 1
@@ -941,14 +955,50 @@ h_detokenize:                           ; POST /detokenize
 .none:
         DIE     "the request needs a list named tokens"
 
-h_template:                             ; POST /apply-template
-        SAVE    r12, r13
-        call    need_model
+; A prompt for somebody who does not have the engine: perhaps a reply is on its way, and what
+; has been found out about its request must stay as it is.  rdi = LS of the request -> rax, rdx = the text
+CHOICE_ROOM     equ 32                  ; for rq_choice,
+GO_ROOM         equ 160                 ;   and for the variables of prefill.asm
+prompt_aside:
+        sub     rsp, CHOICE_ROOM + GO_ROOM
+        push    rdi
+        lea     rsi, [rq_choice]
+        lea     rdi, [rsp+8]
+        mov     ecx, rq_choice_end - rq_choice
+        rep     movsb
+        lea     rsi, [go_vars]
+        lea     rdi, [rsp+8+CHOICE_ROOM]
+        mov     ecx, go_vars_end - go_vars
+        rep     movsb
+        pop     rdi
+        lea     rax, [.make]
+        call    try
+        push    rcx
+        lea     rsi, [rsp+8]
+        lea     rdi, [rq_choice]
+        mov     ecx, rq_choice_end - rq_choice
+        rep     movsb
+        lea     rsi, [rsp+8+CHOICE_ROOM]
+        lea     rdi, [go_vars]
+        mov     ecx, go_vars_end - go_vars
+        rep     movsb
+        pop     rcx
+        add     rsp, CHOICE_ROOM + GO_ROOM
+        test    ecx, ecx
+        jz      fail_end
+        ret
+.make:
         call    chat_vars
         mov     rdi, rax
         call    prompt_text
         cmp     eax, V_BAD
-        je      fail_end
+        je      fail_end                ; the message is there
+        ret
+
+h_template:                             ; POST /apply-template
+        SAVE    r12, r13
+        call    need_model
+        call    prompt_aside
         call    unguard
         mov     r12, rax
         mov     r13, rdx
@@ -984,11 +1034,8 @@ unguard:                                ; rax, rdx = finished prompt -> the same
 
 h_count:                                ; how many tokens would this conversation have?
         call    need_model
-        call    chat_vars
-        mov     rdi, rax
-        call    prompt_text
-        cmp     eax, V_BAD
-        je      fail_end
+.request:                               ; rdi = LS of a request for /v1/chat/completions
+        call    prompt_aside
         mov     r8d, 1 | 2
         xor     r9d, r9d
         call    tokens_of
@@ -2123,6 +2170,14 @@ rq_common:
         mov     [rq_progress], eax
         FLAG    r12, "timings_per_token", 0
         mov     [rq_timings], eax
+        mov     esi, V_DICT
+        mov     rdx, r12
+        FIELD   "sse_ping_interval"
+        cmp     eax, V_INT
+        je      .ping
+        mov     edx, [opt_ping]
+.ping:
+        mov     [rq_ping], edx
         mov     dword [rq_usage], 0
         mov     esi, V_DICT
         mov     rdx, r12
@@ -2419,6 +2474,8 @@ reply_request:                          ; rax = what makes tokens of the request
         call    try
         test    ecx, ecx
         jz      .failed
+        mov     [rq_text], rax
+        mov     [rq_text+8], rdx
         call    desk_leave
         lea     rcx, [rbx+CN.arena]
         mov     [rp_arena], rcx
@@ -2428,12 +2485,20 @@ reply_request:                          ; rax = what makes tokens of the request
         mov     [call_tell], rcx
         lea     rcx, [reply_progress]
         mov     [eval_tell], rcx
+        lea     rcx, [reply_tick]
+        mov     [token_tell], rcx
+        call    plat_time_us
+        mov     [rq_since], rax
+        mov     [stream_since], rax
         mov     qword [pb_rows], 0
         mov     dword [pb_told], 0
         mov     ecx, [rq_budget]
         mov     [rp_budget], ecx
+        mov     rax, [rq_text]
+        mov     rdx, [rq_text+8]
         call    turn_run
         mov     qword [eval_tell], 0
+        mov     qword [token_tell], 0
         mov     [rq_end], eax
         test    eax, eax
         js      .too_long
@@ -2455,13 +2520,26 @@ reply_request:                          ; rax = what makes tokens of the request
         lea     rdi, [rbx+CN.arena]
         call    desk_take
         SB_BEGIN
+        cmp     dword [rq_kind], RK_MESSAGES
+        je      .too_long_there
         PUT     '{"error":{"code":400,"message":"the request has '
         mov     edi, [turn_count]
         call    put_int
         PUT     ' tokens, more than the context of '
         mov     edi, [n_ctx]
         call    put_int
-        PUT     ' tokens has room for (--ctx-size makes it larger)","type":"exceed_context_size_error","n_prompt_tokens":'
+        PUT     ' tokens has room for (--ctx-size makes it larger)","type":"exceed_context_size_error'
+        jmp     .too_long_numbers
+.too_long_there:                        ; programs know these words, and make the conversation shorter
+        PUT     '{"type":"error","error":{"code":400,"message":"prompt is too long: '
+        mov     edi, [turn_count]
+        call    put_int
+        PUT     ' tokens > '
+        mov     edi, [n_ctx]
+        call    put_int
+        PUT     ' maximum (--ctx-size makes it larger)","type":"invalid_request_error'
+.too_long_numbers:
+        PUT     '","n_prompt_tokens":'
         mov     edi, [turn_count]
         call    put_int
         PUT     ',"n_ctx":'
@@ -2543,6 +2621,8 @@ put_logprobs:                           ; {"content":[...]}, or null when there 
         ret
 
 reply_first:                            ; before the first piece of a conversation
+        cmp     dword [rq_kind], RK_MESSAGES
+        jae     blocks_first
         cmp     dword [rq_begun], 0
         jne     .ret
         inc     dword [rq_begun]
@@ -2570,15 +2650,55 @@ check_gone:                             ; when nobody listens any more, the repl
 .ret:
         ret
 
+reply_tick:                             ; after every token: a long call of a tool makes no pieces that could be sent
+        call    plat_time_us
+        mov     rcx, rax
+        sub     rcx, [rq_since]
+        cmp     rcx, 500000
+        jb      .ret
+        mov     [rq_since], rax
+        SAVE    rbx
+        mov     rbx, [rq_conn]
+        call    check_gone
+        call    stream_alive
+        RESTORE rbx
+.ret:
+        ret
+
+stream_alive:                           ; a sign of life when nothing has been sent for some time: many programs give up after a minute
+        cmp     dword [rq_stream], 0
+        je      .ret
+        movsxd  rcx, dword [rq_ping]
+        test    rcx, rcx
+        jle     .ret
+        imul    rcx, rcx, 1000000
+        call    .since
+        cmp     rax, rcx
+        jb      .ret
+        VTEXT   ":", 10, 10             ; a comment
+        cmp     dword [rq_kind], RK_MESSAGES
+        jne     events_send
+        VTEXT   "event: ping", 10, 'data: {"type":"ping"}', 10, 10
+        jmp     events_send
+.since:
+        push    rcx
+        call    plat_time_us
+        pop     rcx
+        sub     rax, [stream_since]
+.ret:
+        ret
+
 reply_progress:                         ; after every batch of the prompt: edi = tokens read, of esi
         SAVE    rbx, r12, r13
         mov     rbx, [rq_conn]
         mov     r12d, edi
         call    check_gone
-        cmp     dword [rq_progress], 0
-        je      .ret
         cmp     dword [rq_stream], 0
         je      .ret
+        cmp     dword [rq_kind], RK_MESSAGES
+        jae     .blocks
+        cmp     dword [rq_progress], 0
+        je      .silent
         call    reply_first
         PIECE_BEGIN
         cmp     dword [rq_kind], RK_CHAT
@@ -2590,6 +2710,30 @@ reply_progress:                         ; after every batch of the prompt: edi =
 .own:
         PUT     '{"index":0,"content":"","stop":false'
 .numbers:
+        call    put_progress
+        PUT     '}'
+        PIECE_END
+.ret:
+        RESTORE rbx, r12, r13
+        ret
+.blocks:
+        call    blocks_first
+        cmp     dword [rq_progress], 0
+        je      .alive
+        cmp     dword [rq_kind], RK_RESPONSES
+        jne     .alive
+        call    blocks_progress
+        jmp     .ret
+.silent:                                ; that the request is in work is to be seen at once
+        cmp     dword [rbx+CN.streaming], 0
+        jne     .alive
+        call    stream_open
+        call    rs_flush
+.alive:
+        call    stream_alive
+        jmp     .ret
+
+put_progress:                           ; ,"prompt_progress":{...}
         PUT     ',"prompt_progress":{"total":'
         mov     edi, [turn_count]
         call    put_int
@@ -2609,10 +2753,7 @@ reply_progress:                         ; after every batch of the prompt: edi =
         div     rcx
         mov     rdi, rax
         call    put_int
-        PUT     '}}'
-        PIECE_END
-.ret:
-        RESTORE rbx, r12, r13
+        PUT     '}'
         ret
 
 reply_piece:                            ; rdi = text, esi = bytes, edx = 1: thoughts
@@ -2626,6 +2767,8 @@ reply_piece:                            ; rdi = text, esi = bytes, edx = 1: thou
         call    check_gone
         cmp     dword [rq_stream], 0
         je      .ret
+        cmp     dword [rq_kind], RK_MESSAGES
+        jae     .blocks
         call    reply_first
         PIECE_BEGIN
         mov     eax, [rq_kind]
@@ -2686,6 +2829,9 @@ reply_piece:                            ; rdi = text, esi = bytes, edx = 1: thou
 .ret:
         RESTORE rbx, r12, r13, r14
         ret
+.blocks:
+        call    blocks_piece
+        jmp     .ret
 
 reply_call:                             ; a call of a tool is complete: edi = its number
         SAVE    rbx, r12
@@ -2694,6 +2840,8 @@ reply_call:                             ; a call of a tool is complete: edi = it
         call    check_gone
         cmp     dword [rq_stream], 0
         je      .ret
+        cmp     dword [rq_kind], RK_MESSAGES
+        jae     .blocks
         call    reply_first
         PIECE_BEGIN
         call    put_chat_piece
@@ -2717,6 +2865,9 @@ reply_call:                             ; a call of a tool is complete: edi = it
 .ret:
         RESTORE rbx, r12
         ret
+.blocks:
+        call    blocks_call
+        jmp     .ret
 
 put_timings:                            ; ,"timings":{...}
         PUT     ',"timings":{"cache_n":'
@@ -2790,6 +2941,8 @@ put_reason:                             ; why the reply is over
 reply_finish:                           ; the end of a stream, or the whole answer
         cmp     dword [rbx+CN.gone], 0
         jne     .ret
+        cmp     dword [rq_kind], RK_MESSAGES
+        jae     blocks_finish
         cmp     dword [rq_kind], RK_OWN
         je      .own
         cmp     dword [rq_stream], 0

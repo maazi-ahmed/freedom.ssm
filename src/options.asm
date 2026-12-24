@@ -50,6 +50,7 @@ opt_threads     dd 0
 opt_read        dd 128
 opt_port        dd 0                    ; 0 = 8137, or the next one that is free
 opt_budget      dd -1                   ; tokens for thoughts, -1 = no limit
+opt_ping        dd 30                   ; seconds without any data, then a stream gets a sign of life
 
 section .rdata
 
@@ -144,6 +145,7 @@ option_table:
         OPT     OK_FLAG,  opt_open,        "--open"
         OPT     OK_FLAG,  opt_no_open,     "--no-open", "--no-browser"
         OPT     OK_FLAG,  opt_no_autoload, "--no-models-autoload"
+        OPT     OK_INT,   opt_ping,        "--sse-ping-interval"
         ; looking and measuring
         OPT     OK_FLAG,  opt_info,        "--info"
         OPT     OK_FLAG,  opt_bench,       "--bench"

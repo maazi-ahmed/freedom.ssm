@@ -44,7 +44,7 @@ The reply can be made to follow a form: `-j '{"type": "object", …}'` (a JSON s
 
 ## From other programs
 
-`freedom serve` speaks the API of OpenAI and the one of llama-server, at `http://127.0.0.1:8137/v1`:
+`freedom serve` speaks the APIs of OpenAI and Anthropic and the one of llama-server, at `http://127.0.0.1:8137/v1`:
 
 ```
 curl http://127.0.0.1:8137/v1/chat/completions -d "{\"messages\":[{\"role\":\"user\",\"content\":\"Hello\"}]}"
@@ -53,11 +53,15 @@ curl http://127.0.0.1:8137/v1/chat/completions -d "{\"messages\":[{\"role\":\"us
 | Address | |
 |---|---|
 | `POST /v1/chat/completions` | a conversation, also as a stream |
+| `POST /v1/responses` | the same in the newer form of OpenAI |
+| `POST /v1/messages`, `/v1/messages/count_tokens` | the same in the form of Anthropic |
 | `POST /v1/completions`, `/completion` | a text goes on |
 | `GET /v1/models`, `POST /models`, `DELETE /models` | models here, download, delete |
 | `POST /models/load`, `/models/unload` | change the model |
 | `POST /tokenize`, `/detokenize`, `/apply-template` | tokens and chat templates |
 | `GET /props`, `/slots`, `/health` | settings and state |
+
+Programs made for one of these services need only another address: `OPENAI_BASE_URL=http://127.0.0.1:8137/v1`, or `ANTHROPIC_BASE_URL=http://127.0.0.1:8137`.
 
 A request can name another model that is on the computer; it is loaded for it. When a conversation goes on, only its new part is read. Requests are answered one after the other. The server listens only to your own computer unless you say `--host 0.0.0.0`; then set `--api-key` too.
 
@@ -67,7 +71,7 @@ A request can name another model that is on the computer; it is loaded for it. W
 
 **Probabilities:** `logprobs` with `top_logprobs`, or `n_probs` and `post_sampling_probs`.
 
-The thoughts of models that think are in `reasoning_content`, apart from the answer.
+The thoughts of models that think are in `reasoning_content`, apart from the answer. When the last message is one of the assistant, the reply goes on where it ends.
 
 ## What it runs
 
@@ -128,9 +132,11 @@ Install NASM (`winget install NASM.NASM`, `apt install nasm`), then run `build.b
 | `threads.asm`, `engine.asm` | the processor cores, the memory |
 | `sample.asm`, `probs.asm` | the choice of the next token, and how likely it was |
 | `chat.asm`, `request.asm` | conversations and requests |
+| `prefill.asm` | replies that go on with a message of the assistant |
 | `calls.asm`, `shapes.asm` | tool calls: how a model writes them, finding them in replies, the grammar for them |
 | `grammar.asm`, `schema.asm`, `forms.asm` | grammars, JSON schemas, replies in a given form |
 | `http.asm`, `server.asm`, `json.asm` | the server |
+| `apis.asm` | the forms of Anthropic (Messages) and OpenAI (Responses) |
 | `hub.asm`, `sha256.asm` | models on this computer and on Hugging Face, downloads and their checksums |
 | `command.asm`, `options.asm`, `main.asm` | the command line |
 | `chat.html` | the chat page |

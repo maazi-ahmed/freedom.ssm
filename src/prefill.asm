@@ -13,6 +13,8 @@ GO_THOUGHTS     equ 2                   ;   or with its thoughts
 section .bss
         alignb  8
 opt_no_prefill  resd 1                  ; --no-prefill-assistant: the last message is a finished reply too
+                resd 1
+go_vars:                                ; (see prompt_aside)
 go_want         resd 1                  ; for the next prompt: 1 = go on with the last message, 2 = with its text, 3 = with its thoughts
 go_on           resd 1                  ; GO_*: where the prompt that was made last ends
 go_echo         resd 1                  ; 1 = the beginning shall be told like the rest of the reply
@@ -23,6 +25,7 @@ go_close        resb VAL_size           ;   and after thoughts
 go_shut         resb VAL_size           ; the one that the prompt needs
 go_place        resd 2                  ; where @r@ and @c@ stand
 go_bytes        resd 1                  ; the prompt without marks of thoughts at its end
+go_vars_end:
 
 section CODE
 

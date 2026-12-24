@@ -763,6 +763,23 @@ member:
         LSTR    rdi, ecx, %1
         call    member
 %endmacro
+; TEXT_FIELD "name"      the same, but always a text: "" when there is none
+%macro TEXT_FIELD 1+
+        LSTR    rdi, ecx, %1
+        call    text_or_none
+%endmacro
+text_or_none:
+        call    member
+        cmp     eax, V_STR
+        je      .ret
+        mov     eax, V_STR
+.ret:
+        ret
+; IS "text"      rsi, rdx = a text value -> ZF set: it says this; rsi, rdx kept
+%macro IS 1+
+        VTEXT_IN rcx, r8, %1
+        call    same_text
+%endmacro
 ; DICT_SET ls, "name"  sets a member to the value in rcx, r8
 %macro DICT_SET 2+
   %ifnidni %1, rdi

@@ -229,6 +229,45 @@ probs_new:                              ; -> ZF clear: there are tokens that hav
 .ret:
         ret
 
+; Tokens that have not been sent and are not in the piece that is sent now count as sent.  rdi = bytes of the piece
+probs_skip:
+        SAVE    rbx, rbp, r12, r14
+        mov     r12, [pb_rows]
+        test    r12, r12
+        jz      .ret
+        mov     r14, rdi
+        xor     ebp, ebp                ; bytes of all of them
+        mov     ebx, [pb_told]
+.sum:
+        cmp     ebx, [r12+LS.n]
+        jae     .summed
+        call    .token
+        add     ebp, edx
+        jmp     .sum
+.summed:
+        mov     ebx, [pb_told]
+.next:
+        cmp     ebx, [r12+LS.n]
+        jae     .ret
+        call    .token
+        sub     ebp, edx
+        cmp     rbp, r14                ; is the piece in those behind it?
+        jb      .ret
+        mov     [pb_told], ebx
+        jmp     .next
+.ret:
+        RESTORE rbx, rbp, r12, r14
+        ret
+.token:                                 ; ebx = place of a token -> edx = its bytes, ebx = place of the next one
+        mov     rax, [r12+LS.at]
+        mov     edi, [rax+rbx*4]
+        lea     rax, [pb_piece]
+        call    piece_at
+        mov     rax, [r12+LS.at]
+        mov     eax, [rax+rbx*4+8]
+        lea     ebx, [rbx+rax*2+3]
+        ret
+
 put_probs:                              ; the tokens that have not been sent yet, as a list
         SAVE    rbx, rbp, r12, r13, r14
         PUT     "["

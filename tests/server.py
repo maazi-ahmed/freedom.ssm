@@ -496,6 +496,8 @@ def interface():
         def fits(t):
             v = json.loads(t)
             return list(v) == ['a', 'b', 'c'] and v['a'] in range(1, 10) and v['b'] in ('x', 'y "z"') and type(v['c']) is bool
+        d = s.post('/apply-template', messages=user + [{'role': 'tool', 'content': [{'type': 'text', 'text': 'w9'}, {'type': 'tool_reference', 'name': 'now'}]}])[1]
+        check('a template that does not know names of tools', '<|im_start|>tool\nw9\nnow<|im_end|>' in d['prompt'], d)
         for more in ({'response_format': {'type': 'json_schema', 'json_schema': {'name': 'x', 'schema': form}}}, {'json_schema': form}):
             status, d = s.chat(user, max_tokens=500, **more, **brief)
             check(f'a schema: {list(more)}', status == 200 and d['choices'][0]['finish_reason'] == 'stop' and fits(d['choices'][0]['message']['content']), d)
@@ -647,6 +649,247 @@ def interface():
         check('the program did not end', s.end(), s.log[-900:])
 
 
+def apis():
+    """The interface of Anthropic and the newer one of OpenAI: the same replies as with /v1/chat/completions in another form."""
+    template = ("{% if tools %}{{ '<|im_start|>tools ' + tools | tojson + '<|im_end|>\n' }}{% endif %}{% for m in messages %}{{ '<|im_start|>' + m.role + '\n' }}"
+                "{% if m.reasoning_content %}{{ '<think>' + m.reasoning_content + '</think>' }}{% endif %}{% if m.content is string %}{{ m.content }}{% else %}{% for p in m.content or [] %}"
+                "{{ p.text if p.type == 'text' else '[' + p.name + ']' if p.type == 'tool_reference' }}{% endfor %}{% endif %}{% for c in m.tool_calls or [] %}"
+                "{{ '<tool_call>\n' + {'name': c.function.name, 'arguments': c.function.arguments} | tojson + '\n</tool_call>' }}{% endfor %}{{ '<|im_end|>\n' }}{% endfor %}"
+                "{% if add_generation_prompt %}{{ '<|im_start|>assistant\n<think>' + ('</think>' if enable_thinking is defined and not enable_thinking else '') }}{% endif %}")
+    (WORK / 'files').mkdir(exist_ok=True)
+    (WORK / 'files' / 'thinks.gguf').write_bytes(models.model(1, more={'tokenizer.chat_template': template}))
+    s = Server(WORK / 'files', 'thinks', '-c', 2048, '--alias', 'the model')
+    ask = lambda path, **body: s.post(path, **{'temperature': 0, 'max_tokens' if 'messages' in path else 'max_output_tokens': 12, **body})
+    chat = lambda messages, **more: s.chat(messages, **{'temperature': 0, 'max_tokens': 12, **more})[1]['choices'][0]
+    tokens = lambda path, **body: s.post(path, **body)[1].get('input_tokens')
+
+    def stream(path, **body):               # the events of a stream: the name in front is the one in the data
+        status, h, d = s.ask('POST', path, {'temperature': 0, 'max_tokens' if 'messages' in path else 'max_output_tokens': 12, **body, 'stream': True})
+        assert status == 200 and h['Content-Type'] == 'text/event-stream', (status, d)
+        out = []
+        for e in d.decode().split('\n\n')[:-1]:
+            name, data = e.split('\n')
+            data = json.loads(data.removeprefix('data: '))
+            assert name == 'event: ' + data['type'], e
+            out.append(data)
+        return out
+
+    def blocks(events):                     # what the events of /v1/messages add up to; every block ends before the next one begins
+        assert events[0]['type'] == 'message_start' and events[-1] == {'type': 'message_stop'} and events[-2]['type'] == 'message_delta', events
+        assert events[0]['message']['content'] == [] and events[0]['message']['role'] == 'assistant', events[0]
+        out, at = [], None
+        for e in events[1:-2]:
+            if e['type'] == 'content_block_start':
+                assert at is None and e['index'] == len(out), e
+                at = e['index']
+                out.append({**e['content_block']})
+                if out[at]['type'] == 'tool_use':
+                    assert out[at]['input'] == {}, e
+                    out[at]['input'] = ''
+                continue
+            assert e['index'] == at, e
+            if e['type'] == 'content_block_stop':
+                if out[at]['type'] == 'tool_use':
+                    out[at]['input'] = json.loads(out[at]['input'])
+                at = None
+                continue
+            assert e['type'] == 'content_block_delta', e
+            d = e['delta']
+            key = {'text_delta': 'text', 'thinking_delta': 'thinking', 'signature_delta': 'signature', 'input_json_delta': 'partial_json'}[d['type']]
+            out[at]['input' if key == 'partial_json' else key] += d[key]
+        assert at is None, events
+        return out
+
+    def items(events):                      # the same for /v1/responses: what the pieces add up to is what the last event says
+        assert [e['sequence_number'] for e in events] == list(range(len(events))), events
+        assert [e['type'] for e in events[:2]] == ['response.created', 'response.in_progress'], events
+        end = events[-1]['response']
+        assert events[-1]['type'] == 'response.' + end['status'] and events[0]['response']['id'] == end['id'], events[-1]
+        out, at = [], None
+        for e in events[2:-1]:
+            kind = e['type']
+            if kind == 'response.in_progress':
+                continue
+            assert e['output_index'] == len(out) - (at is not None), e
+            if kind == 'response.output_item.added':
+                assert at is None and e['item']['status'] == 'in_progress', e
+                at = e['item']
+                out.append('')
+                continue
+            if kind == 'response.output_item.done':
+                i = e['item']
+                assert i['id'] == at['id'] and i['type'] == at['type'] and i == end['output'][len(out) - 1], e
+                assert out[-1] == (i['arguments'] if i['type'] == 'function_call' else i['content'][0]['text']), (out, e)
+                at = None
+                continue
+            assert e['item_id'] == at['id'], e
+            if kind.endswith('.delta'):
+                out[-1] += e['delta']
+            elif kind.endswith('.done') and kind != 'response.content_part.done':
+                assert out[-1] == e.get('text', e.get('arguments')), e
+        assert at is None and len(out) == len(end['output']), events
+        return end
+
+    user = [{'role': 'user', 'content': 'w300 w301 مرحبا "q" \\ \n 😀 end'}]
+    system = [{'role': 'system', 'content': 'w302 w303'}]
+    off = {'thinking': {'type': 'disabled'}}
+    brief = {'chat_template_kwargs': {'enable_thinking': False}}
+    none = {'reasoning': {'effort': 'none'}}
+    form = {'type': 'object', 'required': ['a', 'b'], 'properties': {'a': {'type': 'integer', 'minimum': 1, 'maximum': 9}, 'b': {'enum': ['x', 'y "z"']}}}
+    fits = lambda v: list(v) == ['a', 'b'] and v['a'] in range(1, 10) and v['b'] in ('x', 'y "z"')
+    try:
+        # ---- /v1/messages
+        want = s.chat(system + user, max_tokens=12, temperature=0, **brief)[1]
+        text = want['choices'][0]['message']['content']
+        status, d = ask('/v1/messages', model='any', system='w302 w303', messages=user, **off)
+        check('a message', status == 200 and d['content'] == [{'type': 'text', 'text': text}] and d['type'] == 'message' and d['role'] == 'assistant'
+              and d['stop_reason'] == 'max_tokens' and d['stop_sequence'] is None and d['id'].startswith('msg_') and d['model'] == 'any'
+              and d['usage']['output_tokens'] == 12 and 'timings' in d
+              and d['usage']['input_tokens'] + d['usage']['cache_read_input_tokens'] == want['usage']['prompt_tokens'], (want, d))
+        e = stream('/v1/messages', system=[{'type': 'text', 'text': 'w302 '}, {'type': 'text', 'text': 'w303', 'cache_control': {'type': 'ephemeral'}}],
+                   messages=[{'role': 'user', 'content': [{'type': 'text', 'text': user[0]['content']}]}], **off)
+        check('as a stream', blocks(e) == [{'type': 'text', 'text': text}] and e[-2]['delta'] == {'stop_reason': 'max_tokens', 'stop_sequence': None}
+              and e[-2]['usage']['output_tokens'] == 12 and 'timings' in e[-2], e)
+        budget = {'thinking': {'type': 'enabled', 'budget_tokens': 5}}
+        want = chat(user, max_tokens=20, thinking_budget_tokens=5)['message']
+        d = ask('/v1/messages', messages=user, max_tokens=20, **budget)[1]
+        whole = [{'type': 'thinking', 'signature': '', 'thinking': want['reasoning_content']}, {'type': 'text', 'text': want['content']}]
+        check('thoughts', d['content'] == whole and want['content'], (want, d))
+        check('thoughts in a stream', blocks(stream('/v1/messages', messages=user, max_tokens=20, **budget)) == whole)
+
+        words = re.findall('w[0-9]+', text)
+        d = ask('/v1/messages', system='w302 w303', messages=user, stop_sequences=['nothing', words[3]], **off)[1]
+        check('stop sequence', d['content'][0]['text'] == text[:text.index(words[3])] and (d['stop_reason'], d['stop_sequence']) == ('stop_sequence', words[3]), d)
+        d = ask('/v1/messages', messages=user, extra_params={'grammar': 'root ::= "okay"'}, **off)[1]
+        check('extra parameters', d['content'][0]['text'] == 'okay' and d['stop_reason'] == 'end_turn', d)
+        for more in ({'output_config': {'format': {'type': 'json_schema', 'schema': form}}}, {'output_format': {'type': 'json_schema', 'schema': form}}):
+            d = ask('/v1/messages', messages=user, max_tokens=300, **more, **off)[1]
+            check(f'a schema: {list(more)}', d['stop_reason'] == 'end_turn' and fits(json.loads(d['content'][0]['text'])), d)
+        d = ask('/v1/messages', messages=user + [{'role': 'assistant', 'content': [{'type': 'text', 'text': 'It is'}]}], **off)[1]
+        check('the reply goes on', d['content'][0]['text'] == chat(user + [{'role': 'assistant', 'content': 'It is'}], **brief)['message']['content'], d)
+
+        # tools
+        mine = [{'name': 'now', 'description': 'd', 'input_schema': {'type': 'object', 'properties': {}}}, {'name': 'set', 'input_schema': form}]
+        tools = [{'type': 'function', 'function': {'name': 'now', 'description': 'd', 'parameters': {'type': 'object', 'properties': {}}}},
+                 {'type': 'function', 'function': {'name': 'set', 'description': '', 'parameters': form}}]
+        for choice in ({'type': 'any'}, {'type': 'tool', 'name': 'set'}, {'type': 'any', 'disable_parallel_tool_use': True}):
+            d = ask('/v1/messages', messages=user, max_tokens=1500, tools=mine, tool_choice=choice, **off)[1]
+            for got in (d['content'], blocks(stream('/v1/messages', messages=user, max_tokens=1500, tools=mine, tool_choice=choice, **off))):
+                check(f'tools: {choice}', got and all(b['type'] == 'tool_use' and b['id'] and (fits(b['input']) if b['name'] == 'set' else b['input'] == {}) for b in got)
+                      and (choice['type'] == 'any' or got[0]['name'] == 'set') and (len(choice) == 1 or 'name' in choice or len(got) == 1), got)
+            check('its reason', d['stop_reason'] == 'tool_use', d)
+        call = {'id': 'c1', 'type': 'function', 'function': {'name': 'set', 'arguments': '{"a":1,"b":"x"}'}}
+        talk = user + [{'role': 'assistant', 'content': 'w304', 'reasoning_content': 'w305', 'tool_calls': [call]}, {'role': 'tool', 'tool_call_id': 'c1', 'content': 'noon'},
+                       {'role': 'user', 'content': 'w306'}]
+        same = user + [{'role': 'assistant', 'content': [{'type': 'thinking', 'thinking': 'w305', 'signature': 'x'}, {'type': 'text', 'text': 'w304'},
+                                                         {'type': 'tool_use', 'id': 'c1', 'name': 'set', 'input': {'a': 1, 'b': 'x'}}]},
+                       {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': 'c1', 'content': [{'type': 'text', 'text': 'no'}, {'type': 'text', 'text': 'on'}]},
+                                                    {'type': 'text', 'text': 'w306'}]}]
+        n = tokens('/v1/chat/completions/input_tokens', messages=talk, tools=tools)
+        check('results of tools', n and tokens('/v1/messages/count_tokens', messages=same, tools=mine) == n, n)
+        check('the reply to them', ask('/v1/messages', messages=same, tools=mine, tool_choice={'type': 'none'}, **off)[1]['content'][0]['text']
+              == chat(talk, tools=tools, tool_choice='none', **brief)['message']['content'])
+        refs = [{'type': 'text', 'text': 'w9'}, {'type': 'tool_reference', 'name': 'now'}, {'type': 'tool_reference', 'name': 'set'}]
+        there = lambda c: user + [{'role': 'assistant', 'content': '', 'tool_calls': [call]}, {'role': 'tool', 'tool_call_id': 'c1', 'content': c}]
+        d = s.post('/apply-template', messages=there(refs))[1]
+        check('names of tools', '<|im_start|>tool\nw9[now][set]<|im_end|>' in d['prompt'], d)
+        n = tokens('/v1/chat/completions/input_tokens', messages=there(refs), tools=tools)
+        same = [{**r, 'tool_name': r['name']} if 'name' in r else r for r in refs]
+        check('names of tools in a message', n and n == tokens('/v1/messages/count_tokens', tools=mine, messages=user + [
+            {'role': 'assistant', 'content': [{'type': 'tool_use', 'id': 'c1', 'name': 'set', 'input': {'a': 1, 'b': 'x'}}]},
+            {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': 'c1', 'content': same}]}]), n)
+        head = 'x-anthropic-billing-header: cc_version=2.1; cc_entrypoint=cli; cch=%s;' + ' w307' * 20
+        a, b = (ask('/v1/messages', system=[{'type': 'text', 'text': head % x}], messages=user, **off)[1] for x in ('a5145', '0b2c3'))
+        check('a header that changes', a['content'] == b['content'] and b['usage']['input_tokens'] == 1, (a, b))
+
+        found = [{'type': 'document', 'title': 'w1', 'source': {'type': 'text', 'media_type': 'text/plain', 'data': 'w2'}}, {'type': 'server_tool_use', 'id': 'x', 'name': 'y', 'input': {}},
+                 {'type': 'search_result', 'title': 'w3', 'source': 'w4', 'content': [{'type': 'text', 'text': 'w5 '}, {'type': 'text', 'text': 'w6'}]}]
+        n = tokens('/v1/chat/completions/input_tokens', messages=[{'role': 'user', 'content': 'w1\nw2\nw3\nw4\nw5 w6'}])
+        check('found texts', n and tokens('/v1/messages/count_tokens', messages=[{'role': 'user', 'content': found}]) == n, n)
+
+        for body, words in (({}, "'messages' is required"), ({'messages': []}, "'messages' is missing"), ({'messages': [5]}, 'must be a list of objects'),
+                            ({'messages': [{'role': 'user', 'content': [{'type': 'image', 'source': {}}]}]}, 'reads only text'),
+                            ({'messages': user, 'tools': mine, 'tool_choice': {'type': 'tool', 'name': 'x'}}, 'none of the tools'),
+                            ({'messages': [{'role': 'user', 'content': 'w300 ' * 3000}]}, 'prompt is too long: ')):
+            status, d = ask('/v1/messages', **body)
+            check(f'wrong: {words}', status == 400 and d['type'] == 'error' and d['error']['type'] == 'invalid_request_error' and words in d['error']['message'], (status, d))
+
+        # ---- /v1/responses
+        status, d = ask('/v1/responses', model='any', instructions='w302 w303', input=user[0]['content'], **none)
+        check('a response', status == 200 and d['object'] == 'response' and d['status'] == 'incomplete' and d['incomplete_details'] == {'reason': 'max_output_tokens'}
+              and d['completed_at'] is None and [(i['type'], i['status'], i['content'][0]['text']) for i in d['output']] == [('message', 'incomplete', text)]
+              and d['output'][0]['id'].startswith('msg_') and d['usage']['output_tokens'] == 12 and d['model'] == 'any'
+              and d['usage']['total_tokens'] == d['usage']['input_tokens'] + 12, d)
+        for path in ('/v1/responses', '/responses'):
+            d = items(stream(path, input=system + [{'type': 'message', 'role': 'user', 'content': [{'type': 'input_text', 'text': user[0]['content']}]}], **none))
+            check('as a stream: ' + path, d['output'][0]['content'][0]['text'] == text, d)
+        okay = {'extra_params': {'grammar': 'root ::= "okay"'}, 'input': 'w300', **none}
+        for d in (ask('/v1/responses', **okay)[1], items(stream('/v1/responses', **okay))):
+            check('a complete one', d['status'] == 'completed' and d['completed_at'] and d['incomplete_details'] is None and d['output'][0]['status'] == 'completed'
+                  and d['output'][0]['content'][0]['text'] == 'okay' and 0 < d['usage']['output_tokens'] < 12, d)
+        d = items(stream('/v1/responses', input='w300', max_output_tokens=4000, extra_params={'ignore_eos': True}, **none))
+        check('the context is full', d['incomplete_details'] == {'reason': 'context_limit'}, d['incomplete_details'])
+        more = {'input': user, 'max_output_tokens': 20, 'thinking_budget_tokens': 5}
+        for d in (ask('/v1/responses', **more)[1], items(stream('/v1/responses', **more))):
+            check('thoughts in a response', [(i['type'], i['status'], i['content'][0]['text']) for i in d['output']] == [
+                ('reasoning', 'completed', want['reasoning_content']), ('message', 'incomplete', want['content'])]
+                and 0 < d['usage']['output_tokens_details']['reasoning_tokens'] < 20, (want, d))
+        d = ask('/v1/responses', input=user, max_output_tokens=3)[1]
+        check('only thoughts', [(i['type'], i['status']) for i in d['output']] == [('reasoning', 'incomplete')] and d['usage']['output_tokens_details']['reasoning_tokens'] == 3, d)
+        d = ask('/v1/responses', input='w300', max_output_tokens=300, text={'format': {'type': 'json_schema', 'name': 'x', 'schema': form}}, **none)[1]
+        check('a schema in a response', fits(json.loads(d['output'][0]['content'][0]['text'])), d)
+        c = chat(user, logprobs=True, top_logprobs=2, **brief)['logprobs']['content']
+        e = stream('/v1/responses', input=user, include=['message.output_text.logprobs'], top_logprobs=2, **none)
+        check('logprobs of a response', [x for y in e if y['type'] == 'response.output_text.delta' for x in y['logprobs']] == c, e)
+        e = stream('/v1/responses', input='w300 ' * 300, max_output_tokens=2, return_progress=True, timings_per_token=True, **none)
+        items(e)
+        check('progress and times', any(x['prompt_progress']['processed'] <= x['prompt_progress']['total'] for x in e if 'prompt_progress' in x)
+              and all('timings' in x for x in e if x['type'].endswith('.delta')) and 'timings' in e[-1], e)
+
+        mine = [{'type': 'function', **t['function'], 'strict': True} for t in tools]
+        for choice in ('required', {'type': 'function', 'name': 'set'}, {'type': 'allowed_tools', 'mode': 'required', 'tools': [{'type': 'function', 'name': 'set'}]}):
+            more = {'input': user, 'max_output_tokens': 1500, 'tools': mine + [{'type': 'web_search'}], 'tool_choice': choice, **none}
+            for d in (ask('/v1/responses', **more)[1], items(stream('/v1/responses', **more))):
+                check(f'tools of a response: {choice}', d['status'] == 'completed' and d['output'] and all(i['type'] == 'function_call' and i['status'] == 'completed'
+                      and i['id'] == 'fc_' + i['call_id'] and (fits(json.loads(i['arguments'])) if i['name'] == 'set' else i['arguments'] == '{}') for i in d['output'])
+                      and (choice == 'required' or d['output'][0]['name'] == 'set'), d)
+        talk = user + [{'role': 'assistant', 'content': 'w304', 'reasoning_content': 'w305', 'tool_calls': [call, {**call, 'id': 'c2'}]},
+                       {'role': 'tool', 'tool_call_id': 'c1', 'content': 'noon'}, {'role': 'tool', 'tool_call_id': 'c2', 'content': 'night'}, {'role': 'user', 'content': 'w306'}]
+        i = {'type': 'function_call', 'call_id': 'c1', 'id': 'fc_c1', 'name': 'set', 'arguments': '{"a":1,"b":"x"}', 'status': 'completed'}
+        same = user + [{'type': 'reasoning', 'id': 'rs_1', 'summary': [], 'content': [{'type': 'reasoning_text', 'text': 'w305'}]},
+                       {'type': 'message', 'role': 'assistant', 'id': 'msg_1', 'status': 'completed', 'content': [{'type': 'output_text', 'text': 'w304', 'annotations': []}]},
+                       i, {**i, 'call_id': 'c2'}, {'type': 'function_call_output', 'call_id': 'c1', 'output': 'noon'},
+                       {'type': 'function_call_output', 'call_id': 'c2', 'output': [{'type': 'input_text', 'text': 'night'}]}, {'role': 'user', 'content': 'w306'}]
+        n = tokens('/v1/chat/completions/input_tokens', messages=talk, tools=tools)
+        check('a long conversation', n and tokens('/v1/responses/input_tokens', input=same, tools=mine) == tokens('/responses/input_tokens', input=same, tools=mine) == n, n)
+        check('the response to it', ask('/v1/responses', input=same, tools=mine, tool_choice='none', **none)[1]['output'][0]['content'][0]['text']
+              == chat(talk, tools=tools, tool_choice='none', **brief)['message']['content'])
+        for body, words in (({}, "'input' is required"), ({'input': 5}, "'input' is required"), ({'input': [{'type': 'x'}]}, 'cannot use an item'),
+                            ({'input': 'a', 'previous_response_id': 'resp_1'}, 'previous_response_id'), ({'input': 'a', 'tools': 5}, "'tools' must be"),
+                            ({'input': [{'role': 'user', 'content': [{'type': 'input_image', 'image_url': 'x'}]}]}, 'reads only text'),
+                            ({'input': [{'role': 'user', 'content': [{'type': 'input_file'}]}]}, 'input_file'), ({'input': 'a', 'text': 'b'}, "'text' must be"),
+                            ({'input': 'a', 'text': {'format': {'type': 'xml'}}}, 'text.format.type'), ({'input': 'w300 ' * 3000}, 'more than the context')):
+            status, d = ask('/v1/responses', **body)
+            check(f'wrong: {words}', status == 400 and words in d['error']['message'], (status, d))
+
+        # somebody counts tokens while replies are made that go on with a message
+        begun = [{'messages': [{'role': 'user', 'content': f'w{300 + n}'}, {'role': 'assistant', 'content': f'w{400 + n} w{500 + n}'}], 'echo': True, 'max_tokens': 8,
+                  'temperature': 0, **brief} for n in range(12)]
+        alone = [s.post('/v1/chat/completions', **b)[1]['choices'] for b in begun]
+        others = [{}] * 36
+
+        def both(n):
+            if n % 3:
+                others[n] = s.post('/v1/messages/count_tokens', messages=[{'role': 'user', 'content': 'w310'}, {'role': 'assistant', 'content': [{'type': 'thinking', 'thinking': 'w311 ' * n}]}],
+                                   tools=[{'name': 'x'}], tool_choice={'type': 'any'})[0]
+            else:
+                others[n] = s.post('/v1/chat/completions', **begun[n // 3])[1]['choices']
+        side_by_side(both, range(36), 12)
+        check('counting disturbs nobody', all(others[n] == (200 if n % 3 else alone[n // 3]) for n in range(36)), (alone, others))
+    finally:
+        check('the program did not end', s.end(), s.log[-900:])
+
+
 def with_key():
     s = Server(WORK / 'files', 'a', '--api-key', 'one,two', '--host', '127.0.0.1')
     try:
@@ -761,8 +1004,8 @@ def manager():
 if __name__ == '__main__':
     start = time.time()
     try:
-        steps = {'downloads': downloads, 'terminal': terminal, 'interface': interface, 'with_key': with_key, 'manager': manager}
-        if 'interface' in sys.argv or 'with_key' in sys.argv:
+        steps = {'downloads': downloads, 'terminal': terminal, 'interface': interface, 'apis': apis, 'with_key': with_key, 'manager': manager}
+        if {'interface', 'apis', 'with_key'} & set(sys.argv):
             terminal()
         for name, step in steps.items():
             chosen = [a for a in sys.argv if a in steps]

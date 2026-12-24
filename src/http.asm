@@ -49,6 +49,8 @@ desk_state      resd 1                  ; 0 = free, 1 = taken, 2 = taken, and so
 engine_next     resd 1                  ; numbers for those who want the engine,
 engine_turn     resd 1                  ;   and the one whose turn it is
 conn_count      resd 1
+        alignb  8
+stream_since    resq 1                  ; when the last event was sent
 
 section CODE
 
@@ -303,7 +305,16 @@ error_text:
         mov     r13, rdx
         mov     r14d, edi
         SB_BEGIN
-        PUT     '{"error":{"code":'
+        PUT     '{'
+        mov     rax, [rbx+CN.path]      ; the interface of Anthropic has a type for everything
+        test    rax, rax
+        jz      .usual
+        mov     rcx, "/v1/mess"
+        cmp     [rax], rcx
+        jne     .usual
+        PUT     '"type":"error",'
+.usual:
+        PUT     '"error":{"code":'
         mov     edi, r14d
         call    put_int
         PUT     ',"message":'
@@ -381,7 +392,7 @@ stream_open:                            ; the head of a stream of events, once
 .ret:
         ret
 
-event_send:                             ; rax, rdx = text: one event
+event_send:                             ; rax, rdx = text: the data of one event
         SAVE    rax, rdx
         call    stream_open
         RS      "data: "
@@ -390,6 +401,17 @@ event_send:                             ; rax, rdx = text: one event
         shr     rsi, 32
         call    rs_str
         RS      10, 10
+        jmp     events_send.out
+events_send:                            ; rax, rdx = text: one event or several as they go over the line
+        SAVE    rax, rdx
+        call    stream_open
+        pop     rdi
+        pop     rsi
+        shr     rsi, 32
+        call    rs_str
+.out:
+        call    plat_time_us
+        mov     [stream_since], rax
         jmp     rs_flush
 
 ; ---- receiving ---------------------------------------------------------

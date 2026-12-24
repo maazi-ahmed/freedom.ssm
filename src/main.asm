@@ -71,6 +71,7 @@
         SOURCE  "sha256.asm"
         SOURCE  "hub.asm"
         SOURCE  "server.asm"
+        SOURCE  "apis.asm"
         SOURCE  "command.asm"
 
 TOKENS_MAX      equ CTX_MAX
@@ -82,8 +83,10 @@ time_prompt     resq 1                  ; microseconds
 time_reply      resq 1
 reply_since     resq 1                  ; when the reply began
 eval_tell       resq 1                  ; called after every batch with: tokens read, of how many
+token_tell      resq 1                  ; called after every token of a reply
 count_prompt    resd 1
 count_reply     resd 1
+count_thoughts  resd 1                  ; how many of them were thoughts
 one_token       resd 1
 bench_read      resd 1                  ; tokens read until then
 bench_since     resq 1                  ; when the last batch was done
@@ -191,6 +194,7 @@ generate:
         xor     r13d, r13d
         mov     dword [st_len], 0
         mov     dword [count_reply], 0
+        mov     dword [count_thoughts], 0
         call    sample_begin
         call    plat_time_us
         mov     r12, rax
@@ -218,6 +222,10 @@ generate:
         call    is_eog
         je      .end
         inc     dword [count_reply]
+        cmp     dword [rp_state], RP_THINK
+        jne     .no_thought
+        inc     dword [count_thoughts]
+.no_thought:
         mov     edi, ebx
         call    tok_piece
         test    edx, edx
@@ -241,6 +249,11 @@ generate:
         mov     esi, 1
         mov     edx, 1
         call    decode
+        mov     rax, [token_tell]
+        test    rax, rax
+        jz      .told
+        call    rax
+.told:
         mov     eax, [choice+SMP.max]
         test    eax, eax
         js      .next
