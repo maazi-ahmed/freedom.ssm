@@ -1748,6 +1748,20 @@ turn_run:
         call    lora_reset
         call    spec_begin
 .choose:
+        cmp     dword [serving], 0      ; here the conversation is kept: with --context-shift it loses its oldest tokens
+        jne     .history
+.shorten:
+        mov     eax, [turn_count]
+        cmp     eax, [n_ctx]
+        jb      .history
+        lea     rdi, [tokens]
+        mov     esi, eax
+        call    shift_cut
+        test    eax, eax
+        jz      .history
+        mov     [turn_count], eax
+        jmp     .shorten
+.history:
         call    region_choose
         call    many_load
         call    seq_forget

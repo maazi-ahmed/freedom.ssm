@@ -765,6 +765,7 @@ rope_settings:
         jne     .named
         movss   xmm1, [f_one]
 .named:
+        call    rope_override           ; what the command line says
         movss   xmm0, [rope_yarn]       ; less than 0: the file says nothing about it
         ucomiss xmm0, [f_zero]
         jae     .set

@@ -19,6 +19,7 @@ BODY_MAX        equ 64 << 20            ;   and what follows it
 OUT_ROOM        equ 16384
 SEND_PIECE      equ 4096                ; so much fits when a connection takes something at all
 CONN_MAX        equ 200                 ; connections at the same time
+CONN_REFUSED    equ 56                  ; above them, so many are told that it is too many
 REQUEST_TIME    equ 30000000            ; microseconds in which a request has to be there, and more for what is long:
 REQUEST_RATE    equ 4                   ;   16 for every byte that has come (some 60 KB a second)
 
@@ -296,6 +297,9 @@ rs_head:                                ; edi = status, rsi, edx = type of the c
         mov     esi, [rbx+CN.origin_n]
         call    rs_str
         RS      CRLF, "Vary: Origin", CRLF
+        cmp     dword [opt_cors_credentials], 0
+        je      .ret
+        RS      "Access-Control-Allow-Credentials: true", CRLF
 .ret:
         RESTORE r12, r13, r14
         ret
@@ -1069,6 +1073,17 @@ who_asks:                               ; -> ZF set: somebody who may
         jz      .yes
         mov     r14, rax
         mov     [rbx+CN.origin_n], edx
+        cmp     qword [opt_cors_origins], 0
+        je      .usual
+        mov     rdi, rax                ; --cors-origins: a list, * = every page, localhost = as without it
+        mov     esi, edx
+        call    origin_listed
+        je      .good
+        cmp     ecx, 1
+        jne     .no
+        mov     rax, r14
+        mov     edx, [rbx+CN.origin_n]
+.usual:
         cmp     dword [api_key_set], 0  ; the key decides
         jne     .good
         lea     ecx, [rdx-3]            ; "null" and the like: somebody hides
@@ -1109,6 +1124,58 @@ section .bss
 api_key_set     resd 1                  ; 1 = --api-key was given
 serve_home      resd 1                  ; 1 = only this computer can reach the server
 section CODE
+
+origin_listed:                          ; rdi, esi = the origin -> ZF set: --cors-origins has it; else ecx = 1: it says localhost
+        SAVE    r12, r13, r14, r15
+        mov     r12, rdi
+        mov     r13d, esi
+        mov     r14, [opt_cors_origins]
+        xor     r15d, r15d              ; "localhost" is in the list
+.entry:
+        xor     ecx, ecx
+.length:
+        mov     al, [r14+rcx]
+        test    al, al
+        jz      .there
+        cmp     al, ','
+        je      .there
+        inc     ecx
+        jmp     .length
+.there:
+        cmp     ecx, 1
+        jne     .words
+        cmp     byte [r14], '*'
+        je      .yes
+.words:
+        cmp     ecx, 9
+        jne     .same
+        cmp     dword [r14], 'loca'
+        jne     .same
+        cmp     dword [r14+4], 'lhos'
+        jne     .same
+        mov     r15d, 1
+.same:
+        push    rcx
+        push    rcx
+        mov     rdi, r14
+        mov     esi, ecx
+        mov     rdx, r12
+        mov     ecx, r13d
+        call    str_eq
+        pop     rcx
+        pop     rcx
+        je      .ret
+        cmp     byte [r14+rcx], 0
+        lea     r14, [r14+rcx+1]
+        jne     .entry
+        mov     ecx, r15d
+        or      eax, 1
+        jmp     .ret
+.yes:
+        cmp     eax, eax
+.ret:
+        RESTORE r12, r13, r14, r15
+        ret
 
 key_ok:                                 ; -> ZF set: the key of the request is one of ours, or there is none
         cmp     dword [api_key_set], 0
@@ -1173,6 +1240,9 @@ key_ok:                                 ; -> ZF set: the key of the request is o
 
 connection:                             ; a thread begins here, rcx = the socket
         mov     r12, rcx
+        xor     r13d, r13d
+        btr     r12, 63                 ; set by the loop that accepts: one too many
+        setc    r13b
         call    set_float_mode
         mov     edi, CN_size
         call    plat_alloc
@@ -1181,6 +1251,8 @@ connection:                             ; a thread begins here, rcx = the socket
         call    read_head
         test    eax, eax
         jz      .over
+        test    r13d, r13d
+        jnz     .refuse
         call    route
 .over:
         call    rs_flush
@@ -1204,6 +1276,14 @@ connection:                             ; a thread begins here, rcx = the socket
         jle     .hang_up
         dec     r12d
         jnz     .drain
+        jmp     .hang_up
+.refuse:
+        mov     dword [rbx+CN.unread], 1
+        VTEXT   '{"error":{"code":503,"message":"too many connections at once, try again","type":"unavailable_error"}}'
+        mov     rsi, rax
+        mov     edi, 503
+        call    answer_json
+        jmp     .over
 .hang_up:
         mov     rdi, [rbx+CN.sock]
         call    plat_hangup
@@ -1298,8 +1378,28 @@ route:
         mov     edi, 204
         LSTR    rsi, edx, "text/plain"
         call    rs_head
-        RS      "Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS", CRLF, \
-                "Access-Control-Allow-Headers: "
+        RS      "Access-Control-Allow-Methods: "
+        mov     rdi, [opt_cors_methods]
+        test    rdi, rdi
+        jz      .methods
+        call    str_len
+        mov     esi, eax
+        mov     rdi, [opt_cors_methods]
+        call    rs_str
+        jmp     .headers
+.methods:
+        RS      "GET, POST, DELETE, OPTIONS"
+.headers:
+        RS      CRLF, "Access-Control-Allow-Headers: "
+        mov     rdi, [opt_cors_headers]
+        test    rdi, rdi
+        jz      .asked
+        call    str_len
+        mov     esi, eax
+        mov     rdi, [opt_cors_headers]
+        call    rs_str
+        jmp     .options_end
+.asked:
         HEADER  "access-control-request-headers:"
         test    rax, rax
         jz      .any

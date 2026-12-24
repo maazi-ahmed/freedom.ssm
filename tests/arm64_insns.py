@@ -250,7 +250,7 @@ class Snippets:
         data = TABLE
         at = {"text_begin": CODE, "text_end": CODE + len(self.x86), "rdata_begin": data, "rdata_end": data + size, "data_begin": data + size, "data_end": data + size, "mbss_end": data + size}
         t = T.Translator(b"\0" * data + self.tables, at, {})
-        t.place.update({"unix_start": 0, "on_crash": 0, "on_ctrl_c": 0})
+        t.place.update({"unix_start": 0, "on_crash": 0, "on_ctrl_c": 0, "c_main": 0, "c_thread": 0})
         t.runtime()
         md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_64)
         md.detail = True

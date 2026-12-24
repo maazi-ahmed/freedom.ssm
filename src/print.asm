@@ -37,7 +37,23 @@ out_flush:
         lea     rdi, [out_buf]
         mov     edx, [out_err]
         cmp     edx, 2
+        je      .error
+        cmp     edx, 1
         jne     plat_write
+        cmp     qword [log_file], 0     ; the log goes into --log-file as well
+        je      .no_file
+        SAVE    rdi, rsi
+        mov     rdx, rsi
+        mov     rsi, rdi
+        mov     rdi, [log_file]
+        call    plat_write_file
+        RESTORE rdi, rsi
+        mov     edx, 1
+.no_file:
+        cmp     dword [log_quiet], 0
+        je      plat_write
+        ret
+.error:
         xchg    rsi, rdi                ; the message of an error, as much as there is room
         mov     ecx, ERR_MAX
         sub     ecx, [err_len]
@@ -355,6 +371,7 @@ fail_end:
         mov     qword [fail_stack], 0
         jmp     [fail_to]
 .end:
+        mov     dword [log_quiet], 0    ; (what ends the program is always said)
         PRINT   "error: "
         lea     rdi, [err_text]
         mov     esi, [err_len]
