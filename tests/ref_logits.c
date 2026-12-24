@@ -1,5 +1,6 @@
 /* Reference for the tests: the raw scores of llama.cpp for given tokens.
  *   ref_logits MODEL IDS_FILE OUT_FILE [batch] [threads] [f16|bf16|f32 cache] [repack 0|1]
+ * With -DFAST the program is ref_fast: exact caches with the fast attention, which MiniMax M3 needs to choose blocks.
  * Writes one row of floats (the whole vocabulary) per token, like freedom --ids --dump.
  */
 #include <stdio.h>
@@ -33,7 +34,11 @@ int main(int argc, char **argv) {
     cp.n_threads = cp.n_threads_batch = threads; cp.no_perf = true;
     if (f32 || bf16) {      /* the fast attention would convert the cache to F16 anyway */
         cp.type_k = cp.type_v = f32 ? GGML_TYPE_F32 : GGML_TYPE_BF16;
+#ifdef FAST
+        cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
+#else
         cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
+#endif
     }
     struct llama_context *ctx = llama_init_from_model(model, cp);
     if (!ctx) { fprintf(stderr, "no context\n"); return 1; }

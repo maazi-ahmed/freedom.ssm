@@ -248,6 +248,8 @@ arch_table:
   ARCH "seed_oss",      F_POSTFFN,                      ACT_SILU,  GATE_SOFTMAX, 0
   ARCH "apertus",       0,                              ACT_XIELU, GATE_SOFTMAX, su_apertus
   ARCH "minimax-m2",    F_QKWHOLE | F_MNORM | F_KGATE,  ACT_SILU,  GATE_SOFTMAX, 0
+  ARCH "minimax-m3",    F_KEXPERT,                      ACT_OAI,   GATE_SIGMOID, su_minimax_m3
+  ARCH "minimax-01",    F_MNORM,                        ACT_SILU,  GATE_SOFTMAX, su_minimax01
   ARCH "mimo2",         F_SWA | F_MNORM,                ACT_SILU,  GATE_SIGMOID, su_mimo2
   ARCH "spark2_5",      F_SWA,                          ACT_GELU_ERF,  GATE_SOFTMAX, su_swa_list
   ARCH "maincoder",     F_ADJ | F_QKAFTER,              ACT_SILU,  GATE_SOFTMAX, 0

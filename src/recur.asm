@@ -386,6 +386,25 @@ recur_settings:
         KEY_ENTRY ".attention.recurrent_layers", rc_recur_kv
         ret
 
+layer_recurrent:                        ; r14d = number of the layer -> eax = 0 if it has attention
+        mov     rdi, [rc_recur_kv]
+        test    rdi, rdi
+        jz      .interval
+        mov     esi, r14d
+        xor     edx, edx
+        jmp     hp_layer
+.interval:
+        mov     ecx, [rc_every]
+        mov     eax, 1
+        test    ecx, ecx
+        jz      .ret
+        lea     eax, [r14+1]
+        xor     edx, edx
+        div     ecx
+        mov     eax, edx
+.ret:
+        ret
+
 state_bytes_of:                         ; ecx = rows, eax = floats -> rax = bytes
         add     eax, 15
         and     eax, -16
@@ -632,25 +651,9 @@ su_qwen35:
         ja      not_supported
         ret
 .shape:
-        mov     rdi, [rc_recur_kv]
-        test    rdi, rdi
-        jz      .interval
-        mov     esi, r14d
-        xor     edx, edx
-        call    hp_layer
+        call    layer_recurrent
         test    eax, eax
         jz      shape_std
-        jmp     .delta
-.interval:
-        mov     ecx, [rc_every]
-        test    ecx, ecx
-        jz      .delta
-        lea     eax, [r14+1]
-        xor     edx, edx
-        div     ecx
-        test    edx, edx
-        jz      shape_std
-.delta:
         mov     dword [r15+LY.heads], 1
         call    delta_floats
         mov     ecx, [rc_conv]

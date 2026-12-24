@@ -67,6 +67,7 @@
         SOURCE  "qwen4.asm"
         SOURCE  "inkling.asm"
         SOURCE  "kimi3.asm"
+        SOURCE  "minimax.asm"
         SOURCE  "gemma.asm"
         SOURCE  "encoder.asm"
         SOURCE  "mla.asm"

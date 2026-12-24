@@ -327,6 +327,7 @@ struc LY                        ; a layer
   .ratio        resd 1          ; tokens of such a cell, 0 = there are none
   .same         resd 1          ; 1 = keys are values, too
   .extent       resd 1          ;   and how many distances these are
+  .picks        resd 1          ; numbers of the list of positions for each head of keys, 0 = they have one together
   .phys         resd 1          ; its number in the model file, where layers run several times
                 alignb 8        ; (whole layers are copied)
 endstruc

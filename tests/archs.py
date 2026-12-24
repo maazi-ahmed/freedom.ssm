@@ -98,6 +98,8 @@ MOE = set('''llama4 cohere2moe grok qwen2moe qwen3moe qwen3next qwen3vlmoe qwen3
     beam nemochonk zaya1 raon1 xing4_0'''.split())
 MLA = set('deepseek2 deepseek32 glm-dsa dots3note kimi-linear bailingmoe3 kimi-k3 kimi-k31 glm5-next mistral4 hy_v4 raon1 xing4_0'.split())
 HYBRID = set('plamo2 jamba nemotron_h nemotron_h_moe granitehybrid lfm2 lfm2moe lfm3 kimi-linear bailingmoe3 kimi-k3 kimi-k31'.split())
+# llama.cpp lets it choose blocks only with the fast attention; that rounds the caches of layers without an index to F16
+FAST = {'minimax-m3'}
 SWA_LIST = set('''cohere2moe mimo2 step35 spark2_5 muse-glimmer muse-spark granite_swa dots3note maple flint
     bienenelfe1 kolibri1 ergo beam ricursive domynedge'''.split())
 
@@ -182,7 +184,7 @@ def meta(arch, moe):
                   'ple.head_offsets': (U64, [0, 101, 204, 311, 420, 533, 660, 791]),
                   'ple.head_vocab_sizes': (U64, [101, 103, 107, 109, 113, 127, 131, 137]),
                   'engram.pad_token_id': 2, 'engram.token_map': [i % 61 for i in range(vocab)]})
-    if arch == 'minimax-m3': m['rope.dimension_count'] = 64
+    if arch == 'minimax-m3': m.update({'rope.dimension_count': 64, 'attention.indexer.head_count': heads})
     if arch == 'gemma4':
         m.update({'embedding_length_per_layer_input': embd // 2, 'attention.shared_kv_layers': 0,
                   'attention.key_length_swa': head, 'attention.value_length_swa': head,
@@ -305,6 +307,14 @@ TESTS = {
     'hunyuan-dense': [''], 'hunyuan_vl': [''], 'hunyuan-moe': [''], 'hy_v3': ['-dense_too', '-expert_bias'], 'smollm3': PLAIN, 'gpt-oss': [''],
     'lfm2': ['', '-output.weight', 'attention.sliding_window=0', 'shortconv.l_cache=7'], 'lfm2moe': [''], 'lfm3': ['', '-output.weight -post_attention_norm -post_ffw_norm', 'shortconv.l_cache=7 attention.head_count=[4,0,4] attention.head_count_kv=[2,0,1]', 'attention.head_count=4 attention.head_count_kv=[2,0,2] attention.key_length=128 attention.value_length=128 attention.sliding_window=9'],
     'smallthinker': [''], 'seed_oss': PLAIN, 'apertus': ['-q_norm.bias -k_norm.bias', '-bias'],
+    'minimax-m3': [v + NO_QKV for v in ('', 'attention.indexer.top_k=3 attention.indexer.types=[1,1]', 'attention.indexer.types=[1,1] attention.indexer.top_k=5 attention.indexer.local_blocks=2 attention.indexer.block_size=3 expert_count=5 expert_used_count=3 expert_weights_norm=true',
+                                        'block_count=3 leading_dense_block_count=0 attention.head_count=4 attention.head_count_kv=2 attention.indexer.head_count=2 attention.indexer.key_length=64 rope.dimension_count=32 '
+                                        'attention.indexer.top_k=4 attention.indexer.types=[1,0,1] expert_shared_count=2 expert_weights_scale=2.5',
+                                        'attention.indexer.top_k=2 attention.indexer.local_blocks=2 attention.indexer.block_size=5 attention.indexer.types=[1,1]',
+                                        'block_count=3 attention.head_count=4 attention.head_count_kv=2 attention.indexer.head_count=2 attention.indexer.key_length=64 rope.dimension_count=32 attention.indexer.top_k=7 '
+                                        'attention.indexer.block_size=2 attention.indexer.local_blocks=3 attention.indexer.types=[1,1,1]')],
+    'minimax-01': ['', 'block_count=5 full_attention_interval=3 attention.head_count=4 attention.head_count_kv=2 expert_count=5 expert_used_count=3 residual_scale=0.8',
+                   'block_count=4 attention.recurrent_layers=[1,0,0,1] rope.dimension_count=32 expert_weights_scale=1.5 -output.weight'],
     'minimax-m2': [''], 'mimo2': [v + ' -attn_q.bias -attn_k.bias -attn_v.bias' for v in ('-dense_too', '-expert_bias')], 'step35': ['-dense_too', '-expert_bias -attn_gate expert_count=5 expert_used_count=3 swiglu_clamp_exp=[0.0,0.5] swiglu_clamp_shexp=[0.0,0.25]', '-dense_too attention.sliding_window=9 rope.freq_base_swa=5000.0 -q_norm -rope'], 'spark2_5': PLAIN, 'maincoder': [''], 'muse-glimmer': [''],
     'mellum': [''], 'pangu-embedded': ['-rope', '-output.weight -rope'], 'llama4': ['', 'expert_count=5 expert_used_count=3', 'attention.sliding_window=8192 rope.freq_base_swa=5000.0', 'attention.rope_pattern=[1,0,0,1]'],
     'deci': PLAIN + ['-rope -attn_output.bias block_count=4 attention.head_count=[2,2,0,2] attention.head_count_kv=[2,0,0,1] feed_forward_length=[384,256,384,192]'], 'grok': ['', '-ffn_gate.weight -ffn_up.weight -ffn_down.weight expert_count=5 expert_used_count=3', 'final_logit_softcapping=20.0 attn_logit_softcapping=2.0 attention.output_scale=0.25'],
@@ -580,8 +590,10 @@ def floats(path):
 def one(args, arch, variant, number):
     label = f'{arch} {variant}'.strip()
     path = os.path.join(args.work, f'{arch}-{number}.gguf')
+    fast = arch in FAST and 'top_k' in variant
+    tool = args.ref_fast if fast else args.ref
     if args.cache:      # models and scores of llama.cpp from an earlier run
-        key = '|'.join([arch, variant, str(args.count)] + [str(os.path.getmtime(t)) for t in (args.tiny, args.ref)])
+        key = '|'.join([arch, variant, str(args.count)] + [str(os.path.getmtime(t)) for t in (args.tiny, tool)])
         path = os.path.join(args.cache, f'{arch}-{hashlib.md5(key.encode()).hexdigest()[:12]}.gguf')
     ref, own, skip = path + '.ref', path + f'.own{os.getpid()}', path + '.skip'
     # the table is for numbers of 16 bits: one in some hundred falls to the other side of a step, in llama.cpp with
@@ -590,7 +602,7 @@ def one(args, arch, variant, number):
     pool = re.search(r'\bpool=(\w+)', variant)      # vectors instead of scores
     count = 2 * args.count if 'long' in variant.split() else args.count
     ids = args.ids + ('2' if 'long' in variant.split() else '')
-    limit = args.limit * (200 if arch == 'gemma3n' and not re.search(r'block_count=\d\b', variant) else 10 if rough else 1)
+    limit = args.limit * (200 if arch == 'gemma3n' and not re.search(r'block_count=\d\b', variant) else 20 if fast and re.search(r'types=\S*0', variant) else 10 if rough else 1)
     try:
         if args.cache and os.path.exists(skip): return label, 'skip', open(skip, encoding='utf-8').read()
         if not (args.cache and os.path.exists(ref)):
@@ -598,7 +610,7 @@ def one(args, arch, variant, number):
                 make(args, arch, variant, path)
                 if pool: run([args.ref_embed, path, args.ids, ref + '.new', pool[1], '1', 'f32'])
                 # (it holds the picture tokens of Chameleon back in the first scores of a batch only)
-                else: run([args.ref, path, ids, ref + '.new', '1' if arch == 'chameleon' else '32', '1', 'f32'])
+                else: run([tool, path, ids, ref + '.new', '1' if arch == 'chameleon' else '32', '1', 'f32'])
                 os.replace(ref + '.new', ref)
             except RuntimeError as e:
                 note = 'llama.cpp cannot make or load it: ' + ' '.join(str(e).split())[:160]
@@ -650,7 +662,7 @@ def main():
     p.add_argument('--together', action='store_true', help='does it matter whether other texts are in the same batch?')
     args = p.parse_args()
     end = '.exe' if os.name == 'nt' else ''
-    args.tiny, args.ref, args.ref_embed = (os.path.join(args.tools, n + end) for n in ('tiny', 'ref_logits', 'ref_embed'))
+    args.tiny, args.ref, args.ref_fast, args.ref_embed = (os.path.join(args.tools, n + end) for n in ('tiny', 'ref_logits', 'ref_fast', 'ref_embed'))
     args.exe = os.path.abspath(args.exe)
     args.ids = os.path.join(args.work, f'ids{os.getpid()}.txt')
     x, ids = 12345, []
