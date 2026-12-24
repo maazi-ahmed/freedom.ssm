@@ -1245,12 +1245,15 @@ struc DN                                ; a download
   .id_n         resd 1
   .error_n      resd 1
   .name_n       resd 1
+  .asked_n      resd 1
+                resd 1
   .arena        resb AR_size
   .list         resq 1                  ; GF of its files
   .answer       resq 1                  ; where their names are
   .sum          resb SHA_size
   .error        resb 512
   .id           resb 320                ; USER/REPOSITORY:QUANT
+  .asked        resb 320                ; the same as it was asked for, perhaps without :QUANT
   .name         resb 512                ; a certain file of the repository, or ""
   .now          resb 320                ; name of the file that comes now
   .folder       resb 3072
@@ -1274,10 +1277,16 @@ dl_begin:                               ; rdi = DN, rsi, edx = USER/REPOSITORY[:
         mov     edx, 319
 .id:
         mov     [r8+DN.id_n], edx
+        mov     [r8+DN.asked_n], edx
         lea     rdi, [r8+DN.id]
+        mov     r10, rsi
         mov     ecx, edx
         rep     movsb
         mov     byte [rdi], 0
+        lea     rdi, [r8+DN.asked]
+        mov     rsi, r10
+        mov     ecx, edx
+        rep     movsb
         lea     rdi, [r8+DN.name]
         mov     byte [rdi], 0
         test    r9, r9

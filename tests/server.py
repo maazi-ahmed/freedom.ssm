@@ -590,6 +590,8 @@ def manager():
         s.post('/models', model='my/four')
         s.post('/models', model='my/slow')
         s.post('/models', model='my/slow')      # it is on its way already
+        until(lambda x: any(d['id'] == 'my/slow:Q4_0' for d in x['downloads']))
+        s.post('/models', model='my/slow')      # also after it got its whole name
         state = until(lambda x: [d['state'] for d in x['downloads']][:2] == ['done', 'done'] and x['downloads'][2]['done'] > 0)
         check('downloads side by side', [(d['id'], d['state']) for d in state['downloads']]
               == [('my/three:Q4_K_M', 'done'), ('my/four:Q8_0', 'done'), ('my/slow:Q4_0', 'downloading')]

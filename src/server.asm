@@ -1221,6 +1221,11 @@ download_find:                          ; rax, rdx = name of a model -> rax = th
         mov     ecx, r12d
         call    same_letters
         je      .found
+        lea     rdi, [r13+DN.asked]     ; its QUANT was only found out later
+        mov     esi, [r13+DN.asked_n]
+        mov     ecx, r12d
+        call    same_letters
+        je      .found
 .step:
         add     r13, DN_size
         dec     r14d
