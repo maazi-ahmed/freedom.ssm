@@ -49,6 +49,7 @@ engine_init:                            ; after model_load; n_ctx, n_batch, n_th
         mov     [n_high], eax
 .plan:
         call    plan_build
+        call    gpu_choose
 .size:
         xor     edi, edi
         call    engine_layout           ; how much is needed
@@ -96,7 +97,8 @@ engine_init:                            ; after model_load; n_ctx, n_batch, n_th
         call    engine_layout
         mov     rax, [bufs + B_L*BF_size + BF.ptr]
         mov     [logits], rax
-        jmp     rope_init
+        call    rope_init
+        jmp     gpu_ready
 .kv_unsaid:                             ; what is forgotten after every text needs little room
         cmp     dword [rc_both], BOTH_NONE
         jne     .kv_exact
@@ -288,6 +290,11 @@ engine_layout:                          ; rdi = address of the memory (0 to meas
         cmova   eax, ecx
 .ring:
         mov     [r15+LY.ring], eax
+        cmp     dword [r15+LY.dev], 0
+        je      .cells_here
+        cmp     dword [opt_gpu_check], 0
+        je      .cached                 ; (gpu_ready has memory for them)
+.cells_here:
         mov     ecx, [r15+LY.kv_heads]
         imul    rax, rcx
         mov     ecx, [r15+LY.kcell]

@@ -2324,11 +2324,17 @@ plan_build:                             ; after bind_tensors; n_ctx and n_batch 
         lea     r15, [layers]
         xor     r14d, r14d
 .layer:
+        lea     rcx, [layer_ops]
+        mov     rax, [plan_end]
+        mov     [rcx+r14*8], rax
         call    [rc_layer]
         add     r15, LY_size
         inc     r14d
         cmp     r14d, [hp_layers]
         jb      .layer
+        lea     rcx, [layer_ops]
+        mov     rax, [plan_end]
+        mov     [rcx+r14*8], rax
         cmp     qword [rc_finish], 0
         je      .finished
         call    [rc_finish]

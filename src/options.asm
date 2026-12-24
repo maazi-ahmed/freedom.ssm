@@ -97,6 +97,9 @@ option_table:
         OPT     OK_INT,   opt_batch,       "-b", "--batch-size", "-ub", "--ubatch-size"
         OPT     OK_INT,   opt_threads,     "-t", "--threads"
         OPT     OK_TEXT,  opt_kv,          "--kv"
+        OPT     OK_TEXT,  opt_ngl,         "-ngl", "--gpu-layers", "--n-gpu-layers"
+        OPT     OK_FLAG,  opt_gpu_check,   "--gpu-check"
+        OPT     OK_TEXT,  opt_dev,         "-dev", "--device"
         OPT     OK_TEXT,  opt_cpu,         "--cpu"
         ; the choice of words
         OPT     OK_LONG,  opt_sp+SMP.seed,  "-s", "--seed"
@@ -180,7 +183,7 @@ option_table:
                                            "--no-display-prompt", "-co", "--color", "-i", "--interactive", "--simple-io", \
                                            "--context-shift", "--no-context-shift", "--cache-prompt", "--models-autoload", \
                                            "--embedding", "--embeddings"
-        OPT     OK_SKIP_VALUE, opt_nothing, "-ngl", "--gpu-layers", "--n-gpu-layers", "-fa", "--flash-attn", "-dev", "--device", \
+        OPT     OK_SKIP_VALUE, opt_nothing, "-fa", "--flash-attn", \
                                            "-sm", "--split-mode", "-ts", "--tensor-split", "-mg", "--main-gpu", "-ctk", \
                                            "--cache-type-k", "-ctv", "--cache-type-v", "-np", "--parallel", "-tb", \
                                            "--threads-batch", "--numa", "--prio", "--poll", "-ot", "--override-tensor", \

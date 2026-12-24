@@ -17,6 +17,7 @@
 %include "defs.inc"
 %include "slots.inc"
 %include "parts.inc"
+%include "gpu.inc"
 %ifdef LINUX
 %include "elf64.inc"
         SOURCE  "linux.asm"
@@ -90,7 +91,10 @@
         SOURCE  "server.asm"
         SOURCE  "apis.asm"
         SOURCE  "embed.asm"
-        SOURCE  "gpu.asm"
+        SOURCE  "vulkan.asm"
+        SOURCE  "spirv.asm"
+        SOURCE  "shaders.asm"
+        SOURCE  "offload.asm"
         SOURCE  "command.asm"
 
 TOKENS_MAX      equ CTX_MAX

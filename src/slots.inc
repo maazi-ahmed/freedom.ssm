@@ -280,6 +280,8 @@ struc LY                        ; a layer
   .slots        resb LY_SLOTS
   .kcache       resq 1          ; keys and values of earlier tokens, a ring for every head
   .vcache       resq 1
+  .dkeys        resq 1                  ; addresses of the caches on a graphics processor
+  .dvalues      resq 1
   .source       resq 1          ; the layer whose caches are used instead, or 0
   .rope         resq 1          ; RC, or 0 = positions do not turn anything here
   .state        resq 1          ; what a recurrent layer remembers
@@ -304,6 +306,7 @@ struc LY                        ; a layer
   .blocks       resd 1          ; blocks that a token may choose
   .follows      resd 1          ;   1 = it takes the ones that the layer before has chosen
   .extent       resd 1          ;   and how many distances these are
+  .dev          resd 1                  ; 1 = it is on a graphics processor
   .phys         resd 1          ; its number in the model file, where layers run several times
                 alignb 8        ; (whole layers are copied)
 endstruc

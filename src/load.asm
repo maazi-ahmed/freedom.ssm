@@ -77,6 +77,7 @@ model_close:
         cmp     dword [model_open_now], 0
         je      .ret
         mov     dword [model_open_now], 0
+        call    gpu_close
         lea     rdi, [tpl_arena]
         call    ar_free
         call    mem_release
