@@ -89,7 +89,7 @@ imp_vk%1        resq 1
         %1      AllocateMemory, FreeMemory, BindBufferMemory, MapMemory, GetBufferDeviceAddress
         %1      CreateShaderModule, DestroyShaderModule, CreatePipelineLayout, CreateComputePipelines, DestroyPipeline
         %1      CreateCommandPool, DestroyCommandPool, AllocateCommandBuffers, BeginCommandBuffer, EndCommandBuffer
-        %1      CmdBindPipeline, CmdPushConstants, CmdDispatch, CmdCopyBuffer, CmdPipelineBarrier
+        %1      CmdBindPipeline, CmdPushConstants, CmdDispatch, CmdCopyBuffer, CmdPipelineBarrier, CmdFillBuffer
         %1      CreateFence, DestroyFence, ResetFences, WaitForFences, QueueSubmit, DeviceWaitIdle, DestroyPipelineLayout
         %1      GetPhysicalDeviceMemoryProperties2, CreateQueryPool, CmdResetQueryPool, CmdWriteTimestamp, GetQueryPoolResults
 %endmacro
@@ -915,6 +915,10 @@ gpu_alloc:
         mov     [rdx+16], rax
         VK      GetBufferDeviceAddress, r13, rdx
         mov     [r12+GM.address], rax
+        cmp     ebp, GPU_OWN
+        jne     .clean
+        call    gpu_wipe
+.clean:
         mov     eax, 1
 .ret:
         RESTORE rbx, rbp, r12, r13, r14
@@ -928,6 +932,28 @@ gpu_alloc:
         mov     ecx, GM_size / 8
         rep     stosq
         jmp     .ret
+
+; New memory of a device has what was there before.  Attention reads more cells of its cache than are filled, and
+; gives them no weight: which is nothing only as long as none of them is "not a number".  rbx = GD, r12 = GM
+gpu_wipe:
+        mov     rdi, [r12+GM.map]
+        test    rdi, rdi
+        jz      .command
+        mov     rcx, [r12+GM.size]
+        shr     rcx, 2
+        xor     eax, eax
+        rep     stosd
+        ret
+.command:
+        mov     rdi, rbx
+        mov     rsi, [rbx+GD.cmd]
+        call    gpu_begin
+        VK      CmdFillBuffer, qword [rbx+GD.cmd], qword [r12+GM.buffer], 0, -1, 0
+        VK      EndCommandBuffer, qword [rbx+GD.cmd]
+        call    gpu_check
+        mov     rdi, rbx
+        mov     rsi, [rbx+GD.cmd]
+        jmp     gpu_submit
 
 gpu_release:                            ; rdi = GD, rsi = GM
         SAVE    rbx, r12
