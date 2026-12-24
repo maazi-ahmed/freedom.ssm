@@ -92,6 +92,8 @@ gpu_choose:
         mov     ebp, eax
         test    eax, eax
         jz      .done
+        cmp     dword [rc_seq], 0       ; a model in two halves runs on the processor (t5.asm)
+        jne     .done
         call    gpu_find
         test    eax, eax
         jz      .done
@@ -1831,6 +1833,7 @@ gpu_cut:
 .done:
         pop     rax
         mov     [plan_base], rax
+        mov     [plan_text], rax        ; (the same for all models that get here, see gpu_choose)
         mov     [plan_end], r13
         mov     [plan_keep], r8
         mov     [plan_embd], r9
