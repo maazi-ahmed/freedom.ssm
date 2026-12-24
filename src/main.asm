@@ -119,6 +119,7 @@
         SOURCE  "tape.asm"
         SOURCE  "draft.asm"
         SOURCE  "command.asm"
+        SOURCE  "image.asm"
         SOURCE  "bench.asm"
 
 TOKENS_MAX      equ CTX_MAX
