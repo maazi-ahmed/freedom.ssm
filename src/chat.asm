@@ -32,6 +32,7 @@ ct_think        resd 1                  ; 1 = thinking can be switched with enab
 ct_marks        resd 1                  ; which of the think_marks can appear, a bit for each pair
 ct_opens        resd 1                  ;   and of which ones it knows both marks
 ct_objects      resd 1                  ; 1 = it wants the arguments of calls as objects, 0 = as texts
+ct_null         resd 1                  ; 1 = a message with calls must have no content, "" is not enough
 ct_langs        resd 1                  ; 1 = it translates: every message says from which language into which
 ct_thoughts     resd 1                  ; TF_*: how it wants the thoughts of earlier replies
 ct_empty        resd 1                  ; 1 = every reply must have thoughts, "" when there are none
@@ -214,6 +215,7 @@ template_use:                           ; rdi, rsi = template -> ecx = 1; 0: it 
 
         ; is a message of the user written at all, and in which form?
         mov     dword [ct_typed], 0
+        mov     dword [ct_null], 0
         PROBE   '{"messages":[{"role":"user","content":"@u@"}],"add_generation_prompt":true}'
         HAS_TEXT "@u@"
         test    ecx, ecx
@@ -261,8 +263,8 @@ template_use:                           ; rdi, rsi = template -> ecx = 1; 0: it 
         PROBE   '{"messages":[{"role":"user","content":"@u@"},{"role":"assistant","reasoning_content":"@r@","content":"@c@"},', \
                 '{"role":"user","content":"@v@"}],"add_generation_prompt":true}'
         call    marks_choose
-        call    calls_learn
         call    answer_learn
+        call    calls_learn
         mov     ecx, 1
 .ret:
         RESTORE rbx, r12, r13
@@ -754,6 +756,7 @@ fit_messages:
         mov     r14, rdx
         call    fit_content
         call    fit_calls
+        call    fit_null
         call    fit_thoughts
         call    fit_role
         jz      .next                   ; it goes in front of the next message
@@ -1011,6 +1014,28 @@ fit_calls:                              ; r14 = LS of a message: arguments of it
         jmp     .next
 .done:
         RESTORE rbx, r12, r13
+.ret:
+        ret
+
+fit_null:                               ; r14 = LS of a message with calls: an empty content becomes none
+        cmp     dword [ct_null], 0
+        je      .ret
+        mov     esi, V_DICT
+        mov     rdx, r14
+        FIELD   "tool_calls"
+        cmp     eax, V_LIST
+        jne     .ret
+        cmp     dword [rdx+LS.n], 0
+        je      .ret
+        mov     esi, V_DICT
+        mov     rdx, r14
+        FIELD   "content"
+        cmp     eax, V_STR
+        jne     .ret
+        shr     rax, 32
+        jnz     .ret
+        mov     ecx, V_NONE
+        DICT_SET r14, "content"
 .ret:
         ret
 
@@ -2358,6 +2383,7 @@ reply_feed:
         call    text_add
         call    desk_leave
         mov     dword [rp_len], 0
+        call    grammar_late
         xor     edi, edi
         call    calls_step
         jmp     .again
@@ -2443,6 +2469,7 @@ reply_feed:
         jmp     .ret
 
 .begin:                                 ; a mark, or already the answer?
+        mov     dword [rp_half], 0
         call    .skip_white
         jz      .ret
         cmp     dword [rp_plain], 0
@@ -2452,7 +2479,7 @@ reply_feed:
         call    head_here
         cmp     eax, 1
         je      .again
-        ja      .ret
+        ja      .half
 .no_head:
         xor     ebx, ebx                ; 1 = it can still become a mark
         lea     r14, [think_table]
@@ -2486,7 +2513,11 @@ reply_feed:
         jmp     .again
 .skips_done:
         test    ebx, ebx
-        jnz     .ret
+        jz      .no_marks
+.half:
+        mov     eax, [rp_len]
+        mov     [rp_half], eax
+        jmp     .ret
 .no_marks:
         call    tool_header
         cmp     eax, 1
@@ -2708,6 +2739,18 @@ calls_step:
         mov     dword [rp_call_bare], 0
         xor     edx, edx
 .over:                                  ; the text goes on without calls
+        cmp     eax, 3
+        jne     .no_more
+        cmp     dword [rp_call_bare], 0
+        jne     .no_call
+        call    desk_leave              ; half a call: nobody can use that
+        mov     rax, [rp_call+8]
+        mov     [rp_call_from], eax
+        mov     dword [rp_state], RP_BEGIN
+        mov     dword [rp_len], 0
+        RESTORE rbx, r12, r13, r14
+        ret
+.no_more:
         call    desk_leave
         mov     r13, [rp_call]
         mov     r14d, [rp_call+8]
@@ -2801,6 +2844,7 @@ section .bss
 stop_word       resb VAL_size           ; the one that was found
 stop_hold       resd 1                  ; bytes at the end of rp_buf that can be the beginning of one
 stop_found      resd 1
+stop_cut        resd 1                  ; bytes that have been taken away with it
 section .text
 reply_stops:
         mov     dword [stop_hold], 0
@@ -2847,6 +2891,9 @@ reply_stops:
 .done:
         cmp     dword [stop_found], 0
         je      .none
+        mov     eax, [rp_len]
+        sub     eax, r13d
+        mov     [stop_cut], eax
         mov     [rp_len], r13d
         mov     dword [stop_hold], 0
 .none:
@@ -2883,6 +2930,14 @@ reply_end:                              ; nothing follows: what has waited goes 
         call    reply_feed
 .rest:
         mov     esi, [rp_len]
+        cmp     ebx, 2
+        jne     .whole
+        cmp     dword [rp_state], RP_PLAIN
+        je      .whole
+        sub     esi, [rp_half]          ; cut off in the middle of a mark: half of it is of no use
+        jns     .whole
+        xor     esi, esi
+.whole:
         xor     edx, edx
         mov     eax, [rp_state]
         cmp     eax, RP_THINK

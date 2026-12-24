@@ -5,7 +5,7 @@
 FOLDER holds ref_chat (tests/ref_chat.cpp).  For every chat template, messages with tool calls are written the way the
 template writes them; that text is the reply that both programs take apart.
 """
-import argparse, collections, concurrent.futures, json, os, re, subprocess, sys, tempfile
+import argparse, collections, concurrent.futures, datetime, hashlib, json, os, re, subprocess, sys, tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -55,7 +55,7 @@ CASES = {
     'nothing given': answer(calls=[call('now', {})]),
     'one': answer(calls=[call('get_weather', {'city': 'Paris'})]),
     'code': answer(calls=[call('write_file', {'path': 'a b.py', 'text': CODE, 'mode': 0.5, 'hidden': True})]),
-    'deep': answer(calls=[call('write_file', {'path': '42', 'text': '', 'tags': ['a', 'b "c"', '漢字 😀'], 'more': {'x': -3, 'y': 'z'}, 'hidden': False})]),
+    'deep': answer(calls=[call('write_file', {'path': '42', 'text': '', 'hidden': False, 'tags': ['a', 'b "c"', '漢字 😀'], 'more': {'x': -3, 'y': 'z'}})]),
     'other order': answer(calls=[call('get_weather', {'days': 1, 'city': 'New York, NY'})]),
 }
 ASK = {'role': 'user', 'content': 'How is the weather in Paris?'}
@@ -93,16 +93,20 @@ def find(paths, only):
 
 
 # a model ends its turn with one of these control tokens; they are no part of the reply
-ENDS = ['<|im_end|>', '</s>', '<|eot_id|>', '<|eom_id|>', '<|endoftext|>', '<|end_of_text|>', '<|end_of_turn|>', '<turn|>', '<end_of_turn>', '<eos>',
+ENDS = ['<|im_end|>', '<|calls|>', '</s>', '<|eot_id|>', '<|eom_id|>', '<|endoftext|>', '<|end_of_text|>', '<|end_of_turn|>', '<turn|>', '<end_of_turn>', '<eos>',
         '<\uff5cend\u2581of\u2581sentence\uff5c>', '<|END_OF_TURN_TOKEN|>', '<|call|>', '<|return|>', '<|role_end|>', '<|user|>', '<|observation|>', '[e~[',
         '<|assistant_end|>', '<|eom|>', '<|eot|>', '<SPECIAL_12>', '<|tool_response>', '<|content_model_end_sampling|>', '<|flush|>', '<|end_of_msg|>',
-        '<|message_sep|>', '<|role_sep|>', '<|eos|>', '<|stop|>', '<seed:eos>', '<|hy_eos|>', '<\uff5chy_eos\uff5c>', '<|eos_token|>', '<|END_RESPONSE|>']
+        '<|message_sep|>', '<|role_sep|>', '<|eos|>', '<|stop|>', '<seed:eos>', '<|hy_eos|>', '<\uff5chy_eos\uff5c>', '<|eos_token|>', '<|END_RESPONSE|>',
+        '<end_of_sentence>',
+        '<\uff5chy_place\u2581holder\u2581no\u25812\uff5c>', '<\uff5chy_place\u2581holder\u2581no\u25818\uff5c>', '<\uff5chy_end:6124c78e\uff5c>']
+# some templates go on with the next turn
+NEXT = ['<|START_OF_TURN_TOKEN|><|CHATBOT_TOKEN|>', '<|begin|>assistant', '<|start_header_id|>assistant<|end_header_id|>']
 
 
 def without_end(text):
     while True:
         t = text.rstrip()
-        for e in ENDS:
+        for e in ENDS + NEXT:
             if t.endswith(e):
                 text = t[:-len(e)]
                 break
@@ -125,6 +129,7 @@ def pieces(text):
 
 def ours(args, jobs, folder, number):
     data = os.path.join(folder, f'{number}.own.json')
+    jobs = [dict(job, ends=ENDS) for job in jobs]
     with open(data, 'w', encoding='utf-8') as f: json.dump(jobs, f, ensure_ascii=False)
     run = subprocess.run([args.exe, '--replies', data], capture_output=True)
     if run.returncode: raise RuntimeError(f'{args.exe}: exit {run.returncode} {run.stdout[-300:]} {run.stderr[-300:]}')
@@ -133,10 +138,21 @@ def ours(args, jobs, folder, number):
 
 def reference(args, jobs, folder, number):
     data = os.path.join(folder, f'{number}.json')
-    with open(data, 'w', encoding='utf-8') as f: json.dump(jobs, f, ensure_ascii=False)
-    run = subprocess.run([os.path.join(args.tools, 'ref_chat' + ('.exe' if os.name == 'nt' else '')), data], capture_output=True)
+    exe = os.path.join(args.tools, 'ref_chat' + ('.exe' if os.name == 'nt' else ''))
+    text = json.dumps(jobs, ensure_ascii=False)
+    kept = None
+    if getattr(args, 'cache', ''):      # its answers are kept: they change only with the questions, the day and the program
+        key = hashlib.sha256(f'{os.path.getmtime(exe)} {datetime.date.today()} {text}'.encode()).hexdigest()[:24]
+        kept = os.path.join(args.cache, key + '.json')
+        if os.path.exists(kept): return json.load(open(kept, encoding='utf-8'))
+    with open(data, 'w', encoding='utf-8') as f: f.write(text)
+    run = subprocess.run([exe, data], capture_output=True)
     if run.returncode: raise RuntimeError(f'ref_chat: exit {run.returncode} {run.stderr[-300:]}')
-    return json.loads(run.stdout.decode('utf-8', 'replace'))
+    answers = json.loads(run.stdout.decode('utf-8', 'replace'))
+    if kept:
+        os.makedirs(args.cache, exist_ok=True)
+        with open(kept, 'w', encoding='utf-8') as f: json.dump(answers, f, ensure_ascii=False)
+    return answers
 
 
 def group(args, paths, number, folder):
@@ -165,7 +181,27 @@ def group(args, paths, number, folder):
     result = []
     for p, job, answers, own in zip(paths, jobs, second, [[None] * len(names)] * len(jobs) if args.raw else ours(args, jobs, folder, number)):
         result += [(p, n, c, a, o) for n, c, a, o in zip(names, job['cases'], answers, own)]
-    return result
+    if args.raw: return result, []
+
+    # The same replies when a request demands a call: they fit, and when it demands a call of another tool, they do not
+    musts, asked = [], []
+    for p, job in zip(paths, jobs):
+        cases = []
+        for n, c in zip(names, job['cases']):
+            called = [x['function']['name'] for x in CASES[n].get('tool_calls', [])]
+            if not called or c['skips'] or n in HISTORIES or CASES[n]['content'] or not written(called, c): continue
+            for label, more, wanted in [('any', {}, 2), ('named', {'only': called}, 2), ('one', {'one_call': True}, 2 if len(called) == 1 else 0),
+                                        ('other', {'only': [t['function']['name'] for t in TOOLS if t['function']['name'] not in called]}, 0)]:
+                cases.append(dict(c, must=True, **more))
+                asked.append((p, n, label, c, wanted))
+        musts.append(dict(job, cases=cases))
+    answers = [o for job in ours(args, [m for m in musts if m['cases']], folder, f'{number}.must') for o in job]
+    return result, [(p, n, label, c, wanted, o) for (p, n, label, c, wanted), o in zip(asked, answers)]
+
+
+def written(called, case):
+    """Has the template written all these calls?  Some write none, or only one."""
+    return all(case['reply'].count(x) >= called.count(x) for x in called)
 
 
 def seen(message):
@@ -199,6 +235,10 @@ def judge(name, case, ref, own):
     return 'reference fails' if theirs is None else 'different'
 
 
+def grammar_of(own):
+    return '\n         '.join(own.get('grammar', '').strip().split('\n'))
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('paths', nargs='+')
@@ -210,13 +250,16 @@ def main():
     p.add_argument('--list', action='store_true', help='only the names of the cases that differ')
     p.add_argument('--prompts', action='store_true', help='show prompts that differ')
     p.add_argument('--exe', default=EXE)
+    p.add_argument('--cache', default='', help='folder in which the answers of llama.cpp are kept')
     p.add_argument('--raw', action='store_true', help='only shows what llama.cpp says')
+    p.add_argument('--calls', action='store_true', help='show replies that the grammar for tool calls refuses, or templates without one')
     args = p.parse_args()
     paths = list(find(args.paths, args.only))
     with tempfile.TemporaryDirectory() as folder, concurrent.futures.ThreadPoolExecutor(6) as pool:
         parts = [paths[i::12] for i in range(12)]
-        results = [r for x in pool.map(lambda i: group(args, parts[i], i, folder), range(12)) for r in x]
-    results.sort(key=lambda r: (r[0], r[1]))
+        groups = list(pool.map(lambda i: group(args, parts[i], i, folder), range(12)))
+    results = sorted((r for g, _ in groups for r in g), key=lambda r: (r[0], r[1]))
+    musts = sorted((r for _, g in groups for r in g), key=lambda r: (r[0], r[1]))
     if args.raw:
         for path, name, c, a, o in results:
             print(f'{os.path.basename(path)} [{name}]', json.dumps(a, ensure_ascii=False))
@@ -250,7 +293,38 @@ def main():
     if args.list:
         for (kind, path), cases in sorted(names.items()):
             if kind != 'same' and (not args.kind or args.kind == kind): print(f'{kind}: {path}: {", ".join(cases)}')
-    print('replies:', dict(count), ' prompts:', dict(prompts))
+    # the grammar for calls: when they are demanded, and when it begins with the first mark of one
+    must, late, unknown = collections.Counter(), collections.Counter(), {}
+    for path, name, label, c, wanted, o in musts:
+        if 'error' in o: kind = 'error'
+        elif 'form_error' in o: kind = 'wrong grammar'
+        elif 'fits' not in o: kind = 'no grammar'
+        else: kind = 'right' if (o['fits'] == 2) == (wanted == 2) else 'refused' if wanted else 'not refused'
+        if kind == 'refused' and name == 'other order' and o['format']['shape']['args'] in (1, 5): kind = 'other order'     # an object has the order of its schema
+        must[kind] += 1
+        if kind == 'no grammar': unknown[os.path.basename(path)] = o['format']
+        elif args.calls and kind not in ('right', 'error') and must[kind] <= args.show:
+            print(f'---- must, {kind}: {os.path.basename(path)} [{name}, {label}]', o.get('form_error', o.get('fits')))
+            print('  reply  ', json.dumps(c['whole'], ensure_ascii=False)[:900])
+            print('  prompt ', json.dumps(o['prompt'][-160:], ensure_ascii=False))
+            print('  shape  ', json.dumps(o['format']['shape'], ensure_ascii=False))
+            print('  grammar', grammar_of(o))
+    for path, name, c, a, o in results:
+        if 'late' not in o or name in HISTORIES or c['skips']: continue
+        calls = seen(CASES[name])['calls']
+        if calls and not written([x for x, _ in calls], c): continue
+        for which, state in zip(('reply', 'pieces'), o['late']):
+            kind = 'right' if state == (2 if calls else -1) else 'began without a call' if not calls else 'did not begin' if state < 0 else 'refused' if not state else 'not complete'
+            if kind == 'refused' and name == 'other order' and o['format']['shape']['args'] in (1, 5): kind = 'other order'
+            late[kind] += 1
+            if args.calls and kind != 'right' and late[kind] <= args.show:
+                print(f'---- late, {kind}: {os.path.basename(path)} [{name}, {which}]')
+                print('  reply  ', json.dumps(c['reply'], ensure_ascii=False)[:900])
+                print('  shape  ', json.dumps(o['format']['shape'], ensure_ascii=False))
+                print('  grammar', grammar_of(o))
+    if args.calls:
+        for path, form in unknown.items(): print(f'---- no grammar for calls: {path}', json.dumps(form, ensure_ascii=False))
+    print('replies:', dict(count), ' prompts:', dict(prompts), ' must:', dict(must), ' late:', dict(late))
     return any(count[k] for k in ('only theirs', 'pieces differ', 'error', 'does not fit'))
 
 

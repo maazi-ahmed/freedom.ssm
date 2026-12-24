@@ -2278,10 +2278,13 @@ grammar_fits:
         RESTORE rdi, rsi
         call    grammar_text
         test    eax, eax
-        jz      .ret
+        jnz     grammar_done
+        ret
+grammar_done:                           ; what is there now -> eax = 2: it is complete, 1: it can go on
         mov     ecx, [gr_state]
         shl     rcx, 5
         add     rcx, [gs_at]
+        mov     eax, 1
         test    dword [rcx+GST.can], GC_END
         jz      .ret
         inc     eax

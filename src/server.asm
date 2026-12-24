@@ -84,6 +84,7 @@ rq_progress     resd 1                  ; return_progress
 rq_timings      resd 1                  ; timings_per_token
 rq_plain        resd 1                  ; reasoning_format none: thoughts stay in the answer
 rq_must         resd 1                  ; 1 = the reply has to call a tool
+rq_one_call     resd 1                  ; 1 = and not more than one of them
 rq_begun        resd 1                  ; the first piece of the answer has gone out
 rq_end          resd 1                  ; GEN_*
 rq_budget       resd 1
@@ -1743,11 +1744,18 @@ tools_vars:
         mov     [rq_names], rax
         mov     [rq_must], eax
         mov     dword [fit_hint], V_UNDEF
+        FLAG    r12, "parallel_tool_calls", 1
+        xor     eax, 1
+        mov     [rq_one_call], eax
         mov     esi, V_DICT
         mov     rdx, r12
         FIELD   "tools"
+        cmp     eax, V_NONE
+        jbe     .ret
         cmp     eax, V_LIST
-        jne     .ret
+        je      .list
+        DIE     '"tools" must be a list'
+.list:
         cmp     dword [rdx+LS.n], 0
         je      .ret
         mov     [rq_tools], rdx
@@ -2102,18 +2110,7 @@ rq_common:
 .able:
         mov     rdi, r12
         call    form_fields
-        ; what is not possible yet is refused, not passed over
-        FLAG    r12, "logprobs", 0
-        test    eax, eax
-        jnz     .no_scores
-        mov     esi, V_DICT
-        mov     rdx, r12
-        FIELD   "n_probs"
-        cmp     eax, V_INT
-        jne     .id
-        test    rdx, rdx
-        jg      .no_scores
-.id:
+        call    probs_fields
         call    plat_unix_time
         mov     [rq_time], rax
         inc     dword [rq_number]
@@ -2133,9 +2130,57 @@ rq_common:
         ret
 .one_only:
         DIE     "only one reply at a time is possible (n = 1)"
-.no_scores:
-        mov     dword [rbx+CN.status], 501
-        DIE     "logprobs and n_probs are not supported yet"
+
+; How likely the tokens are: "logprobs": true with "top_logprobs", or "n_probs"; also "logprobs": 5 of older programs.  r12 = request
+probs_fields:
+        mov     dword [pb_on], 0
+        FLAG    r12, "post_sampling_probs", 0
+        mov     [pb_post], eax
+        mov     esi, V_DICT
+        mov     rdx, r12
+        FIELD   "n_probs"
+        cmp     eax, V_INT
+        jne     .no_number
+        test    rdx, rdx
+        jg      .number
+.no_number:
+        mov     esi, V_DICT
+        mov     rdx, r12
+        FIELD   "logprobs"
+        cmp     eax, V_INT
+        je      .old
+        cmp     eax, V_BOOL
+        jne     .off
+        test    edx, edx
+        jz      .off
+        mov     esi, V_DICT
+        mov     rdx, r12
+        FIELD   "top_logprobs"
+        cmp     eax, V_INT
+        je      .top
+        mov     edx, 20
+.top:
+        test    rdx, rdx
+        jns     .number
+        DIE     "top_logprobs must be 0 or more"
+.old:
+        test    rdx, rdx
+        jle     .ret
+.number:
+        mov     eax, [hp_vocab]
+        cmp     rdx, rax
+        cmovg   rdx, rax
+        mov     [pb_n], edx
+        mov     dword [pb_on], 1
+.ret:
+        ret
+.off:
+        mov     esi, V_DICT
+        mov     rdx, r12
+        FIELD   "top_logprobs"
+        cmp     eax, V_INT
+        jne     .ret
+        DIE     "top_logprobs requires logprobs to be set to true"
 
 ; Each of these makes tokens of a request: rdi = LS of it; with engine and desk
 ; -> rax, rdx = the text of the prompt, V_UNDEF: no thoughts are looked for
@@ -2287,6 +2332,8 @@ reply_request:                          ; rax = what makes tokens of the request
         mov     [call_tell], rcx
         lea     rcx, [reply_progress]
         mov     [eval_tell], rcx
+        mov     qword [pb_rows], 0
+        mov     dword [pb_told], 0
         mov     ecx, [rq_budget]
         mov     [rp_budget], ecx
         call    turn_run
@@ -2294,6 +2341,11 @@ reply_request:                          ; rax = what makes tokens of the request
         mov     [rq_end], eax
         test    eax, eax
         js      .too_long
+        cmp     dword [stop_found], 0
+        je      .finish
+        mov     edi, [stop_cut]
+        call    probs_cut
+.finish:
         call    reply_finish
         lea     rdi, [rbx+CN.arena]
         call    desk_take
@@ -2374,9 +2426,25 @@ put_chat_piece:                         ; the frame around a piece of a conversa
         PUT     '{"choices":[{"finish_reason":null,"index":0,"delta":'
         ret
 put_chat_end:
+        call    probs_new
+        jz      .frame
+        PUT     ',"logprobs":'
+        call    put_logprobs
+.frame:
         PUT     '}]'
         LSTR    rdi, esi, 'chat.completion.chunk'
         jmp     put_frame
+
+put_logprobs:                           ; {"content":[...]}, or null when there is nothing new
+        call    probs_new
+        jz      .none
+        PUT     '{"content":'
+        call    put_probs
+        PUT     '}'
+        ret
+.none:
+        PUT     'null'
+        ret
 
 reply_first:                            ; before the first piece of a conversation
         cmp     dword [rq_begun], 0
@@ -2387,7 +2455,7 @@ reply_first:                            ; before the first piece of a conversati
         PIECE_BEGIN
         call    put_chat_piece
         PUT     '{"role":"assistant","content":null}'
-        call    put_chat_end
+        call    put_chat_end.frame      ; (the first token belongs to the next piece)
         PUT     '}'
         PIECE_END
 .ret:
@@ -2479,13 +2547,19 @@ reply_piece:                            ; rdi = text, esi = bytes, edx = 1: thou
         PUT     ',"tokens_evaluated":'
         mov     edi, [turn_count]
         call    put_int
+        call    probs_new
+        jz      .timings
+        PUT     ',"completion_probabilities":'
+        call    put_probs
         jmp     .timings
 .text:
         PUT     '{"choices":[{"text":'
         mov     rsi, r13
         mov     rdx, r12
         call    put_text
-        PUT     ',"index":0,"logprobs":null,"finish_reason":null}]'
+        PUT     ',"index":0,"logprobs":'
+        call    put_logprobs
+        PUT     ',"finish_reason":null}]'
         LSTR    rdi, esi, 'text_completion'
         call    put_frame
         jmp     .timings
@@ -2634,7 +2708,9 @@ reply_finish:                           ; the end of a stream, or the whole answ
         call    put_chat_end
         jmp     .last
 .last_text:
-        PUT     '{"choices":[{"text":"","index":0,"logprobs":null,"finish_reason":'
+        PUT     '{"choices":[{"text":"","index":0,"logprobs":'
+        call    put_logprobs
+        PUT     ',"finish_reason":'
         call    put_reason
         PUT     '}]'
         LSTR    rdi, esi, 'text_completion'
@@ -2678,14 +2754,22 @@ reply_finish:                           ; the end of a stream, or the whole answ
         call    put_reason
         PUT     ',"index":0,"message":{'
         call    put_message
-        PUT     '}}]'
+        PUT     '}'
+        call    probs_new
+        jz      .no_probs
+        PUT     ',"logprobs":'
+        call    put_logprobs
+.no_probs:
+        PUT     '}]'
         LSTR    rdi, esi, 'chat.completion'
         jmp     .frame
 .whole_text:
         PUT     '{"choices":[{"text":'
         lea     rdx, [rp_answer]
         call    put_grown
-        PUT     ',"index":0,"logprobs":null,"finish_reason":'
+        PUT     ',"index":0,"logprobs":'
+        call    put_logprobs
+        PUT     ',"finish_reason":'
         call    put_reason
         PUT     '}]'
         LSTR    rdi, esi, 'text_completion'
@@ -2755,6 +2839,11 @@ reply_finish:                           ; the end of a stream, or the whole answ
         PUT     ',"tokens_cached":'
         mov     edi, [n_past]
         call    put_int
+        call    probs_new
+        jz      .own_timings
+        PUT     ',"completion_probabilities":'
+        call    put_probs
+.own_timings:
         call    put_timings
         PUT     '}'
         cmp     dword [rq_stream], 0

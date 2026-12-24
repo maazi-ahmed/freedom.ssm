@@ -37,7 +37,9 @@
 %include "calls.asm"
 %include "grammar.asm"
 %include "schema.asm"
+%include "shapes.asm"
 %include "forms.asm"
+%include "probs.asm"
 %include "kernels.asm"
 %include "grids.asm"
 %include "threads.asm"
@@ -207,6 +209,8 @@ generate:
 .chosen:
         mov     ebx, eax
         mov     edi, eax
+        call    probs_note
+        mov     edi, ebx
         call    grammar_accept
         mov     edi, ebx
         call    is_eog

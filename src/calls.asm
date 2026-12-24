@@ -1944,6 +1944,7 @@ value_find:
 ; -> eax = 1: here is one, in cl_name, cl_args, cl_id, and rdx = bytes that are done with
 ;          0: more of the text is needed
 ;          2: no call follows; rdx = bytes that belonged to the calls
+;          3: a call was cut off before anything could be known of it
 calls_next:
         SAVE    rbx, rbp, r12, r13, r14, r15
         mov     [cl_stack], rsp
@@ -2063,11 +2064,26 @@ calls_next:
 .none:
         mov     r12, r14
         mov     eax, 2
+        cmp     eax, [cl_final]
+        jne     .done
+        mov     rdi, [cl_begin]         ; if there could be more, would that be waited for?
+        mov     rsi, r13
+        sub     rsi, rdi
+        xor     edx, edx
+        call    calls_next
+        mov     dword [cl_final], 2
+        cmp     eax, 1
+        mov     eax, 2
+        adc     eax, 0
         jmp     .done
 .end:
-        cmp     dword [cl_final], 0
-        je      text_ends
+        mov     eax, [cl_final]
+        test    eax, eax
+        jz      text_ends
+        cmp     eax, 2                  ; cut off after the first marks of a call
         mov     eax, 2
+        jne     .done
+        inc     eax
 .done:
         mov     rdx, r12
         sub     rdx, [cl_begin]
@@ -2150,7 +2166,8 @@ args_next:
 
 ZQ_ONE          equ 1                   ; variants: only one call,
 ZQ_THINK        equ 2                   ;   with empty thoughts,
-ZQ_AFTER        equ 4                   ;   and the conversation goes on
+ZQ_AFTER        equ 4                   ;   the conversation goes on,
+ZQ_NULL         equ 8                   ;   and no content instead of an empty one
 
 section .bss
 lr_begin        resd 1                  ; places in the text of the template: where the reply begins,
@@ -2415,6 +2432,7 @@ calls_learn:
         rep     stosq
         mov     dword [ct_objects], 1
         mov     dword [ct_calls], 3
+        call    shape_clear
         mov     rax, [ct_text]
         mov     rdx, [ct_text+8]
         HAS_TEXT "<|channel|>"
@@ -2424,6 +2442,10 @@ calls_learn:
         test    ecx, ecx
         jz      .no_heads
         mov     dword [fm_kind], FK_HEAD
+        mov     dword [fs_args], FA_HEAD
+        lea     rdi, [run_arena]
+        call    use_arena
+        call    heads_learn
         jmp     .ret
 .no_heads:
         lea     rdi, [run_arena]
@@ -2432,6 +2454,10 @@ calls_learn:
 .variant:
         lea     rcx, [zq_order]
         movzx   edx, byte [rcx+rbp]
+        xor     ecx, ecx
+        test    edx, ZQ_NULL
+        setnz   cl
+        mov     [ct_null], ecx
         xor     ecx, ecx
         call    zq_render
         cmp     eax, V_STR
@@ -2463,18 +2489,9 @@ calls_learn:
         cmp     ebp, zq_order_end - zq_order
         jb      .variant
         mov     dword [ct_objects], 1
-        mov     dword [ct_calls], 0
-        ; It knows no calls.  This is how most models would write them
-        mov     dword [fm_kind], FK_JSON
-        VTEXT   "<tool_call>"
-        mov     [fm_lead], rax
-        mov     [fm_lead+8], rdx
-        mov     [fm_starts], rax
-        mov     [fm_starts+8], rdx
-        mov     dword [fm_starts_n], 1
-        VTEXT   "</tool_call>"
-        mov     [fm_rest], rax
-        mov     [fm_rest+8], rdx
+        mov     dword [ct_calls], 0     ; it knows no calls
+        mov     dword [ct_null], 0
+        call    calls_guess
         jmp     .ret
 
 .good:
@@ -2683,6 +2700,7 @@ calls_learn:
         call    whole_marks
         add     eax, [lr_name_end]
         mov     r15d, eax
+        mov     [lr_key_mark], eax
         KEEP    fm_name_end, [lr_name_end], r15d
         KEEP    fm_key, r15d, [lr_key]
         sub     r15d, [lr_key]          ; - bytes of that mark
@@ -2711,13 +2729,14 @@ calls_learn:
 
 .starts:
         call    find_starts
+        call    shape_learn
 .ret:
         RESTORE rbx, rbp, r12, r13, r14, r15
         ret
 
 section .rdata
 zq_order:       db 0, ZQ_THINK, ZQ_ONE, ZQ_ONE | ZQ_THINK, ZQ_AFTER, ZQ_AFTER | ZQ_THINK, \
-                   ZQ_AFTER | ZQ_ONE, ZQ_AFTER | ZQ_ONE | ZQ_THINK
+                   ZQ_AFTER | ZQ_ONE, ZQ_AFTER | ZQ_ONE | ZQ_THINK, ZQ_NULL, ZQ_NULL | ZQ_ONE, ZQ_NULL | ZQ_AFTER
 zq_order_end:
 section .text
 
@@ -3121,7 +3140,9 @@ put_grown:                              ; rdx = a text that grows, as JSON
 ; --replies FILE: a JSON list of {"template": file, "cases": [{"messages", "tools", "reply", "pieces", "cut"}]}.  For
 ; every case: the prompt, and the messages that such a reply becomes, once when all of it comes at once ("reply") and
 ; once when it comes in the pieces; a list in place of a piece is a control token.  A case can also have a form like a
-; request, such as "response_format".  Then "fits" says whether the reply follows it: 2 = yes, 1 = its beginning, 0 = no
+; request, such as "response_format".  Then "fits" says whether the reply follows it: 2 = yes, 1 = its beginning, 0 = no.
+; "must": the reply has to call a tool, "only": one of these, "one_call": and not more than one.  "late" says the same of a grammar
+; that begins with the first call, for "reply" and for the pieces: -1 = it has not begun
 section .bss
         alignb  8
 opt_replies     resq 1
@@ -3199,6 +3220,15 @@ replies_file:
         jz      .no_file
         mov     rdi, rax
         mov     rsi, rdx
+        SAVE    rdi, rsi
+        mov     esi, V_DICT
+        mov     rdx, r12
+        FIELD   "ends"                  ; the texts of tokens that end a reply
+        cmp     eax, V_LIST
+        jne     .no_ends
+        mov     [test_ends], rdx
+.no_ends:
+        RESTORE rdi, rsi
         call    template_use
         mov     ebx, ecx
         mov     esi, V_DICT
@@ -3221,7 +3251,13 @@ replies_file:
         mov     rsi, [r12]
         mov     rdx, r14
         FIELD   "tools"
-        mov     [call_tools], rdx
+        xor     ecx, ecx
+        cmp     eax, V_LIST
+        jne     .tools
+        cmp     dword [rdx+LS.n], 0
+        cmovne  rcx, rdx
+.tools:
+        mov     [call_tools], rcx
         SB_END                          ; (other texts are made in between)
         call    dict_new
         mov     r15, rdx
@@ -3300,6 +3336,36 @@ replies_file:
         call    .reply
         mov     ebp, 1                  ; in pieces
         call    .reply
+        cmp     dword [gr_ready], 0
+        je      .no_late
+        cmp     dword [gr_lazy], 0
+        je      .no_late
+        SB_BEGIN
+        PUT     ',"late":['
+        movsxd  rdi, dword [seen_late]
+        call    put_int
+        PUT     ','
+        movsxd  rdi, dword [seen_late+4]
+        call    put_int
+        PUT     ']'
+        cmp     dword [seen_late], 0
+        je      .late_text
+        cmp     dword [seen_late+4], 0
+        jne     .late_end
+.late_text:
+        PUT     ',"grammar":'
+        mov     rdi, [gp_text]
+        call    str_len
+        mov     rsi, rax
+        shl     rsi, 32
+        or      rsi, V_STR
+        mov     rdx, rdi
+        call    json_text
+.late_end:
+        SB_END
+        mov     [seen_form], rax
+        mov     [seen_form+8], rdx
+.no_late:
         SB_BEGIN
         PUT     '{"prompt":'
         mov     rsi, [seen_prompt]
@@ -3340,6 +3406,18 @@ replies_file:
         mov     r12, rdi
         mov     r13, rsi
         call    form_fields
+        mov     esi, V_DICT
+        mov     rdx, r12
+        FIELD   "must"
+        mov     [rq_must], edx
+        mov     esi, V_DICT
+        mov     rdx, r12
+        FIELD   "one_call"
+        mov     [rq_one_call], edx
+        mov     esi, V_DICT
+        mov     rdx, r12
+        FIELD   "only"
+        mov     [rq_names], rdx
         mov     rdi, r13
         mov     rsi, [seen_prompt]
         mov     rdx, [seen_prompt+8]
@@ -3347,6 +3425,8 @@ replies_file:
         or      eax, -1
         cmp     dword [gr_ready], 0
         je      .form_ret
+        cmp     dword [gr_lazy], 0
+        jne     .form_ret
         mov     esi, V_DICT
         mov     rdx, r12
         FIELD   "reply"
@@ -3383,6 +3463,7 @@ replies_file:
         mov     rax, [seen_prompt]
         mov     rdx, [seen_prompt+8]
         call    reply_begin
+        call    reply_grammar
         mov     esi, V_DICT
         mov     rdx, r14
         test    ebp, ebp
@@ -3424,6 +3505,15 @@ replies_file:
 .feed:
         shr     rax, 32
         mov     esi, eax
+        cmp     dword [gr_on], GR_ON
+        jne     .feed_reader
+        SAVE    rdi, rsi
+        call    grammar_text
+        RESTORE rdi, rsi
+        test    eax, eax
+        jnz     .feed_reader
+        mov     dword [gr_on], GR_OFF
+.feed_reader:
         call    reply_feed
         jmp     .piece
 .pieces_end:
@@ -3438,6 +3528,16 @@ replies_file:
         add     edi, edx
 .end:
         call    reply_end
+        or      eax, -1
+        cmp     dword [gr_on], GR_WAIT
+        je      .late
+        xor     eax, eax
+        cmp     dword [gr_on], GR_ON
+        jne     .late
+        call    grammar_done
+.late:
+        lea     rcx, [seen_late]
+        mov     [rcx+rbp*4], eax
         lea     rax, [seen_arena]
         mov     [ar_now], rax
         SB_BEGIN
@@ -3456,9 +3556,11 @@ seen_prompt     resb VAL_size
 seen_message    resb VAL_size * 2
 seen_form       resb VAL_size
 seen_fits       resd 1
+seen_late       resd 2
 section .rdata
 format_names:   NAMES   "lead", "call", "last", "name_end", "key", "key_text", "key_raw", "val_end", "rest", \
                         "start", "start_2", "start_3", "start_4"
+shape_names:    NAMES   "first", "late", "next", "end", "open", "text", "raw", "quote", "sep", "close"
 section .text
 
 put_format:                             ; what calls_learn has found, as JSON without the brackets
@@ -3494,6 +3596,16 @@ put_format:                             ; what calls_learn has found, as JSON wi
         PUT     "]"
         lea     rbx, [fm_begin]
         lea     r14, [format_names]
+        call    .next
+        PUT     ',"shape":{"args":'
+        mov     edi, [fs_args]
+        call    put_int
+        lea     rbx, [fs_vars]
+        lea     r14, [shape_names]
+        call    .next
+        PUT     "}"
+        RESTORE rbx, r12, r13, r14
+        ret
 .next:
         call    next_mark
         jz      .ret
@@ -3552,5 +3664,4 @@ put_format:                             ; what calls_learn has found, as JSON wi
         add     rbx, VAL_size
         jmp     .next
 .ret:
-        RESTORE rbx, r12, r13, r14
         ret

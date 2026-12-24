@@ -7,6 +7,7 @@ import hashlib
 import http.client
 import http.server
 import json
+import math
 import os
 import re
 import shutil
@@ -273,6 +274,30 @@ def terminal():
     check('a text that ends the reply', code == 0 and out == first[:first.index(word)] + '\n', (code, out, first, word))
     code, out, err = run(folder, 'run', *base, stdin=b'2\nw300\n/exit\n')
     check('the menu', code == 0 and '1  a  ' in err and '2  b  ' in err and 'Models to download' in err and 'random 2' in err, (code, out, err))
+    # forms of the reply
+    form = '{"type":"object","properties":{"a":{"type":"integer","minimum":1,"maximum":9},"b":{"enum":["x","y"]}},"required":["a","b"]}'
+    (folder / 'form.json').write_text(form)
+    (folder / 'form.gbnf').write_text('# yes or no\nroot ::= "yes" | "no"\n')
+    plain = '-n', 400, '--reasoning-budget', 0
+    for args in (['-j', form], ['-jf', folder / 'form.json']):
+        code, out, err = run(folder, 'run', 'a', '-p', 'w300', *plain, *args)
+        check(f'a schema: {args[0]}', code == 0 and re.fullmatch(r'\{\s*"a"\s*:\s*[1-9]\s*,\s*"b"\s*:\s*"[xy]"\s*\}\n', out), (code, out, err))
+    for args in (['--grammar', 'root ::= "yes" | "no"'], ['--grammar-file', folder / 'form.gbnf']):
+        code, out, err = run(folder, 'run', 'a', '-p', 'w300', *plain, *args)
+        check(f'a grammar: {args[0]}', code == 0 and out in ('yes\n', 'no\n'), (code, out, err))
+    code, out, err = run(folder, 'run', 'a', '-p', 'w300', *plain, '--grammar', 'root ::= "yes" |')
+    check('an empty alternative', code == 0 and out in ('yes\n', '\n'), (code, out, err))
+    code, out, err = run(folder, 'run', 'a', '-p', 'w300', *plain, '--grammar', 'root ::= "yes" | ("no"')
+    check('no grammar', code == 1 and 'error: the grammar has an error in line 1' in err, (code, out, err))
+
+    # a template that refuses instructions gets them with the first question
+    (folder / 'strict.gguf').write_bytes(models.model(1, more={'tokenizer.chat_template':
+        "{% if messages[0].role == 'system' %}{{ raise_exception('no system role') }}{% endif %}" + models.TEMPLATE}))
+    code, out, err = run(folder, 'run', 'strict', '-sys', 'w301', '-p', 'w300', *base)
+    code2, out2, err2 = run(folder, 'run', 'strict', '-p', 'w301\nw300', *base)
+    check('instructions for a template without them', code == 0 and out == out2, (code, out, err, out2, err2))
+    (folder / 'strict.gguf').unlink()
+
     code, out, err = run(folder, 'bench', 'a', '--read', 64, '-n', 8)
     check('bench', code == 0 and '64 tokens read' in err and '8 written' in err, (code, out, err))
     code, out, err = run(folder, 'run', 'a', '-p', 'w300 ' * 3000, *base)
@@ -462,11 +487,72 @@ def interface():
         check('the same as a stream', not done and ''.join(x['content'] for x in e) == c['content'] and e[-1]['stop'] and not e[0]['stop'], e)
         e, done = s.events('/v1/completions', prompt='w300 w301', max_tokens=6, temperature=0)
         check('text as a stream', done and ''.join(x['choices'][0]['text'] for x in e) == c['content'], e)
-        for more in ({'grammar': 'root ::= "a"'}, {'json_schema': {'type': 'object'}}, {'response_format': {'type': 'json_object'}},
-                     {'logprobs': True}, {'n_probs': 3}):
+
+        # a certain form: this model only babbles, but it can write nothing else (and it would think for a long time)
+        brief = {'chat_template_kwargs': {'enable_thinking': False}}
+        form = {'type': 'object', 'required': ['a', 'b', 'c'], 'properties': {
+            'a': {'type': 'integer', 'minimum': 1, 'maximum': 9}, 'b': {'enum': ['x', 'y "z"']}, 'c': {'type': 'boolean'}}}
+
+        def fits(t):
+            v = json.loads(t)
+            return list(v) == ['a', 'b', 'c'] and v['a'] in range(1, 10) and v['b'] in ('x', 'y "z"') and type(v['c']) is bool
+        for more in ({'response_format': {'type': 'json_schema', 'json_schema': {'name': 'x', 'schema': form}}}, {'json_schema': form}):
+            status, d = s.chat(user, max_tokens=500, **more, **brief)
+            check(f'a schema: {list(more)}', status == 200 and d['choices'][0]['finish_reason'] == 'stop' and fits(d['choices'][0]['message']['content']), d)
+        d = s.chat(user, max_tokens=60, response_format={'type': 'json_object'}, **brief)[1]
+        check('some object', d['choices'][0]['message']['content'].startswith('{'), d)
+        d = s.post('/completion', prompt='w300', n_predict=60, grammar='root ::= ("yes" | "no" "!"{2,3}) end\nend ::= [.?]')[1]
+        check('a grammar', re.fullmatch(r'(yes|no!!!?)[.?]', d['content']) and d['stop_type'] == 'eos', d)
+        for more in ({'grammar': 'root ::= "a'}, {'grammar': 'root ::= b'}, {'json_schema': {'type': 'text'}}, {'response_format': {'type': 'xml'}},
+                     {'json_schema': form, 'grammar': 'root ::= "a"'}):
             status, d = s.chat(user, max_tokens=2, **more)
-            check(f'refused, not passed over: {more}', status == 501 and d['error']['type'] == 'not_supported_error', (status, d))
+            check(f'no form: {more}', status == 400 and d['error']['type'] == 'invalid_request_error', (status, d))
         check('a plain form', s.chat(user, max_tokens=2, response_format={'type': 'text'}, grammar='', logprobs=False)[0] == 200)
+
+        # calls of tools; the template of this model knows nothing of them
+        tools = [{'type': 'function', 'function': {'name': 'now'}}, {'type': 'function', 'function': {'name': 'set', 'parameters': form}}]
+        for more in ({'tool_choice': 'required'}, {'tool_choice': 'required', 'parallel_tool_calls': False},
+                     {'tool_choice': {'type': 'function', 'function': {'name': 'set'}}, 'parallel_tool_calls': False}):
+            status, d = s.chat(user, max_tokens=1500, tools=tools, **more, **brief)
+            m = d['choices'][0]['message'] if status == 200 else {}
+            calls = [c['function'] for c in m.get('tool_calls', [])]
+            check(f'tools: {more}', calls and d['choices'][0]['finish_reason'] == 'tool_calls' and not m['content']
+                  and all(json.loads(c['arguments']) == {} if c['name'] == 'now' else fits(c['arguments']) for c in calls)
+                  and ('parallel_tool_calls' not in more or len(calls) == 1) and (more['tool_choice'] == 'required' or calls[0]['name'] == 'set'), d)
+        full = s.chat(user, max_tokens=400, tools=tools, tool_choice='required', seed=3, **brief)[1]
+        for n in range(1, min(full['usage']['completion_tokens'], 80)):     # cut off anywhere: no part of a call becomes text
+            d = s.chat(user, max_tokens=n, tools=tools, tool_choice='required', seed=3, **brief)[1]['choices'][0]
+            check('a call that was cut off', not d['message']['content'].strip() and d['finish_reason'] == 'length', d)
+        e, done = s.events('/v1/chat/completions', messages=user, max_tokens=1500, tools=tools, tool_choice='required', **brief)
+        calls = [c for x in e for c in x['choices'][0]['delta'].get('tool_calls', [])]
+        check('tools in a stream', done and calls and [c['index'] for c in calls] == list(range(len(calls))) and all(c['function']['name'] in ('now', 'set')
+              and c['id'] for c in calls) and e[-1]['choices'][0]['finish_reason'] == 'tool_calls', e)
+        status, d = s.chat(user + [{'role': 'assistant', 'content': '', 'tool_calls': [{'id': '1', 'type': 'function', 'function': {'name': 'now', 'arguments': '{}'}}]},
+                                   {'role': 'tool', 'tool_call_id': '1', 'content': 'noon'}], max_tokens=5, tools=tools, tool_choice='none')
+        check('the result of a tool', status == 200 and 'tool_calls' not in d['choices'][0]['message'], d)
+        for more in ({'tools': 5}, {'tools': tools, 'tool_choice': {'type': 'function', 'function': {'name': 'x'}}}):
+            check(f'no tools: {more}', s.chat(user, max_tokens=2, **more)[0] == 400)
+
+        # how likely the tokens were
+        d = s.post('/completion', prompt='w300 w301', n_predict=6, temperature=0, n_probs=700)[1]
+        rows = d['completion_probabilities']
+        check('n_probs', ''.join(x['token'] for x in rows) == d['content'] and len(rows) == 6 and all(
+            len(x['top_logprobs']) == 700 and abs(sum(math.exp(y['logprob']) for y in x['top_logprobs']) - 1) < 1e-4
+            and x['id'] == x['top_logprobs'][0]['id'] and x['logprob'] == x['top_logprobs'][0]['logprob'] <= 0
+            and bytes(x['bytes']).decode() == x['token'] for x in rows), rows[0])
+        d = s.post('/completion', prompt='w300 w301', n_predict=6, n_probs=5, post_sampling_probs=True, top_k=3, min_p=0, top_p=1, temperature=5)[1]
+        check('after sampling', all(len(x['top_probs']) == 3 and abs(sum(y['prob'] for y in x['top_probs']) - 1) < 1e-5
+              and x['prob'] in [y['prob'] for y in x['top_probs']] for x in d['completion_probabilities']), d['completion_probabilities'][0])
+        c = s.chat(user, max_tokens=8, temperature=0, logprobs=True, top_logprobs=2)[1]['choices'][0]
+        check('logprobs', ''.join(x['token'] for x in c['logprobs']['content']) == c['message']['content']
+              and all(len(x['top_logprobs']) == 2 for x in c['logprobs']['content']), c)
+        e, done = s.events('/v1/chat/completions', messages=user, max_tokens=8, temperature=0, logprobs=True, top_logprobs=2)
+        check('logprobs in a stream', [y for x in e for y in (x['choices'][0].get('logprobs') or {'content': []})['content']] == c['logprobs']['content']
+              and all('logprobs' in x['choices'][0] for x in e if x['choices'][0]['delta'].get('content')), e)
+        status, d = s.chat(user, max_tokens=2, top_logprobs=2)
+        check('top_logprobs alone', status == 400 and 'requires logprobs' in d['error']['message'], d)
+        check('no logprobs', 'logprobs' not in s.chat(user, max_tokens=2)[1]['choices'][0])
+
         for body in ({}, {'prompt': []}, {'prompt': ['a', 'b'], 'n': 2}, {'prompt': [99999]}, {'prompt': [[1], [2]]}):
             check(f'no prompt: {body}', s.post('/v1/completions', **body)[0] == 400)
         t = s.post('/tokenize', content='w300<|im_end|>é', with_pieces=True)[1]['tokens']

@@ -24,6 +24,9 @@ an_close        resb VAL_size           ;   the mark that ends them, "" = it doe
 an_next         resb VAL_size           ;   and all that follows until the answer
 an_direct       resb VAL_size           ; a prompt that ends like this has begun thoughts, without a mark; "" = there is none
 AN_TEXTS        equ ($ - an_begin) / VAL_size
+pf_lead         resb VAL_size           ; for put_front: what comes after it, without thoughts
+pf_next         resb VAL_size           ;   and after them: an_lead and an_next, or less when calls can follow
+pf_body         resb VAL_size
 AN_MAX          equ 128                 ; longer texts are no marks
 
 section .text
@@ -163,13 +166,20 @@ form_text:
         je      .schema
         ret
 .schema:
+        call    form_schema.of
+        jmp     schema_grammar
+
+form_schema:                            ; -> rsi, rdx = the schema that the request asks for
+        mov     rax, [rq_form]
+        mov     rdx, [rq_form+8]
+.of:
         cmp     dword [rdx+LS.n], 0
         jne     .given
         LSTR    rdi, esi, '{"type":"object"}' ; {}: any object
         call    json_read
 .given:
         mov     rsi, rax
-        jmp     schema_grammar
+        ret
 
 text_form:                              ; the next reply goes on with a text: only the grammar itself counts
         call    form_text
@@ -182,10 +192,13 @@ text_form:                              ; the next reply goes on with a text: on
 
 ; The next reply is one in a conversation: rdi = LS of the variables of the template, rsi, rdx = the prompt
 chat_form:
-        SAVE    rbx, r12, r13
+        SAVE    rbx, r12, r13, r14
         mov     rbx, rdi
         mov     r12, rsi
         mov     r13, rdx
+        cmp     qword [call_tools], 0
+        jne     .tools
+.answer:
         call    form_text
         cmp     eax, V_STR
         jne     .ret
@@ -196,11 +209,133 @@ chat_form:
         call    grammar_use
 .good:
         RESTORE rsi, rdx
+        call    form_knows
+        jnz     .use
+        SAVE    rsi, rdx
+        VTEXT   "root"
+        call    answer_part
+        mov     rcx, rax
+        mov     r8, rdx
+        RESTORE rsi, rdx
         call    form_whole
+        mov     rsi, rax
+.use:
+        call    grammar_use
+.ret:
+        RESTORE rbx, r12, r13, r14
+        ret
+
+        ; There are tools: the grammar tells how they are called.  What the command line says of answers does not count
+.tools:
+        mov     dword [gr_ready], 0
+        mov     dword [gr_lazy], 0
+        cmp     dword [rq_form], V_STR
+        je      .no_grammar
+        cmp     dword [fs_args], FA_NONE
+        jne     .known
+        cmp     dword [rq_must], 0      ; nobody knows how: only an answer can have a form
+        jne     .ret
+        cmp     dword [rq_form], V_DICT
+        je      .answer
+        jmp     .ret
+.known:
+        xor     r14d, r14d
+.try:
+        mov     [sh_simple], r14d
+        lea     rax, [tools_form]
+        call    try
+        test    ecx, ecx
+        jnz     .ret
+        mov     dword [gr_ready], 0
+        inc     r14d                    ; it was too much, or a schema is wrong: once more without the schemas of the tools
+        cmp     r14d, 1
+        je      .try
+        cmp     dword [rq_must], 0
+        jne     fail_end
+        cmp     dword [rq_form], V_DICT
+        je      fail_end
+        jmp     .ret                    ; it is only a help
+.no_grammar:
+        DIE     "a grammar cannot be used together with tools"
+
+; The grammar of a reply that can or must have calls.  rbx = LS of the variables, r12, r13 = the prompt
+tools_form:
+        SAVE    r14, r15
+        call    rules_begin
+        cmp     dword [rq_must], 0
+        jne     .must
+        cmp     dword [rq_form], V_DICT
+        je      .both
+        ; it waits for the first mark of a call
+        mov     edi, 1
+        call    calls_rules
+        cmp     eax, V_STR
+        jne     .ret
+        mov     r14, rax
+        mov     r15, rdx
+        call    rules_text
+        SAVE    rax, rdx
+        call    reply_named
+        RESTORE rsi, rdx
+        SB_BEGIN
+        call    put_val
+        PUT     "reply-start ::= "
+        mov     rsi, r14
+        mov     rdx, r15
+        call    put_val
+        PUT     10
+        SB_END
+        mov     dword [gr_lazy], 1
+        jmp     .use
+
+.must:
+        xor     edi, edi
+        call    calls_rules
+        cmp     eax, V_STR
+        jne     .ret
+        jmp     .whole
+
+.both:                                  ; an answer in the form that was asked for, or calls
+        call    form_schema
+        VTEXT_IN rcx, r8, "answer"
+        call    schema_rules
+        call    answer_part
+        mov     [pf_body], rax
+        mov     [pf_body+8], rdx
+        xor     edi, edi
+        call    calls_rules
+        mov     r14, rax
+        mov     r15, rdx
+        SB_BEGIN
+        PUT     "("
+        lea     rcx, [an_lead]
+        call    put_mark
+        mov     rsi, [pf_body]
+        mov     rdx, [pf_body+8]
+        call    put_val
+        cmp     r14d, V_STR
+        jne     .no_calls
+        PUT     " | "
+        mov     rsi, r14
+        mov     rdx, r15
+        call    put_val
+.no_calls:
+        PUT     ")"
+        SB_END
+.whole:
+        mov     r14, rax
+        mov     r15, rdx
+        call    rules_text
+        mov     rsi, rax
+        mov     rcx, r14
+        mov     r8, r15
+        call    front_calls
+        call    form_whole
+.use:
         mov     rsi, rax
         call    grammar_use
 .ret:
-        RESTORE rbx, r12, r13
+        RESTORE r14, r15
         ret
 
 form_check:                             ; when a model has been loaded: can the form of the command line be used?
@@ -218,24 +353,50 @@ form_check:                             ; when a model has been loaded: can the 
 
 ; ---- the whole reply ---------------------------------------------------
 
-; A grammar for the answer becomes one for all that the model writes.  rsi, rdx = its text; rbx = LS of the
-; variables, r12, r13 = the prompt -> rax, rdx
+; A grammar for the answer becomes one for all that the model writes.  rsi, rdx = its rules, rcx, r8 = the part of
+; a rule that stands for the answer; rbx = LS of the variables, r12, r13 = the prompt -> rax, rdx
 form_whole:
-        SAVE    rbp, r15
-        mov     rbp, rsi
+        SAVE    r14, r15
+        mov     r14, rsi
         mov     r15, rdx
-        call    form_knows
-        jnz     .as_it_is
+        mov     [pf_body], rcx
+        mov     [pf_body+8], r8
+        call    reply_named
+        SB_BEGIN
+        PUT     'reply-space ::= | " " | "\n"{1,2} [ \t]{0,20}', 10, 'reply-start ::= '
+        call    put_front
+        mov     rsi, [pf_body]
+        mov     rdx, [pf_body+8]
+        call    put_val
+        PUT     10
+        mov     rsi, r14                ; at the end: a text that ends with | would take the rule after it for an alternative
+        mov     rdx, r15
+        call    put_val
+        SB_END
+        RESTORE r14, r15
+        ret
+
+reply_named:                            ; the rule of the whole reply; changes only rax and rdx
         VTEXT   "reply-start"
         mov     [gr_start], rax
         mov     [gr_start+8], rdx
+        ret
+
+; An answer with what the template writes behind it: rax, rdx = its rule -> rax, rdx = a part of a rule.  What
+; stands before it is up to put_front
+answer_part:
+        SAVE    rax, rdx
+        mov     rax, [an_lead]
+        mov     rdx, [an_lead+8]
+        mov     [pf_lead], rax
+        mov     [pf_lead+8], rdx
+        mov     rax, [an_next]
+        mov     rdx, [an_next+8]
+        mov     [pf_next], rax
+        mov     [pf_next+8], rdx
+        RESTORE rsi, rdx
         SB_BEGIN
-        mov     rsi, rbp
-        mov     rdx, r15
         call    put_val
-        PUT     10, 'reply-space ::= | " " | "\n"{1,2} [ \t]{0,20}', 10, 'reply-start ::= '
-        call    put_front
-        PUT     "root"
         cmp     dword [an_tail+4], 0
         je      .no_tail
         PUT     " (reply-space "
@@ -243,14 +404,35 @@ form_whole:
         call    put_mark
         PUT     ")?"
 .no_tail:
-        PUT     10
         SB_END
-        jmp     .ret
-.as_it_is:
-        mov     rax, rbp
-        mov     rdx, r15
-.ret:
-        RESTORE rbp, r15
+        ret
+
+front_calls:                            ; calls can follow, so nothing before them may belong to an answer; rsi, rdx, rcx, r8 kept
+        SAVE    rsi, rdx, rcx, r8
+        mov     rax, V_STR
+        mov     [pf_lead], rax
+        mov     rdx, [an_next+8]        ; what comes between thoughts and an answer, without the marks of the answer
+        mov     eax, [an_next+4]
+        mov     ecx, [an_lead+4]
+        sub     eax, ecx
+        jb      .nothing
+        lea     rsi, [rdx+rax]
+        mov     rdi, [an_lead+8]
+        cmp     ecx, ecx
+        repe    cmpsb
+        je      .set
+.nothing:
+        xor     eax, eax
+.set:
+        shl     rax, 32
+        or      rax, V_STR
+        mov     rsi, rax
+        mov     edi, 2
+        xor     ecx, ecx
+        call    strip
+        mov     [pf_next], rax
+        mov     [pf_next+8], rdx
+        RESTORE rsi, rdx, rcx, r8
         ret
 
 form_knows:                             ; does the grammar rsi, rdx have marks of thoughts in it? -> ZF clear: yes
@@ -356,16 +538,16 @@ put_front:
         mov     rdx, r13
         call    put_literal
         PUT     " reply-space "
-        lea     rcx, [an_lead]
+        lea     rcx, [pf_lead]
         call    put_mark
         jmp     .pair
 .end:
         test    ebx, ebx
         jz      .none
-        cmp     dword [an_lead+4], 0
+        cmp     dword [pf_lead+4], 0
         je      .nothing
         PUT     "| reply-space "
-        lea     rcx, [an_lead]
+        lea     rcx, [pf_lead]
         call    put_mark
         PUT     ") "
         jmp     .ret
@@ -373,10 +555,10 @@ put_front:
         PUT     ")? "
         jmp     .ret
 .none:
-        cmp     dword [an_lead+4], 0
+        cmp     dword [pf_lead+4], 0
         je      .ret
         PUT     "reply-space "
-        lea     rcx, [an_lead]
+        lea     rcx, [pf_lead]
         call    put_mark
 .ret:
         RESTORE rbx, rbp, r12, r13, r14, r15
@@ -401,8 +583,8 @@ put_front:
         mov     rcx, [an_close]
         mov     r8, [an_close+8]
         call    same_text
-        lea     rcx, [an_next]
-        lea     rax, [an_lead]
+        lea     rcx, [pf_next]
+        lea     rax, [pf_lead]
         cmovne  rcx, rax
         jmp     put_mark
 
@@ -443,7 +625,7 @@ answer_learn:                           ; -> [an_lead], [an_tail] ...
         jmp     .front
 .front_marks:
         lea     rsi, [think_table]
-        call    .mark_here
+        call    mark_at
         jnz     .front
 .front_end:
         mov     esi, r14d
@@ -453,21 +635,7 @@ answer_learn:                           ; -> [an_lead], [an_tail] ...
         pop     r14
         add     r14d, 3
         push    r14
-.tail:                                  ; the tail goes until a token that ends the reply
-        cmp     r14d, r15d
-        jae     .tail_end
-        lea     rdi, [rbx+r14]
-        lea     rsi, [rbx+r15]
-        call    special_at
-        test    eax, eax
-        js      .tail_next
-        mov     edi, eax
-        call    is_eog
-        je      .tail_end
-.tail_next:
-        inc     r14d
-        jmp     .tail
-.tail_end:
+        call    end_token               ; the tail goes until a token that ends the reply
         pop     rsi
         mov     edx, r14d
         lea     rcx, [an_tail]
@@ -507,7 +675,7 @@ answer_learn:                           ; -> [an_lead], [an_tail] ...
         mov     r15d, eax               ; nothing behind the answer counts
         push    r14
         lea     rsi, [think_table]
-        call    .mark_here
+        call    mark_at
         mov     edx, r14d
         pop     r14
         jnz     .close_known
@@ -616,38 +784,7 @@ answer_learn:                           ; -> [an_lead], [an_tail] ...
         mov     rbx, rdx
         mov     r15, rax
         shr     r15, 32
-        mov     rcx, r12
-        cmp     rcx, r15
-        cmova   rcx, r15
-        xor     r14d, r14d
-.same:
-        cmp     r14, rcx
-        jae     .same_end
-        mov     al, [rbx+r14]
-        cmp     al, [r13+r14]
-        jne     .different
-        inc     r14
-        jmp     .same
-.different:                             ; but not in the middle of a mark
-        cmp     r14, r15
-        jae     .same_end
-        mov     al, [rbx+r14]
-        cmp     al, '<'
-        je      .same_end
-        cmp     al, '['
-        je      .same_end
-        test    r14, r14
-        jz      .same_end
-        mov     al, [rbx+r14-1]
-        cmp     al, ' '
-        jbe     .same_end
-        cmp     al, '>'
-        je      .same_end
-        cmp     al, ']'
-        je      .same_end
-        dec     r14
-        jmp     .different
-.same_end:
+        call    differs
         cmp     eax, eax
 .reply_ret:
         ret
@@ -681,24 +818,4 @@ answer_learn:                           ; -> [an_lead], [an_tail] ...
         ret
 .keep_none:
         pop     rcx
-        ret
-.mark_here:                             ; does one of the marks rsi begin at r14d?  Then over it -> ZF clear
-        SAVE    r12
-        mov     r12, rsi
-.mark_next:
-        movzx   ecx, byte [r12]
-        test    ecx, ecx
-        jz      .mark_ret
-        lea     rsi, [r12+1]
-        lea     r12, [rsi+rcx]
-        lea     eax, [r14+rcx]
-        cmp     eax, r15d
-        ja      .mark_next
-        lea     rdi, [rbx+r14]
-        repe    cmpsb
-        jne     .mark_next
-        mov     r14d, eax
-        or      eax, 1
-.mark_ret:
-        RESTORE r12
         ret

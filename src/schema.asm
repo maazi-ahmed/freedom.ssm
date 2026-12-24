@@ -56,6 +56,7 @@ sc_where        resb VAL_size           ; for the next schema_visit: where it is
 sc_type         resb VAL_size           ;   and its type if there are several
 sc_rules        resq 1                  ; LS of name and text of every rule
 sc_busy         resq 1                  ; LS of the references that are being followed
+sc_refs         resb VAL_size           ; what the names of rules for references begin with
 sc_from         resq 1                  ; the pattern: from here
 sc_to           resq 1                  ;   to here
 sc_ids          resq 1                  ; LS: what has got a rule of its own, and the name of that
@@ -1456,6 +1457,9 @@ visit_enum:
 
 visit_ref:
         SB_BEGIN
+        mov     rsi, [sc_refs]
+        mov     rdx, [sc_refs+8]
+        call    put_val
         PUT     "ref"
         mov     rsi, r12
         mov     rdx, r13
@@ -3710,6 +3714,7 @@ rules_begin:                            ; no rules yet, only the one for white s
         mov     [sc_busy], rdx
         mov     dword [sc_deep], 0
         mov     qword [sc_type], 0
+        mov     qword [sc_refs], V_STR
         call    json_compact
         VTEXT_IN rcx, r8, '| " " | "\n"{1,2} [ \t]{0,20}'
         DICT_SET [sc_rules], "space"

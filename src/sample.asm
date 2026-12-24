@@ -68,6 +68,9 @@ cd_tmp          resq 1                  ; for sorting
 cd_tmp_id       resq 1
 cd_work         resq 1                  ; a copy of the scores that may be changed
 cd_seen         resq 1                  ; a number for every token, 0 between two uses
+cd_left_id      resq 1                  ; the candidates that were left at the end: their numbers, the best one first
+cd_left         resd 1                  ;   how many, their probabilities are in cd_p; 0 = only the chosen one
+                resd 1
 mute_ids        resq 1                  ; tokens that must never be written, says the model file
 mute_n          resd 1
 dry_ready       resd 1                  ; 1 = dry_stop is filled in
@@ -895,6 +898,7 @@ entropy:                                ; after soft -> xmm0 = the entropy, xmm1
 ; -> eax = the next token
 sample:
         SAVE    rbx, rbp, r12, r13, r14, r15
+        mov     dword [cd_left], 0
         mov     r12, [logits]
         mov     r13d, [hp_vocab]
         ; what changes scores works on a copy of them
@@ -1182,6 +1186,8 @@ sample:
         cvtsd2ss xmm5, xmm5
         call    warm
         call    pick
+        mov     [cd_left], ebp
+        mov     [cd_left_id], r15
         mov     eax, [r15+rcx*4]
 .ret:
         RESTORE rbx, rbp, r12, r13, r14, r15
@@ -1278,6 +1284,8 @@ sample:
 .miro_pick:
         call    soft_ready
         call    pick
+        mov     [cd_left], ebp
+        mov     [cd_left_id], r15
         mov     ebx, ecx
         mov     rdi, [cd_p]
         cvtss2sd xmm0, [rdi+rbx*4]
