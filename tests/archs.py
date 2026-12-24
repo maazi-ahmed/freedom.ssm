@@ -162,6 +162,10 @@ def meta(arch, moe):
         if arch == 'raon1':
             m.update({'attention.head_count_kv': [1, 0], 'attention.latent_norm_rms_epsilon': 1e-6, 'expert_weights_scale': 1.0, 'expert_weights_norm': True,
                       'hyper_connection.count': 4, 'hyper_connection.epsilon': 1e-5, 'hyper_connection.magnitude': 2.0})
+    if arch == 'glm5-next':
+        embd, heads, ff = 128, 16, 192
+        m.update({'attention.head_count': 16, 'attention.head_count_kv': [1, 0], 'hyper_connection.count': 4, 'hyper_connection.sinkhorn_iterations': 2,
+                  'hyper_connection.epsilon': 1e-6, 'expert_weights_scale': 1.0, 'expert_weights_norm': True})
     if arch == 'xing4_0': m.update({'hyper_connection.count': 4, 'hyper_connection.sinkhorn_iterations': 20, 'hyper_connection.epsilon': 1e-6})
     if arch in ('deepseek4', 'deepseek41'):
         m.update({'attention.key_length': head, 'attention.value_length': head, 'rope.dimension_count': head // 2,
@@ -352,6 +356,10 @@ TESTS = {
                                    'expert_count=5 expert_used_count=3 expert_weights_scale=2.5 leading_dense_block_count=0',
                                    'hyper_connection.count=2 attention.head_count=3 kda.head_dim=16 expert_weights_norm=false', 'hyper_connection.count=8 ssm.time_step_rank=20',
                                    'kda.gate_lower_bound=-inf expert_shared_count=0')],
+    'glm5-next': [v + NO_QKV for v in ('', 'attention.indexer.top_k=8 attention.indexer.head_count=12 attention.indexer.key_length=48 expert_count=5 expert_used_count=3 expert_weights_scale=2.5',
+                                       'block_count=6 attention.head_count=4 attention.head_count_kv=[1,0,1,1,0,1] attention.indexer.types=[1,0,0,1,1,0] attention.indexer.top_k=9 attention.indexer.kpool=3 swiglu_clamp_exp=0.2 kda.head_dim=32',
+                                       'attention.head_count=3 attention.head_count_kv=[0,1] attention.indexer.kpool=7 attention.indexer.top_k=21 kda.gate_lower_bound=-inf hyper_connection.sinkhorn_iterations=4 expert_weights_norm=false '
+                                       'expert_gating_func=2 swiglu_clamp_exp=[0.0,0.3] swiglu_clamp_shexp=[0.2,0.1] kda.head_dim=48 ssm.conv_kernel=3')],
     'xing4_0': ['', 'expert_count=5 expert_used_count=3 expert_weights_scale=2.5 expert_weights_norm=true attention.head_count=3 hyper_connection.sinkhorn_iterations=1',
                 'rope.scaling.type=yarn rope.scaling.factor=4.0 rope.scaling.original_context_length=64 rope.scaling.yarn_log_multiplier=0.0707 expert_gating_func=1 -output.weight',
                 'hyper_connection.sinkhorn_iterations=3 hyper_connection.epsilon=0.01 attention.layer_norm_rms_epsilon=0.001 leading_dense_block_count=0 -exp_probs_b'],
@@ -573,7 +581,7 @@ def one(args, arch, variant, number):
     # the table is for numbers of 16 bits: one in some hundred falls to the other side of a step, in llama.cpp with
     # another batch size as well, and 22 layers make much of it
     rough = arch in GELU or '=gelu' in variant
-    pool = re.search(r'pool=(\w+)', variant)      # vectors instead of scores
+    pool = re.search(r'\bpool=(\w+)', variant)      # vectors instead of scores
     count = 2 * args.count if 'long' in variant.split() else args.count
     ids = args.ids + ('2' if 'long' in variant.split() else '')
     limit = args.limit * (200 if arch == 'gemma3n' and not re.search(r'block_count=\d\b', variant) else 10 if rough else 1)

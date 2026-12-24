@@ -7,7 +7,9 @@
 ; tokens after the last whole block.
 ;
 ; Or single tokens are chosen: then each has a small key of its own, and a
-; token also says how much each of its small queries counts.
+; token also says how much each of its small queries counts.  With this kind of
+; keys there are blocks too: their key is a mean in which every token has a
+; weight of its own for every float (GLM 5.3).
 ; ======================================================================
 
 section .mbss
@@ -19,9 +21,10 @@ idx_top         resd 1                  ; tokens that the chosen blocks have tog
 idx_at          resd 1                  ; where the small queries go; the key and the numbers that say how
                                         ;   much the queries count stand behind them
 idx_runs        resd 1                  ; where the chosen places go
-idx_tokens      resd 1                  ; 1 = single tokens are chosen,
+idx_tokens      resd 1                  ; 1 = single tokens are chosen, 2 = blocks with weights for their tokens,
 idx_eps         resd 1                  ;   and the epsilon of the norms of small keys and queries
 idx_turn        resd 1                  ; the first float of them that rotates
+idx_block       resd 1                  ; tokens of a block, when the layers do not differ
         alignb  8
 idx_rope        resq 1                  ;   and how they rotate, 0 = not at all
 idx_query       resq 1                  ;   and what makes the small queries, 0 = they are there already
@@ -42,6 +45,18 @@ blocks_settings:
         mov     dword [idx_runs], REF(B_R, 0)
         ret
 
+weights_settings:
+        call    blocks_settings
+        mov     qword [idx_ratios_kv], 0
+        mov     dword [idx_tokens], 2
+        KEY_INT ".attention.indexer.kpool", idx_block
+        KEY_INT ".attention.indexer.kpool_select_tail", rc_every, 1
+        cmp     dword [rc_every], 0
+        jne     .ret
+        DIE     "the model file leaves out the tokens after the last whole block: that is not supported"
+.ret:
+        ret
+
 tokens_shape:                           ; r15 = a layer with caches
         mov     dword [r15+LY.block], 0
         mov     dword [r15+LY.follows], 0
@@ -57,9 +72,10 @@ tokens_shape:                           ; r15 = a layer with caches
 blocks_shape:                           ; r15 = a layer with caches, r14d = its number
         mov     dword [r15+LY.block], 0
         mov     qword [r15+LY.state_bytes], 0
+        mov     dword [r15+LY.follows], 0
         mov     rdi, [idx_ratios_kv]
         mov     esi, r14d
-        xor     edx, edx
+        mov     edx, [idx_block]
         call    hp_layer
         test    eax, eax
         jz      .ret
@@ -86,6 +102,12 @@ blocks_shape:                           ; r15 = a layer with caches, r14d = its 
         cmp     [rdx+RC.n], eax
         ja      not_supported
 .turned:
+        cmp     dword [idx_tokens], 0
+        je      .state
+        cmp     ecx, 1 << 20
+        ja      not_supported
+        lea     ecx, [rcx*2+2]          ; and their weights, and place for two rows (see b_pool_weights)
+.state:
         call    state_bytes_of          ; the keys of the tokens after the last whole block
         mov     [r15+LY.state_bytes], rax
 .ret:
@@ -129,9 +151,22 @@ blocks_in:                              ; two more matrices for the input of att
         IDX_KEY esi
         add     esi, [idx_size]
         GSLOT   S_IDX_PROJ, esi, [idx_heads]
+        cmp     dword [idx_tokens], 2
+        jne     .ret
+        call    idx_weights
+        GSLOT   S_IDXC_GATE, esi, [idx_size]
+.ret:
         ret
 .all:
-        UNUSED S_IDX_Q, S_IDX_K, S_IDX_Q_NORM, S_IDX_K_NORM, S_IDX_KA, S_IDX_QB, S_IDX_PROJ
+        UNUSED S_IDX_Q, S_IDX_K, S_IDX_Q_NORM, S_IDX_K_NORM, S_IDX_KA, S_IDX_QB, S_IDX_PROJ, S_IDXC_GATE, S_IDXC_APE
+        ret
+
+idx_weights:                            ; -> esi = where the weights of the token for its block are
+        IDX_KEY esi
+        add     esi, [idx_size]
+        add     esi, [idx_heads]
+        add     esi, 15
+        and     esi, -16
         ret
 
 blocks_keep:                            ; what later tokens need
@@ -170,7 +205,25 @@ blocks_keep:                            ; what later tokens need
         mov     r8d, 1
         call    small_rope
         lea     rdi, [b_keep_keys]
+        cmp     dword [idx_tokens], 2
+        jne     .keep
+        lea     rdi, [r15+S_IDXC_APE]
+        cmp     qword [rdi+SL.w], 0
+        je      slot_missing
+        mov     rdi, [rdi+SL.w]
+        mov     esi, [idx_size]
+        mov     edx, [r15+LY.block]
+        call    rows_data
+        push    rax
+        lea     rdi, [b_pool_weights]
         call    wait_op
+        pop     qword [rax+OP.q]
+        call    idx_weights
+        mov     [rax+OP.i], esi
+        jmp     .keys
+.keep:
+        call    wait_op
+.keys:
         IDX_KEY ecx
         mov     [rax+OP.from], ecx
         mov     [rax+OP.p], r15
@@ -369,6 +422,174 @@ b_pool:
         shl     eax, 2
         imul    rax, rdx
         add     rax, [r14+LY.state]
+        ret
+
+; The same with weights for the tokens: e^(their numbers at i + the numbers q for their place in the block),
+; divided by the sum of them, for every float
+b_pool_weights:
+        SAVE    r12, r13, r14
+        mov     r14, [r15+OP.p]
+        mov     eax, [d_pos]
+        xor     edx, edx
+        div     dword [r14+LY.block]
+        mov     r12d, eax               ; block
+.block:
+        mov     eax, r12d
+        imul    eax, [r14+LY.block]
+        mov     ecx, [d_pos]
+        add     ecx, [d_cols]
+        cmp     eax, ecx
+        jae     .done
+        mov     ebx, eax
+        add     eax, [r14+LY.block]
+        cmp     eax, ecx
+        ja      .keep
+        mov     r13d, [r15+OP.n]
+        shl     r13, 2
+        imul    r13, r12
+        add     r13, [r14+LY.pool]      ; the key of the block
+        mov     eax, [r15+OP.n]
+        shl     eax, 2
+        mov     ecx, [r14+LY.block]
+        add     ecx, ecx
+        imul    rcx, rax
+        add     rcx, [r14+LY.state]
+        mov     r10, rcx                ; the largest number for every float,
+        lea     r11, [rcx+rax]          ;   and the sum of the weights
+        mov     rdi, r13
+        mov     ecx, [r15+OP.n]
+        xor     eax, eax
+        rep     stosd
+        mov     rdi, r11
+        mov     ecx, [r15+OP.n]
+        rep     stosd
+        mov     rdi, r10
+        mov     ecx, [r15+OP.n]
+        mov     eax, __float32__(-__Infinity__)
+        rep     stosd
+        xor     ebp, ebp
+.largest:
+        call    .token
+        xor     ecx, ecx
+.larger:
+        movss   xmm0, [rax+rcx*4]
+        addss   xmm0, [r9+rcx*4]
+        maxss   xmm0, [r10+rcx*4]
+        movss   [r10+rcx*4], xmm0
+        inc     ecx
+        cmp     ecx, [r15+OP.n]
+        jb      .larger
+        inc     ebp
+        cmp     ebp, [r14+LY.block]
+        jb      .largest
+        xor     ebp, ebp
+.add:
+        call    .token
+        push    rsi
+        push    r10
+        push    r11
+        mov     rdi, [scr_base]
+        xor     ecx, ecx
+.number:
+        movss   xmm0, [rax+rcx*4]
+        addss   xmm0, [r9+rcx*4]
+        subss   xmm0, [r10+rcx*4]
+        movss   [rdi+rcx*4], xmm0
+        inc     ecx
+        cmp     ecx, [r15+OP.n]
+        jb      .number
+        call    [k_exp]
+        pop     r11
+        pop     r10
+        pop     rsi
+        mov     rdi, [scr_base]
+        xor     ecx, ecx
+.weight:
+        movss   xmm0, [rdi+rcx*4]
+        movss   xmm1, xmm0
+        addss   xmm1, [r11+rcx*4]
+        movss   [r11+rcx*4], xmm1
+        mulss   xmm0, [rsi+rcx*4]
+        addss   xmm0, [r13+rcx*4]
+        movss   [r13+rcx*4], xmm0
+        inc     ecx
+        cmp     ecx, [r15+OP.n]
+        jb      .weight
+        inc     ebp
+        cmp     ebp, [r14+LY.block]
+        jb      .add
+        xor     ecx, ecx
+.divide:
+        movss   xmm0, [r13+rcx*4]
+        divss   xmm0, [r11+rcx*4]
+        movss   [r13+rcx*4], xmm0
+        inc     ecx
+        cmp     ecx, [r15+OP.n]
+        jb      .divide
+        inc     r12d
+        jmp     .block
+.keep:                                  ; the block that goes on: keys and numbers of its new tokens are kept
+        cmp     ebx, [d_pos]
+        jae     .kept
+        mov     ebx, [d_pos]
+.kept:
+        mov     eax, [d_pos]
+        add     eax, [d_cols]
+        cmp     ebx, eax
+        jae     .done
+        mov     eax, ebx
+        xor     edx, edx
+        div     dword [r14+LY.block]
+        mov     eax, [r15+OP.n]
+        imul    rax, rdx
+        lea     rax, [rax*8]
+        add     rax, [r14+LY.state]
+        push    rax
+        push    rbx
+        sub     ebx, [d_pos]
+        AT      rsi, from
+        mov     eax, [r15+OP.i]
+        call    ref_at
+        pop     rbx
+        pop     rdi
+        mov     ecx, [r15+OP.n]
+        rep     movsd
+        mov     rsi, rax
+        mov     ecx, [r15+OP.n]
+        rep     movsd
+        inc     ebx
+        jmp     .kept
+.done:
+        RESTORE r12, r13, r14
+        ret
+.token:                                 ; token ebp of the block r12d -> rsi = its key, rax = its numbers, r9 = those of its place
+        mov     ebx, r12d
+        imul    ebx, [r14+LY.block]
+        add     ebx, ebp
+        sub     ebx, [d_pos]
+        jb      .earlier
+        push    r10
+        push    r11
+        AT      rsi, from
+        push    rsi
+        mov     eax, [r15+OP.i]
+        call    ref_at
+        pop     rsi
+        pop     r11
+        pop     r10
+        jmp     .place
+.earlier:
+        mov     eax, [r15+OP.n]
+        imul    rax, rbp
+        lea     rsi, [rax*8]
+        add     rsi, [r14+LY.state]
+        mov     eax, [r15+OP.n]
+        lea     rax, [rsi+rax*4]
+.place:
+        mov     ecx, [r15+OP.n]
+        imul    rcx, rbp
+        mov     r9, [r15+OP.q]
+        lea     r9, [r9+rcx*4]
         ret
 
 ; The same for single tokens: their keys are ready

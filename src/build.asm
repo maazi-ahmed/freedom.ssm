@@ -282,10 +282,11 @@ tn_check:
         jmp     fail_end
 
 vec_data:                               ; rdi = TN of a vector, esi = floats -> rax = the floats
+        xor     edx, edx
+rows_data:                              ;   (edx = rows, when there are several)
         SAVE    rbx, r12, r13, r14
         mov     rbx, rdi
         mov     esi, esi
-        xor     edx, edx
         call    tn_check
         mov     rax, [rbx+TN.data]
         cmp     dword [rbx+TN.type], T_F32

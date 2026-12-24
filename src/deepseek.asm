@@ -38,18 +38,22 @@ su_dsa:
         SETFN   rc_shape, shape_dsa
         ret
 
-shape_dsa:                              ; r15 = layer, r14d = its number
-        call    shape_mla
-        cmp     qword [r15+S_K_B+SL.w], 0
-        je      not_supported
+index_place:                            ; the small queries go behind the vector they are made from
         mov     rax, [r15+S_Q_A+SL.w]
         test    rax, rax
         jz      not_supported
-        mov     eax, [rax+TN.ne1]       ; the small queries go behind the vector they are made from
+        mov     eax, [rax+TN.ne1]
         add     eax, 15
         and     eax, -16
         add     eax, REF(B_C, 0)
         mov     [idx_at], eax
+        ret
+
+shape_dsa:                              ; r15 = layer, r14d = its number
+        call    shape_mla
+        cmp     qword [r15+S_K_B+SL.w], 0
+        je      not_supported
+        call    index_place
         call    tokens_shape
         cmp     dword [r15+LY.block], 0
         je      .ret

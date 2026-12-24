@@ -299,6 +299,7 @@ arch_table:
   ARCH "nemotron_h",    F_NOROPE | F_KNORM | F_KSCALE,  ACT_RELU2, GATE_SIGMOID, su_nemotron_h
   ARCH "nemotron_h_moe", F_NOROPE | F_KNORM | F_KSCALE, ACT_RELU2, GATE_SIGMOID, su_nemotron_h
   ARCH "nemochonk",     F_NOROPE | F_KEXPERT,           ACT_RELU2_SOFT, GATE_SIGMOID, su_nemochonk
+  ARCH "glm5-next",     F_NOROPE | F_KEXPERT,           ACT_SILU,  GATE_SIGMOID, su_glm5next
   ARCH "raon1",         F_NOROPE | F_KEXPERT,           ACT_SITU,  GATE_SIGMOID, su_raon1
   ARCH "lfm2",          F_SWA,                          ACT_SILU,  GATE_SOFTMAX, su_lfm2
   ARCH "lfm2moe",       F_MNORM | F_KGATE,              ACT_SILU,  GATE_SOFTMAX, su_lfm2
