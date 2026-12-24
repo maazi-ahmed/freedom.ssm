@@ -218,6 +218,12 @@ wk_serve:
         test    al, al
         jnz     .key
         add     rsp, 256
+        ; (a model that is still here would look like memory that is taken)
+        cmp     dword [wk_loaded], 0
+        je      .empty
+        call    wk_drop
+        call    wk_release
+.empty:
         ; INFO
         mov     rdi, rsp
         mov     ecx, INF_size / 4
@@ -225,6 +231,8 @@ wk_serve:
         rep     stosd
         call    plat_free_memory
         mov     [rsp+INF.free], rax
+        call    gpu_room_now
+        mov     [rsp+INF.card], rax
         call    wk_what
         mov     rdi, [wk_sock]
         mov     esi, NM_INFO

@@ -84,6 +84,37 @@ section CODE
 
 ; ---- which layers go where ----------------------------------------------------
 
+; -> rax = bytes that are free on the graphics processors that a model would use here, 0 when none would be used
+gpu_room_now:
+        SAVE    rbx, r12
+        xor     ebx, ebx
+        call    gpu_wish
+        test    eax, eax
+        jz      .ret
+        call    gpu_find
+        test    eax, eax
+        jz      .ret
+        xor     r12d, r12d
+.device:
+        mov     eax, r12d
+        GPU_OF  rdi, r8
+        call    gpu_free
+        mov     ecx, [opt_gpu_memory]   ; (millions of bytes, 0 = all of it)
+        test    ecx, ecx
+        jz      .known
+        shl     rcx, 20
+        cmp     rax, rcx
+        cmova   rax, rcx
+.known:
+        add     rbx, rax
+        inc     r12d
+        cmp     r12d, [gpu_used]
+        jb      .device
+.ret:
+        mov     rax, rbx
+        RESTORE rbx, r12
+        ret
+
 ; After plan_build, before memory is handed out: sets LY.dev of the layers
 gpu_choose:
         SAVE    rbx, rbp, r12, r13, r14, r15
@@ -3337,6 +3368,7 @@ gpu_close:
         jnz     .free
         ret
 %else
+gpu_room_now:
 gpu_tight:
         xor     eax, eax
 gpu_choose:

@@ -32,6 +32,8 @@
 
 NET_PROTO       equ 1
 NET_PEERS       equ 16
+NS_RAM          equ (NET_PEERS + 1) * 8 + 16
+NS_FRAME        equ NS_RAM + (((NET_PEERS + 1) * 8 + 15) & ~15)
 NET_PORT        equ 50052
 NET_MAGIC       equ 0x4B575246          ; "FRWK"
 NET_PATIENCE    equ 30                  ; seconds for the greeting
@@ -73,6 +75,7 @@ endstruc
 
 struc INF                               ; INFO
   .free         resq 1
+  .card         resq 1                  ; bytes free on the graphics processors it uses, 0 = none
   .what         resb 96                 ; ends in 0
 endstruc
 
@@ -125,6 +128,7 @@ endstruc
 struc PR                                ; a worker, as this computer knows it
   .sock         resq 1                  ; -1 = no connection
   .free         resq 1
+  .card         resq 1
   .sum          resq 1                  ; checksum of its plan
   .need         resq 1                  ; a byte for every tensor: 1 = it needs it
   .ip           resd 1
@@ -451,6 +455,8 @@ net_connect:
         jz      .silent
         mov     rax, [rsp+INF.free]
         mov     [rbx+PR.free], rax
+        mov     rax, [rsp+INF.card]
+        mov     [rbx+PR.card], rax
         lea     rsi, [rsp+INF.what]
         lea     rdi, [rbx+PR.what]
         mov     ecx, 95
@@ -743,11 +749,14 @@ net_costs:
         ret
 
 ; Gives every worker its range (PR.first, PR.last), in proportion to --tensor-split, which then names a number for
-; every worker and after them those of this computer, or to the free memory.  What is left, at the end, stays here
+; every worker and after them those of this computer, or to the free memory.  What is left, at the end, stays here.
+; When there are graphics processors, their free memory counts; what does not fit there goes by the other memory
 net_split:
         SAVE    rbx, rbp, r12, r13, r14, r15
-        sub     rsp, (NET_PEERS + 1) * 8 + 16
-        ; the shares, as doubles at [rsp]; [rsp + NET_PEERS*8+8] = their sum
+        sub     rsp, NS_FRAME
+        ; the shares, as doubles at [rsp]; [rsp + NET_PEERS*8+8] = their sum; [rsp+NS_RAM] = memory of the computers
+        call    net_costs
+        mov     r15, rax
         mov     r12d, [peers_n]
         cmp     qword [opt_shares], 0
         je      .by_memory
@@ -816,6 +825,10 @@ net_split:
         mov     rax, [rbx+PR.free]
         shr     rax, 10
         cvtsi2sd xmm0, rax
+        movsd   [rsp+NS_RAM+r13*8], xmm0
+        mov     rax, [rbx+PR.card]
+        shr     rax, 10
+        cvtsi2sd xmm0, rax
         movsd   [rsp+r13*8], xmm0
         add     rbx, PR_size
         inc     r13d
@@ -824,7 +837,66 @@ net_split:
         call    plat_free_memory
         shr     rax, 10
         cvtsi2sd xmm0, rax
+        movsd   [rsp+NS_RAM+r12*8], xmm0
+        call    gpu_room_now
+        shr     rax, 10
+        cvtsi2sd xmm0, rax
         movsd   [rsp+r12*8], xmm0
+        ; the graphics processors together, the other memory, and what the layers need
+        xorpd   xmm0, xmm0
+        xorpd   xmm1, xmm1
+        xor     r13d, r13d
+.cards:
+        addsd   xmm0, [rsp+r13*8]
+        addsd   xmm1, [rsp+NS_RAM+r13*8]
+        inc     r13d
+        cmp     r13d, r12d
+        jbe     .cards
+        xorpd   xmm2, xmm2
+        ucomisd xmm0, xmm2
+        jbe     .no_cards
+        xor     eax, eax
+        xor     ecx, ecx
+.wanted:
+        add     rax, [r15+rcx*8]
+        inc     ecx
+        cmp     ecx, [hp_layers]
+        jb      .wanted
+        shr     rax, 10
+        cvtsi2sd xmm2, rax
+        mov     eax, 7                  ; (an eighth of a card is for other things)
+        cvtsi2sd xmm3, eax
+        mov     eax, 8
+        cvtsi2sd xmm4, eax
+        divsd   xmm3, xmm4
+        mulsd   xmm0, xmm3
+        subsd   xmm2, xmm0              ; what does not fit on them
+        xorpd   xmm0, xmm0
+        ucomisd xmm2, xmm0
+        jbe     .summed
+        ucomisd xmm1, xmm0
+        jbe     .summed
+        divsd   xmm2, xmm1
+        xor     r13d, r13d
+.both:
+        movsd   xmm0, [rsp+r13*8]
+        mulsd   xmm0, xmm3
+        movsd   xmm1, [rsp+NS_RAM+r13*8]
+        mulsd   xmm1, xmm2
+        addsd   xmm0, xmm1
+        movsd   [rsp+r13*8], xmm0
+        inc     r13d
+        cmp     r13d, r12d
+        jbe     .both
+        jmp     .summed
+.no_cards:
+        xor     r13d, r13d
+.plain:
+        mov     rax, [rsp+NS_RAM+r13*8]
+        mov     [rsp+r13*8], rax
+        inc     r13d
+        cmp     r13d, r12d
+        jbe     .plain
 .summed:
         xorpd   xmm0, xmm0
         xor     r13d, r13d
@@ -838,8 +910,6 @@ net_split:
         ucomisd xmm0, xmm1
         jbe     .bad_shares
         ; the ranges
-        call    net_costs
-        mov     r15, rax
         xor     eax, eax                ; bytes of all layers
         xor     ecx, ecx
 .total:
@@ -910,7 +980,7 @@ net_split:
         inc     r13d
         cmp     r13d, r12d
         jb      .worker
-        add     rsp, (NET_PEERS + 1) * 8 + 16
+        add     rsp, NS_FRAME
         RESTORE rbx, rbp, r12, r13, r14, r15
         ret
 .bad_shares:
