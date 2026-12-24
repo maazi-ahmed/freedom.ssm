@@ -2129,7 +2129,7 @@ section CODE
 ; The gated delta net: every head has a matrix S; for each token S = S * decay, S += beta (v - S k) k', and the result
 ; is S q.  An invocation takes care of a row of S, which is in the memory of the group meanwhile: J(1) = J(0) * n.
 ; J(2) = 1: a decay for every float of a head, 0: one for all; J(3) = 1: neighbours use the same key; J(6) as for sh_mul
-        GPROG   sh_delta, 5, 7          ; PTR: queries, keys, values;  decays, betas, a, memory
+        GPROG   sh_delta, 5, 8          ; PTR: queries, keys, values;  decays, betas, a, memory
 %define dn_n        PAR(0)
 %define dn_m        PAR(1)              ; heads of values,
 %define dn_k        PAR(2)              ;   and of keys
@@ -2137,6 +2137,7 @@ section CODE
 %define dn_r        PAR(4)
 %define dn_a        PAR(5)
 %define dn_cols     PAR(6)
+%define dn_beta     PAR(7)              ; from one column to the next: of the betas
         GREG    %$ok
         GREG    %$t
         GREG    %$u
@@ -2199,8 +2200,9 @@ section CODE
         gmul    %$q0, %$key, dn_n
         gmad    %$q0, %$c, dn_b, %$q0
         gmad    %$k0, dn_k, dn_n, %$q0
-        gmad    %$d0, %$c, dn_r, %$head
+        gmad    %$d0, %$c, dn_beta, %$head
         gldf    %$beta, PTR(2), %$d0
+        gmad    %$d0, %$c, dn_r, %$head
         jwhen   J(2), EQ, I(1)
         gmul    %$d0, %$head, dn_n
         gmad    %$d0, %$c, dn_r, %$d0
@@ -2263,5 +2265,132 @@ section CODE
         gst     PTR(4), %$t, %$e
         gadd    %$i, %$i, I(1)
         gendloop
+        gendif
+        GEND
+
+; State space layers: every channel x has a state s; for each token s = s * decay + x dt B, a = s C + d x.  An
+; invocation takes care of a channel, its state is in the memory of the group meanwhile: J(1) = J(0) * floats of a state.
+; J(2) = 0: heads of channels have one decay, and groups of heads a B and a C, behind x; 1: decay = e^(dt A), every
+; channel has its dt and a row of A
+        GPROG   sh_scan, 7, 10          ; PTR: x, dt, decay or B, a, memory, d, A
+%define zn_n        PAR(0)              ; channels of a head,
+%define zn_m        PAR(1)              ;   heads,
+%define zn_k        PAR(2)              ;   groups
+%define zn_g        PAR(3)              ; floats of a state
+%define zn_x        PAR(4)              ; from one column to the next: of x,
+%define zn_dt       PAR(5)              ;   dt,
+%define zn_r        PAR(6)              ;   decay or B,
+%define zn_a        PAR(7)              ;   a
+%define zn_cols     PAR(8)
+        GREG    %$ok
+        GREG    %$t
+        GREG    %$i
+        GREG    %$c
+        GREG    %$head
+        GREG    %$own
+        GREG    %$s0
+        GREG    %$b0
+        GREG    %$c0
+        GREG    %$group
+        GREG    %$dt
+        GREG    %$decay
+        GREG    %$d
+        GREG    %$x
+        GREG    %$xd
+        GREG    %$e
+        GREG    %$f
+        GREG    %$sum
+        GREG    %$zero
+        gmul    %$t, zn_n, zn_m
+        gcmp    LT, %$ok, SELF_X, %$t
+        gif     %$ok
+        gfloat  %$zero, 0.0
+        gvar    %$sum, %$zero
+        gdiv    %$head, SELF_X, zn_n
+        jwhen   J(2), EQ, I(0)
+        gldf    %$d, PTR(5), %$head
+        gmul    %$t, %$head, zn_k
+        gdiv    %$t, %$t, zn_m
+        gmul    %$group, %$t, zn_g
+        gmad    %$group, zn_n, zn_m, %$group
+        jelse
+        gldf    %$d, PTR(5), SELF_X
+        jfi
+        gmul    %$own, IN_X, zn_g
+        gmul    %$s0, SELF_X, zn_g
+%macro ZN_EACH 0
+        gvar    %$i, I(0)
+        gloop
+        gcmp    GE, %$ok, %$i, zn_g
+        gbreakif %$ok
+%endmacro
+%macro ZN_NEXT 0
+        gadd    %$i, %$i, I(1)
+        gendloop
+%endmacro
+        ZN_EACH
+        gadd    %$t, %$s0, %$i
+        gldf    %$e, PTR(4), %$t
+        gadd    %$t, %$own, %$i
+        gsst    %$t, %$e
+        ZN_NEXT
+        gvar    %$c, I(0)
+        gloop
+        gcmp    GE, %$ok, %$c, zn_cols
+        gbreakif %$ok
+        gmul    %$c0, %$c, zn_x
+        gadd    %$t, %$c0, SELF_X
+        gldf    %$x, PTR(0), %$t
+        jwhen   J(2), EQ, I(0)
+        gmad    %$t, %$c, zn_dt, %$head
+        gldf    %$dt, PTR(1), %$t
+        gmad    %$t, %$c, zn_r, %$head
+        gldf    %$decay, PTR(2), %$t
+        gadd    %$b0, %$c0, %$group
+        gmad    %$c0, zn_k, zn_g, %$b0
+        jelse
+        gmad    %$t, %$c, zn_dt, SELF_X
+        gldf    %$dt, PTR(1), %$t
+        gmul    %$b0, %$c, zn_r
+        gadd    %$c0, %$b0, I(1024)
+        jfi
+        gmul    %$xd, %$x, %$dt
+        gmov    %$sum, %$zero
+        ZN_EACH
+        jwhen   J(2), EQ, I(0)
+        gadd    %$t, %$b0, %$i
+        gldf    %$f, PTR(0), %$t
+        jelse
+        gadd    %$t, %$s0, %$i
+        gldf    %$decay, PTR(6), %$t
+        gmul    %$decay, %$decay, %$dt
+        gun     EXP, %$decay, %$decay
+        gadd    %$t, %$b0, %$i
+        gldf    %$f, PTR(2), %$t
+        jfi
+        gadd    %$t, %$own, %$i
+        gsld    %$e, %$t
+        gmul    %$e, %$e, %$decay
+        gmad    %$e, %$f, %$xd, %$e
+        gsst    %$t, %$e
+        gadd    %$t, %$c0, %$i
+        jwhen   J(2), EQ, I(0)
+        gldf    %$f, PTR(0), %$t
+        jelse
+        gldf    %$f, PTR(2), %$t
+        jfi
+        gmad    %$sum, %$e, %$f, %$sum
+        ZN_NEXT
+        gmad    %$e, %$x, %$d, %$sum
+        gmad    %$t, %$c, zn_a, SELF_X
+        gst     PTR(3), %$t, %$e
+        gadd    %$c, %$c, I(1)
+        gendloop
+        ZN_EACH
+        gadd    %$t, %$own, %$i
+        gsld    %$e, %$t
+        gadd    %$t, %$s0, %$i
+        gst     PTR(4), %$t, %$e
+        ZN_NEXT
         gendif
         GEND

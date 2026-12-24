@@ -1951,7 +1951,7 @@ piece_touches:
 
 section .rdata
         align   4, db 0
-go_writes:      dd      sh_mul, 2, sh_conv, 0, sh_delta, 3, sh_norm, 0, sh_attn, 3, sh_total, 0, sh_spread, 0
+go_writes:      dd      sh_mul, 2, sh_conv, 0, sh_delta, 3, sh_scan, 3, sh_norm, 0, sh_attn, 3, sh_total, 0, sh_spread, 0
                 dd      0
 section CODE
 
@@ -2972,6 +2972,7 @@ gt_names:
         GTNAME  sh_grow, "grow"
         GTNAME  sh_conv, "conv"
         GTNAME  sh_delta, "delta"
+        GTNAME  sh_scan, "scan"
         GTNAME  0, "?"
 section CODE
 

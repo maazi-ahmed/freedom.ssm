@@ -53,7 +53,7 @@ struc GO                                ; a program that is run
   .own          resd 1                  ; 1 = it is run for every text of the batch
   .beside       resd 1                  ; 1 = does not have to wait for the one before
   .push         resb 128
-  .sym          resb 6 * GY_size
+  .sym          resb 8 * GY_size
   .fix          resd 2 * 6              ; which number, FX_*
   .copy         resd 2                  ; 1 = this buffer comes over, 2 = goes back
 endstruc
@@ -714,6 +714,13 @@ g2_matrix:
         mov     r14, rdx
         test    dword [r12+TN.turned], TURN_IN | TURN_ROWS
         jnz     .bad
+        mov     ecx, [r14+GQ.shift]     ; an item reads whole vectors: rows have to have as many
+        mov     eax, -1
+        shl     eax, cl
+        not     eax
+        and     eax, 3
+        test    [r12+TN.ne0], eax
+        jnz     .bad
         lea     rsi, [sh_mul]
         mov     edi, [r14+GQ.part]
         lea     rcx, [image_base]
@@ -1056,6 +1063,7 @@ g2_delta:
         STRIDE  [r15+OP.i]
         STRIDE  [r15+OP.to]
         FIX     FX_COLS
+        STRIDE  [r15+OP.j]
         mov     eax, [r15+OP.from]
         call    ref_stride
         or      eax, [r15+OP.from]
@@ -1064,6 +1072,84 @@ g2_delta:
         mov     dword [rbx+GO.j1+24], 16
 .ret:
         RESTORE rbx, r12
+        ret
+.bad:
+        mov     dword [go_bad], 1
+        jmp     .ret
+
+g2_scan1:
+        mov     edx, 1
+        jmp     g2_scans
+g2_scan:
+        xor     edx, edx
+g2_scans:
+        SAVE    rbx, r12, r13
+        mov     r13d, edx
+        mov     r12, [r15+OP.p]
+        cmp     qword [r12+LY.source], 0
+        jne     .bad
+        lea     rsi, [sh_scan]
+        xor     edi, edi
+        call    go_new
+        mov     ecx, 64
+.rows:
+        mov     eax, [r15+OP.g]
+        imul    eax, ecx
+        cmp     eax, 4096
+        jbe     .group
+        shr     ecx, 1
+        jmp     .rows
+.group:
+        mov     [rbx+GO.j1], ecx
+        mov     [rbx+GO.div], ecx
+        mov     [rbx+GO.j1+4], eax
+        mov     [rbx+GO.j1+8], r13d
+        mov     ecx, 1                  ; heads
+        test    r13d, r13d
+        cmovz   ecx, [r15+OP.m]
+        imul    ecx, [r15+OP.n]
+        mov     [rbx+GO.x], ecx
+        mov     esi, [r15+OP.from]
+        call    go_buf
+        mov     esi, [r15+OP.i]
+        call    go_buf
+        mov     esi, [r15+OP.j]
+        call    go_buf
+        mov     esi, [r15+OP.to]
+        call    go_buf
+        mov     rdx, r12
+        xor     esi, esi
+        call    go_state
+        mov     rdx, [r15+OP.q]
+        mov     esi, [rbx+GO.x]
+        test    r13d, r13d
+        cmovz   esi, [r15+OP.m]
+        call    go_floats
+        xor     edx, edx
+        test    r13d, r13d
+        jz      .no_a
+        mov     edx, [r15+OP.m]
+        shl     rdx, 32
+        mov     eax, [r15+OP.f]
+        or      rdx, rax
+.no_a:
+        mov     esi, [r15+OP.n]
+        imul    esi, [r15+OP.g]
+        call    go_floats
+        NUM     [r15+OP.n]
+        mov     ecx, 1
+        test    r13d, r13d
+        cmovz   ecx, [r15+OP.m]
+        NUM     ecx
+        NUM     [r15+OP.step]
+        NUM     [r15+OP.g]
+        STRIDE  [r15+OP.from]
+        STRIDE  [r15+OP.i]
+        STRIDE  [r15+OP.j]
+        STRIDE  [r15+OP.to]
+        FIX     FX_COLS
+.ret:
+        RESTORE rbx, r12, r13
         ret
 .bad:
         mov     dword [go_bad], 1
@@ -1368,7 +1454,7 @@ g2_table:                               ; an operation, and who finds the progra
         dd      c_gate, g2_gate, c_heads_mul, g2_heads_mul, c_heads, g2_heads, c_rope, g2_rope
         dd      c_query, g2_nothing, c_store, g2_store, b_attn, g2_attn, b_crop, g2_crop
         dd      c_route, g2_route, b_moe, g2_moe, c_parts, g2_parts, b_heads_mul, g2_heads_matrix, c_temp, g2_grow
-        dd      b_conv, g2_conv, b_delta, g2_delta
+        dd      b_conv, g2_conv, b_delta, g2_delta, b_scan, g2_scan, b_scan1, g2_scan1
         dd      0
 gpu_types:
         dd      T_F32, part_f32, 2, 0, 1, 4
