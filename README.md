@@ -74,11 +74,14 @@ curl http://127.0.0.1:8137/v1/chat/completions -d "{\"messages\":[{\"role\":\"us
 | `GET /v1/models`, `POST /models`, `DELETE /models` | models here, download, delete |
 | `POST /models/load`, `/models/unload` | change the model |
 | `POST /tokenize`, `/detokenize`, `/apply-template` | tokens and chat templates |
+| `POST /infill` | what stands between two texts, for models for code |
 | `GET /props`, `/slots`, `/health` | settings and state |
+| `POST /slots/0?action=save`, `restore`, `erase` | what the model remembers, in a file (with `--slot-save-path`) |
+| `GET /metrics` | numbers for Prometheus, with the names of llama-server and vLLM |
 
 Programs made for one of these services need only another address: `OPENAI_BASE_URL=http://127.0.0.1:8137/v1`, or `ANTHROPIC_BASE_URL=http://127.0.0.1:8137`.
 
-A request can name another model that is on the computer; it is loaded for it. When a conversation goes on, only its new part is read. Requests are answered one after the other. The server listens only to your own computer unless you say `--host 0.0.0.0`; then set `--api-key` too.
+A request can name another model that is on the computer; it is loaded for it. When a conversation goes on, only its new part is read; conversations that take turns are put aside in memory and taken up again (`--cache-ram`, an eighth of the memory). Requests are answered one after the other. The server listens only to your own computer unless you say `--host 0.0.0.0`; then set `--api-key` too.
 
 **Tools:** send `tools` as with OpenAI, and the calls of the model come back as `tool_calls`, in streams too. How a model writes its calls is learned from its chat template, so there is no list of models that work: if the template knows tools, they work. Names and arguments can only become what the tools allow, because a grammar is made from them; `tool_choice` (`required`, one tool, some tools) and `parallel_tool_calls` are obeyed in the same way.
 
@@ -160,6 +163,8 @@ The program for ARM64 is made from the same source: a tool translates it, instru
 | `grammar.asm`, `schema.asm`, `forms.asm` | grammars, JSON schemas, replies in a given form |
 | `http.asm`, `server.asm`, `json.asm` | the server |
 | `apis.asm` | the forms of Anthropic (Messages) and OpenAI (Responses) |
+| `keep.asm` | conversations that are put aside and taken up again |
+| `infill.asm`, `meters.asm` | text between two others; numbers for Prometheus |
 | `embed.asm`, `encoder.asm` | texts as vectors, documents in order; models whose tokens see the whole text (BERT and its relatives) |
 | `float.asm` | decimal numbers, exactly |
 | `hub.asm`, `sha256.asm` | models on this computer and on Hugging Face, downloads and their checksums |

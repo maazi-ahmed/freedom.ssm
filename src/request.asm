@@ -305,7 +305,7 @@ sample_test:
         mov     ecx, [rdx+LS.n]
         mov     [n_past], ecx
         mov     rsi, [rdx+LS.at]
-        lea     rdi, [cache_ids]
+        mov     rdi, [cache_ids]
         test    ecx, ecx
         jz      .settings
 .token:
@@ -330,7 +330,7 @@ sample_test:
 .draw:
         call    sample
         mov     ecx, [n_past]
-        lea     rdx, [cache_ids]
+        mov     rdx, [cache_ids]
         mov     [rdx+rcx*4], eax
         inc     dword [n_past]
         mov     edi, eax

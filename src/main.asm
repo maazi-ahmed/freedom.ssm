@@ -92,6 +92,7 @@
         SOURCE  "embed.asm"
         SOURCE  "meters.asm"
         SOURCE  "infill.asm"
+        SOURCE  "keep.asm"
         SOURCE  "gpu.asm"
         SOURCE  "command.asm"
 
@@ -124,6 +125,8 @@ start:
         call    plat_init
         call    plat_args
         call    read_options
+        lea     rax, [cache_room]
+        mov     [cache_ids], rax
         cmp     dword [opt_help], 0
         jne     .help
         cmp     dword [opt_version], 0
@@ -527,6 +530,14 @@ test_logits:
         mov     esi, ebx
         sub     esi, r12d
         jz      .end
+        cmp     dword [opt_keep_test], 0
+        je      .go_on
+        push    rsi
+        push    rsi
+        call    keep_test
+        pop     rsi
+        pop     rsi
+.go_on:
         cmp     esi, [n_batch]
         cmova   esi, [n_batch]
         lea     rdi, [tokens]

@@ -34,7 +34,7 @@ d_all           resd 1                  ; 1 = all of them are wanted,
 d_pick          resd 1                  ;   else only this one in the end
 n_past          resd 1                  ; tokens in the cache
 n_high          resd 1                  ; the most there were since it was empty
-cache_ids       resd CTX_MAX            ; which tokens they are
+cache_room      resd CTX_MAX            ; which tokens they are: cache_ids points here (keep.asm)
 
 section CODE
 
@@ -671,7 +671,7 @@ decode:
         mov     [d_pos], eax
         mov     ecx, esi
         mov     rsi, rdi
-        lea     rdi, [cache_ids]
+        mov     rdi, [cache_ids]
         lea     rdi, [rdi+rax*4]
         rep     movsd
         call    state_save

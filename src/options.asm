@@ -53,6 +53,7 @@ opt_threads     dd 0
 opt_read        dd 128
 opt_port        dd 0                    ; 0 = 8137, or the next one that is free
 opt_budget      dd -1                   ; tokens for thoughts, -1 = no limit
+opt_cache_ram   dd CACHE_RAM_AUTO       ; --cache-ram: millions of bytes for texts put aside, -1 = no limit
 opt_ping        dd 30                   ; seconds without any data, then a stream gets a sign of life
 
 section .rdata
@@ -150,6 +151,12 @@ option_table:
         OPT     OK_FLAG,  opt_no_autoload, "--no-models-autoload"
         OPT     OK_INT,   opt_ping,        "--sse-ping-interval"
         OPT     OK_FLAG,  opt_props,       "--props"
+        OPT     OK_FLAG,  opt_no_slots,    "--no-slots"
+        OPT     OK_ZERO,  opt_no_slots,    "--slots"
+        OPT     OK_TEXT,  opt_slot_path,   "--slot-save-path"
+        OPT     OK_INT,   opt_cache_ram,   "-cram", "--cache-ram"
+        OPT     OK_FLAG,  opt_no_cache,    "--no-cache-prompt"
+        OPT     OK_ZERO,  opt_no_cache,    "--cache-prompt"
         OPT     OK_FLAG,  opt_spm_infill,  "--spm-infill"
         ; vectors for texts
         OPT     OK_TEXT,  opt_pooling,     "--pooling"
@@ -171,6 +178,7 @@ option_table:
         OPT     OK_TEXT,  opt_ids,         "--ids"
         OPT     OK_TEXT,  opt_dump,        "--dump"
         OPT     OK_TEXT,  opt_choose,      "--sample-test"
+        OPT     OK_FLAG,  opt_keep_test,   "--keep-test"
         OPT     OK_FLAG,  opt_rough,       "--rough-gelu"
         OPT     OK_FLAG,  opt_version,     "--version"
         OPT     OK_FLAG,  opt_help,        "-h", "--help", "--usage"
@@ -179,10 +187,10 @@ option_table:
                                            "--no-mmap", "--mmap", "--warmup", "--no-warmup", "-v", "--verbose", \
                                            "--log-disable", "--no-perf", "--perf", "-e", "--escape", "-kvo", "-nkvo", \
                                            "--kv-offload", "--no-kv-offload", "-cb", "--cont-batching", "-nocb", \
-                                           "--no-cont-batching", "--slots", "--no-slots", "--metrics", \
+                                           "--no-cont-batching", "--metrics", \
                                            "--swa-full", "-nr", "--no-repack", "--repack", "--no-mmproj", "-ag", \
                                            "--no-display-prompt", "-co", "--color", "-i", "--interactive", "--simple-io", \
-                                           "--context-shift", "--no-context-shift", "--cache-prompt", "--models-autoload", \
+                                           "--context-shift", "--no-context-shift", "--models-autoload", \
                                            "--embedding", "--embeddings"
         OPT     OK_SKIP_VALUE, opt_nothing, "-ngl", "--gpu-layers", "--n-gpu-layers", "-fa", "--flash-attn", "-dev", "--device", \
                                            "-sm", "--split-mode", "-ts", "--tensor-split", "-mg", "--main-gpu", "-ctk", \

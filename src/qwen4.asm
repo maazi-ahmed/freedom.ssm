@@ -562,7 +562,7 @@ c_ngrams:                               ; a = the rows of the table p for the la
         add     eax, ebx
         push    rbx
         sub     rsp, PLE_HEADS * 4
-        lea     rsi, [cache_ids]
+        mov     rsi, [cache_ids]
         lea     rsi, [rsi+rax*4]        ; this token,
         mov     r9d, eax                ;   and how many are before it
         lea     r10, [ple_mult]

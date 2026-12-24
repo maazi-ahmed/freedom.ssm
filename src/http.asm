@@ -1131,6 +1131,7 @@ connection:                             ; a thread begins here, rcx = the socket
 R_OPEN          equ 1                   ; no key is needed
 R_JSON          equ 2                   ; the body is an object: .json
 R_DESK          equ 4                   ; the function runs with the desk; rax, rdx = the answer as JSON
+R_FRONT         equ 8                   ; more can follow this path
 %macro ROUTE 4
         dd      %1, %3, %4
         db      %2, 0
@@ -1161,6 +1162,7 @@ route:
         inc     rsi
         test    al, al
         jnz     .byte
+.whole:
         mov     r14d, 1
         mov     eax, [rbx+CN.in]
         cmp     eax, r13d
@@ -1171,6 +1173,13 @@ route:
         je      .found
         jmp     .path_end
 .other:
+        test    al, al
+        jnz     .rest
+        test    dword [r12+8], R_FRONT
+        jz      .path_end
+        inc     rdi
+        jmp     .whole
+.rest:
         cmp     byte [rdi], 0
         je      .path_end
         inc     rdi

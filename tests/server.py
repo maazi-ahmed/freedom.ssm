@@ -13,6 +13,7 @@ import re
 import shutil
 import socket
 import socketserver
+import struct
 import subprocess
 import sys
 import tempfile
@@ -475,9 +476,8 @@ def interface():
         more = user + [{'role': 'assistant', 'content': text}, {'role': 'user', 'content': 'w310'}]
         status, t = s.chat(more, max_tokens=5, temperature=0)
         check('second turn keeps the first', t['timings']['cache_n'] >= a['usage']['total_tokens'] - 1, (t['timings'], a['usage']))
-        s.chat([{'role': 'user', 'content': 'w555 something else'}], max_tokens=3)
-        status, u = s.chat(more, max_tokens=5, temperature=0)
-        check('the cache changes nothing', u['choices'] == t['choices'] and u['timings']['cache_n'] < 20, (u, t))
+        status, u = s.chat(more, max_tokens=5, temperature=0, cache_prompt=False)
+        check('the cache changes nothing', u['choices'] == t['choices'] and u['timings']['cache_n'] == 0, (u, t))
 
         # the same characters written as escapes, and content as a list of parts
         ask = {'messages': user, 'max_tokens': 5, 'temperature': 0}
@@ -1123,6 +1123,68 @@ def extras():
         check('the program did not end', s.end(), s.log[-900:])
 
 
+def taking_turns():
+    """Conversations that take turns, and what is put aside for that."""
+    folder = WORK / 'turns'
+    folder.mkdir()
+    (folder / 'one.gguf').write_bytes(models.model(3))
+    (folder / 'two.gguf').write_bytes(models.model(4))
+    saved = folder / 'saved'
+    saved.mkdir()
+    talk = lambda n: [{'role': 'user', 'content': ' '.join(f'w{300 + (n * 37 + i * (n + 3)) % 390}' for i in range(90))}]
+    few = {'max_tokens': 8, 'temperature': 0, 'ignore_eos': True}
+    s = Server(folder, 'one', '-c', 512, '--slot-save-path', saved)
+    act = lambda what, body=None, slot=0: (lambda r: (r[0], json.loads(r[2])))(s.ask('POST', f'/slots/{slot}?action={what}', body or {}))
+    try:
+        first = [s.chat(talk(n), **few)[1] for n in range(6)]
+        check('new conversations are read', all(x['timings']['cache_n'] < 20 for x in first), [x['timings'] for x in first])
+        again = [s.chat(talk(n), **few)[1] for n in (3, 0, 5, 1, 4, 2)]
+        check('conversations that take turns are not read again', all(x['timings']['prompt_n'] == 1 for x in again), [x['timings'] for x in again])
+        check('... and get the same answers', [x['choices'] for x in again] == [first[n]['choices'] for n in (3, 0, 5, 1, 4, 2)], (first, again))
+        more = [talk(n) + [{'role': 'assistant', 'content': first[n]['choices'][0]['message']['content']}, {'role': 'user', 'content': 'w555'}] for n in range(6)]
+        longer = [s.chat(m, **few)[1] for m in more]
+        check('they go on', all(x['timings']['cache_n'] >= f['usage']['total_tokens'] - 1 for x, f in zip(longer, first)), [x['timings'] for x in longer])
+
+        # files
+        status, d = act('save', {'filename': 'talk.bin'})
+        check('save', status == 200 and d['id_slot'] == 0 and d['filename'] == 'talk.bin' and d['n_saved'] == longer[5]['usage']['total_tokens']
+              and d['n_written'] == (saved / 'talk.bin').stat().st_size and d['timings']['save_ms'] >= 0, (d, longer[5]))
+        n = d['n_saved']
+        check('erase', act('erase') == (200, {'id_slot': 0, 'n_erased': n}) and s.get('/slots')[0]['n_prompt_tokens_cache'] == 0, (n, act('erase'), s.get('/slots')))
+        status, d = act('restore', {'filename': 'talk.bin'})
+        check('restore', status == 200 and d['n_restored'] == n and d['n_read'] == (saved / 'talk.bin').stat().st_size, d)
+        x = s.chat(more[5], **few)[1]
+        check('what was restored is right', x['choices'] == longer[5]['choices'] and x['timings']['prompt_n'] == 1, (x, longer[5]))
+        good = (saved / 'talk.bin').read_bytes()
+        for name, data in {'empty': b'', 'cut': good[:-64], 'long': good + bytes(64), 'no image': bytes(5000), 'half a head': good[:50],
+                           'too many tokens': good[:32] + struct.pack('<I', 5000) + good[36:], 'none': good[:32] + bytes(4) + good[36:],
+                           'high': good[:36] + b'\xff\xff\xff\xff' + good[40:], 'snapshots': good[:44] + b'\xff\xff\xff\x0f' + good[48:],
+                           'another shape': good[:16] + b'12345678' + good[24:], 'unknown token': good[:128] + b'\xff' * 4 + good[132:]}.items():
+            (saved / 'bad.bin').write_bytes(data)
+            status, d = act('restore', {'filename': 'bad.bin'})
+            check(f'a file that is wrong: {name}', status == 400 and d['error']['type'] == 'invalid_request_error', (status, d))
+        for name in ('../talk.bin', 'a/b', 'a\\b', '', '.', '..', '.x', 'c:x', 'x' * 256, 'a\nb', 'a.', 5, None):
+            for what in ('save', 'restore'):
+                status, d = act(what, {'filename': name})
+                check(f'a name that is wrong: {name}', status == 400, (status, d))
+        check('a file that is not there', act('restore', {'filename': 'nothing'})[0] == 400)
+        check('no such slot', act('erase', slot=7)[0] == 400 and act('erase', slot='x')[0] == 400 and act('erase', slot='')[0] == 400 and act('dance')[0] == 400)
+        x = s.chat(more[5], **few)[1]
+        check('wrong files change nothing', x['choices'] == longer[5]['choices'] and x['timings']['prompt_n'] == 1, (x, longer[5]))
+        check('another model', s.chat(talk(0), model='two', **few)[0] == 200)
+        status, d = act('restore', {'filename': 'talk.bin'})
+        check('the file of another model', status == 400, (status, d))
+    finally:
+        check('the program did not end', s.end(), s.log[-900:])
+    s = Server(folder, 'one', '-c', 512, '--no-slots', '--cache-ram', 0)
+    try:
+        first = [s.chat(talk(n), **few)[1] for n in (0, 1, 0)]
+        check('without room nothing is put aside', first[2]['timings']['cache_n'] < 20 and first[2]['choices'] == first[0]['choices'], first)
+        check('no slots', s.ask('GET', '/slots')[0] == 501 and s.ask('POST', '/slots/0?action=erase', '{}')[0] == 501)
+    finally:
+        check('the program did not end', s.end(), s.log[-900:])
+
+
 def with_key():
     s = Server(WORK / 'files', 'a', '--api-key', 'one,two', '--host', '127.0.0.1')
     try:
@@ -1237,7 +1299,7 @@ def manager():
 if __name__ == '__main__':
     start = time.time()
     try:
-        steps = {'downloads': downloads, 'terminal': terminal, 'interface': interface, 'apis': apis, 'vectors': vectors, 'extras': extras, 'with_key': with_key, 'manager': manager}
+        steps = {'downloads': downloads, 'terminal': terminal, 'interface': interface, 'apis': apis, 'vectors': vectors, 'extras': extras, 'turns': taking_turns, 'with_key': with_key, 'manager': manager}
         if {'interface', 'apis', 'with_key'} & set(sys.argv):
             terminal()
         for name, step in steps.items():

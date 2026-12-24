@@ -29,6 +29,7 @@ route_table:
         ROUTE   'GET ', "/props", h_props, R_DESK
         ROUTE   'POST', "/props", h_props_set, R_DESK
         ROUTE   'GET ', "/slots", h_slots, R_DESK
+        ROUTE   'POST', "/slots/", h_slot, R_FRONT
         ROUTE   'GET ', "/metrics", h_metrics, 0
         ROUTE   'POST', "/v1/chat/completions", h_chat, R_JSON
         ROUTE   'POST', "/chat/completions", h_chat, R_JSON
@@ -724,28 +725,6 @@ h_props_set:                            ; POST /props: there is nothing that cou
         jne     success
         mov     dword [rbx+CN.status], 501
         DIE     "This server does not support changing global properties. Start it with `--props`"
-
-h_slots:                                ; GET /slots
-        call    need_model
-        SB_BEGIN
-        PUT     '[{"id":0,"n_ctx":'
-        mov     edi, [n_ctx]
-        call    put_int
-        PUT     ',"speculative":false,"is_processing":'
-        mov     edi, [engine_next]
-        sub     edi, [engine_turn]
-        push    rdi
-        call    put_bool
-        PUT     ',"waiting":'
-        pop     rdi
-        dec     edi
-        jns     .waiting
-        xor     edi, edi
-.waiting:
-        call    put_int
-        PUT     '}]'
-        SB_END
-        ret
 
 ; ---- tokens ------------------------------------------------------------
 
@@ -2175,6 +2154,10 @@ rq_common:
         mov     [rq_progress], eax
         FLAG    r12, "timings_per_token", 0
         mov     [rq_timings], eax
+        FLAG    r12, "cache_prompt", 1
+        xor     eax, 1
+        or      eax, [opt_no_cache]
+        mov     [turn_fresh], eax
         mov     esi, V_DICT
         mov     rdx, r12
         FIELD   "sse_ping_interval"

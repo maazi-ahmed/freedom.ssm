@@ -554,7 +554,7 @@ last_tokens:
         cmovb   ecx, eax
         mov     eax, [n_past]
         sub     eax, ecx
-        lea     rsi, [cache_ids]
+        mov     rsi, [cache_ids]
         lea     rsi, [rsi+rax*4]
         ret
 
