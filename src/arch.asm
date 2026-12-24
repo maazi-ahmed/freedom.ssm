@@ -267,6 +267,7 @@ arch_table:
   ARCH "glm-dsa",       F_ADJ | F_KEXPERT,              ACT_SILU,  GATE_SIGMOID, su_glm_dsa
   ARCH "qwen35",        F_POSTFFN,                      ACT_SILU,  GATE_SOFTMAX, su_qwen35
   ARCH "qwen35moe",     F_POSTFFN | F_MNORM,            ACT_SILU,  GATE_SOFTMAX, su_qwen35
+  ARCH "clover_moe",    F_POSTFFN | F_MNORM,            ACT_SILU,  GATE_SOFTMAX, su_clover
   ARCH "qwen3next",     F_POSTFFN | F_MNORM,            ACT_SILU,  GATE_SOFTMAX, su_qwen35
   ARCH "qwen4exp",      F_MNORM,                        ACT_SILU,  GATE_SOFTMAX, su_qwen4
   ARCH "inkling2",      F_NOROPE | F_SWA | F_KSCALE,    ACT_SITU,  GATE_SIGMOID, su_inkling2

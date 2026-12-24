@@ -95,7 +95,7 @@ MOE = set('''llama4 cohere2moe grok qwen2moe qwen3moe qwen3next qwen3vlmoe qwen3
     bailingmoe3 dots1 afmoe ernie4_5-moe hunyuan-moe hy_v3 hy_v4 hy_v4_flash gpt-oss lfm2moe smallthinker llada-moe grovemoe
     minimax-01 minimax-m2 minimax-m3 rnd1 mimo2 kimi-linear kimi-k3 kimi-k31 glm5-next step35 mistral4 mistral-large4 mellum laguna
     maple granitemoe inkling2 inkling2_loop minicpm5_moe flint muse-spark maion-coder bienenelfe1 kolibri1 ergo
-    beam nemochonk zaya1 raon1 xing4_0 metis16'''.split())
+    beam nemochonk zaya1 raon1 xing4_0 metis16 clover_moe'''.split())
 MLA = set('deepseek2 deepseek32 glm-dsa dots3note kimi-linear bailingmoe3 kimi-k3 kimi-k31 glm5-next mistral4 mistral-large4 hy_v4 hy_v4_flash raon1 xing4_0'.split())
 HYBRID = set('plamo2 jamba nemotron_h nemotron_h_moe granitehybrid lfm2 lfm2moe lfm3 kimi-linear bailingmoe3 kimi-k3 kimi-k31'.split())
 # llama.cpp lets it choose blocks only with the fast attention; that rounds the caches of layers without an index to F16
@@ -143,7 +143,7 @@ def meta(arch, moe):
          'ssm.group_count': 0 if arch == 'plamo2' else 2, 'kda.head_dim': 128, 'kda.safe_gate': True,
          'kda.gate_lower_bound': -5.0, 'shortconv.l_cache': 3, 'residual_scale': 3.5565588200778455,
          'attn_res.block_size': 12, 'activation.situ_beta': 4.0, 'activation.situ_linear_beta': 25.0}
-    if arch in ('qwen3next', 'qwen35', 'qwen35moe', 'qwen4exp'): m['ssm.inner_size'] = 256
+    if arch in ('qwen3next', 'qwen35', 'qwen35moe', 'qwen4exp', 'clover_moe'): m['ssm.inner_size'] = 256
     if arch == 'qwen4exp':
         m.update({'rope.dimension_count': 32, 'rope.dimension_sections': [6, 5, 5, 0], 'hyper_connection.count': 4,
                   'hyper_connection.low_rank': 24, 'attention.indexer.head_count': 12, 'attention.indexer.key_length': 48,   # many: blocks with the score 0 are all the same
@@ -410,6 +410,7 @@ TESTS = {
                     'block_count=5 attention.sliding_window_pattern=[0,1,1,0,0] attention.indexer.types=[1,0,0,1,1] attention.head_count=[3,2,4,1,2] attention.sliding_window=7 attention.indexer.kpool=3 attention.indexer.top_k=9 attention.indexer.head_count=24 '
                     'attention.indexer.key_length=80 expert_count=5 expert_used_count=3 expert_weights_scale=2.5 swiglu_clamp_exp=0.5 hyper_connection.count=3 hyper_connection.magnitude=1.5 hyper_connection.epsilon=0.01 '
                     'rope.freq_base_swa=5000.0 -exp_probs_b expert_latent_length=0'],
+    'clover_moe': ['', 'expert_count=5 expert_used_count=3 attention.layer_norm_rms_epsilon=0.1', '-output.weight', 'expert_shared_count=0 attention.head_count=4 attention.head_count_kv=2 ssm.time_step_rank=4 ssm.inner_size=512 ssm.group_count=4 block_count=3 attention.recurrent_layers=[1,0,1]'],
     'metis16': ['', 'attention.head_count=4 attention.head_count_kv=[0,2,0,2] ssm.norm_epsilon=0.1 metis.continuation_logit_limit=0.25', 'metis.pass_count=1', 'block_count=8 metis.pass_count=2 attention.head_count_kv=[1,1,0,0,1,1,0,0]',
                 'block_count=6 metis.pass_count=3 attention.head_count_kv=[0,1,0,1,0,1] hyper_connection.count=3 metis.memory_length=32 metis.route_length=48 expert_count=6 expert_used_count=3 ssm.group_count=1 attention.pass_lora_rank=16'],
     'xing4_0': ['', 'expert_count=5 expert_used_count=3 expert_weights_scale=2.5 expert_weights_norm=true attention.head_count=3 hyper_connection.sinkhorn_iterations=1',
