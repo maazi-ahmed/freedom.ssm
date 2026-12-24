@@ -11,7 +11,7 @@
         default rel
 
 %define NAME     "freedom.ssm"
-%define VERSION  "0.6"
+%define VERSION  "0.7"
 %define HOME_URL "https://github.com/maazi-ahmed/freedom.ssm"
 
 %include "defs.inc"
