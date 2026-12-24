@@ -11,6 +11,7 @@
 section .mbss
         alignb  4
 rc_kv_rank      resd 1                  ; floats of the short vector
+rc_latent_eps   resd 1                  ; for the norms of both short vectors, 0 = like all others
 rc_deepseek     resd 1
 
 section CODE
@@ -119,6 +120,7 @@ su_mla:
         mov     dword [rc_gating], GATE_SOFTMAX
 .gating:
         KEY_INT ".attention.kv_lora_rank", rc_kv_rank
+        KEY_FLT ".attention.latent_norm_rms_epsilon", rc_latent_eps, f_zero
         SETFN   rc_shape, shape_mla
         SETFN   rc_attn, attn_mla
         ; the sizes of the heads that keys and values stand for
@@ -250,6 +252,7 @@ attn_mla:                               ; esi = input, edx = result
         GSLOT   S_Q_A, REF(B_C, 0), r13d
         call    g_run
         NORM    S_Q_A_NORM, REF(B_C, 0), REF(B_C, 0), r13d
+        call    .latent
         mov     esi, REF(B_C, 0)
         mov     edx, r13d
         call    g_begin
@@ -268,6 +271,7 @@ attn_mla:                               ; esi = input, edx = result
         call    g_run
         mov     r13d, [rc_kv_rank]
         NORM    S_KV_A_NORM, [rsp+4], [rsp+4], r13d
+        call    .latent
         ; the last floats of queries and keys rotate
         cmp     qword [r15+LY.rope], 0
         je      .no_rope
@@ -322,12 +326,21 @@ attn_mla:                               ; esi = input, edx = result
         mov     r9d, [hp_hv]
         mov     r10d, r9d
         call    e_heads_mul
-        mov     r12d, [at_gate]         ; a gate for every head
+        mov     r12d, [at_gate]         ; a gate for every head, or for every float
         test    r12d, r12d
         jz      .no_gate
-        cmp     r12d, [r15+LY.heads]
-        jne     not_supported
         call    gate_act
+        mov     ecx, [r15+LY.heads]
+        cmp     r12d, ecx
+        je      .head_gates
+        imul    ecx, [hp_hv]
+        cmp     r12d, ecx
+        jne     not_supported
+        mov     esi, REF(B_W, 0)
+        mov     edx, REF(B_E, 0)
+        call    e_mul
+        jmp     .no_gate
+.head_gates:
         lea     rdi, [c_heads_mul]
         mov     esi, REF(B_W, 0)
         mov     edx, REF(B_E, 0)
@@ -388,6 +401,13 @@ attn_mla:                               ; esi = input, edx = result
 .part:
         mov     r8d, [r15+LY.heads]
         jmp     col_op
+.latent:                                ; rax = the norm of a short vector
+        mov     ecx, [rc_latent_eps]
+        test    ecx, ecx
+        jz      .usual
+        mov     [rax+OP.f], ecx
+.usual:
+        ret
 
 ; rdi = slot, esi = results, edx = vectors, ecx = n, r8d = floats from one vector to the next,
 ; r9d = from one result to the next, r10d = rows

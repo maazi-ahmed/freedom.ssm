@@ -1204,6 +1204,65 @@ token_behind:
 ;          count (guard_text); they are taken out again
 ; -> eax = how many, -1 when they do not fit
 
+tok_nfc:                                ; joins letters and accents in tk_text, between the guards (FF)
+        SAVE    rbx, rbp, r12, r13
+        mov     rsi, [tk_text]
+        mov     ecx, [tk_len]
+        lea     rdx, [rsi+rcx]
+.plain:
+        cmp     rsi, rdx
+        jae     .ret                    ; nothing but ASCII and guards
+        lodsb
+        add     al, 1                   ; FF -> 0
+        jns     .plain
+        lea     rdi, [rcx*4+64]
+        call    plat_alloc
+        mov     rbp, rax                ; the new text,
+        mov     rbx, rax                ;   and its end
+        mov     r12, [tk_text]
+        mov     r13d, [tk_len]
+        add     r13, r12
+.part:
+        mov     rdi, r12
+        mov     rcx, r13
+        sub     rcx, r12
+        jz      .done
+        mov     al, 0xFF
+        repne   scasb
+        jne     .last
+        dec     rdi
+.last:
+        mov     rsi, rdi
+        sub     rsi, r12
+        jz      .guard
+        mov     rdi, r12
+        add     r12, rsi
+        call    uni_nfc_utf8
+        push    rax
+        mov     rsi, rax
+        mov     rdi, rbx
+        mov     ecx, edx
+        rep     movsb
+        mov     rbx, rdi
+        pop     rdi
+        call    plat_free
+        jmp     .part
+.guard:
+        mov     byte [rbx], 0xFF
+        inc     rbx
+        inc     r12
+        jmp     .part
+.done:
+        mov     rdi, [tk_clean]
+        mov     [tk_clean], rbp
+        mov     [tk_text], rbp
+        sub     rbx, rbp
+        mov     [tk_len], ebx
+        call    plat_free
+.ret:
+        RESTORE rbx, rbp, r12, r13
+        ret
+
 tok_encode:
         SAVE    rbx, rbp, r12, r13, r14, r15
         mov     [tk_text], rdi
@@ -1257,6 +1316,14 @@ tok_encode:
         mov     [tk_text], rax
         sub     rdi, rax
         mov     [tk_len], edi
+        cmp     dword [vt_kind], VK_BYTES
+        jne     .memory
+        mov     rax, [split_rule]
+        test    rax, rax
+        jz      .memory
+        test    dword [rax+RU.flags], RF_NFC
+        jz      .memory
+        call    tok_nfc
 .memory:
         ; Only BPE/SPM need the big heap/sym/split buffers; the others need tk_sp only
         mov     r12d, [tk_len]

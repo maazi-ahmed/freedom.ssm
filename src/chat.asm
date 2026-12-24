@@ -1591,6 +1591,10 @@ reuse_cache:
         xor     r13d, r13d
         xor     r14d, r14d              ; and how many of both say the same for sure
         xor     r15d, r15d
+        mov     eax, [steer_wish]       ; with another vector all tokens must be read again
+        xchg    eax, [steer_now]
+        cmp     eax, [steer_now]
+        jne     .end
 .same:
         cmp     r12d, [n_past]
         jae     .end
@@ -3286,6 +3290,10 @@ think_setting:
         mov     r8, rdx
         DICT_SET rbx, "reasoning_strength"
 .ret:
+        mov     esi, V_DICT
+        mov     rdx, rbx
+        FIELD   "reasoning_effort"
+        call    steer_choose
         RESTORE rbx
         ret
 

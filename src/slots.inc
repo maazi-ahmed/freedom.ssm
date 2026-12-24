@@ -98,6 +98,12 @@
         SLOT    S_HC_F_MIX,     "hc_ffn_mix"            ;   and two more
         SLOT    S_HC_F_WRITE,   "hc_ffn_write"
         SLOT    S_HC_E_READ,    "hc_moe_read"
+        SLOT    S_HCA_FN,       "hc_attn_fn"            ; three that belong together,
+        SLOT    S_HCA_BASE,     "hc_attn_base"
+        SLOT    S_HCA_SCALE,    "hc_attn_scale"
+        SLOT    S_HCF_FN,       "hc_ffn_fn"             ;   and the same for feed forward
+        SLOT    S_HCF_BASE,     "hc_ffn_base"
+        SLOT    S_HCF_SCALE,    "hc_ffn_scale"
         SLOT    S_PLE_KEY,      "ple_key"
         SLOT    S_PLE_VALUE,    "ple_value"
         SLOT    S_PLE_NORM_K,   "ple_norm_key"
@@ -140,6 +146,9 @@
         SLOT    S_SSM_F_B,      "ssm_f_b"
         SLOT    S_SSM_G_A,      "ssm_g_a"
         SLOT    S_SSM_G_B,      "ssm_g_b"
+        SLOT    S_SSM_G,        "ssm_g"
+        SLOT    S_SSM_RDA,      "ssm_rda"
+        SLOT    S_STEER,        "ffn_effort_steer"
         SLOT    S_V_GATE,       "attn_v_gate"
         SLOT    S_V_EXPS,       "attn_v_exps"
         SLOT    S_ATTN_ALPHA,   "attn_resid_alpha"
@@ -240,6 +249,9 @@
         SLOT    G_HC_DOWN,      "output_hc_down"
         SLOT    G_HC_UP,        "output_hc_up"
         SLOT    G_HC_READ,      "hc_head_read"
+        SLOT    G_HC_FN,        "output_hc_fn"          ; three that belong together
+        SLOT    G_HC_BASE,      "output_hc_base"
+        SLOT    G_HC_SCALE,     "output_hc_scale"
         SLOT    G_MIX,          "output_res_query"
         SLOT    G_VALUE,        "value_embd"
         SLOT    G_CLS,          "cls"                   ; for vectors of whole texts, see embed.asm

@@ -1,7 +1,7 @@
 ; ======================================================================
-; kimi.asm - Kimi Linear and Ling 3: delta nets (recur.asm) that forget every
-;            channel at a speed of its own, and now and then a layer of
-;            attention through small vectors (mla.asm)
+; kimi.asm - Kimi Linear, Ling 3 and Raon 1: delta nets (recur.asm) that
+;            forget every channel at a speed of its own, and now and then a
+;            layer of attention through small vectors (mla.asm)
 ; ======================================================================
 
 section .mbss
@@ -9,6 +9,7 @@ section .mbss
 kda_size        resd 1                  ; floats of a head,
 kda_heads       resd 1                  ;   and how many there are
 kda_floor       resd 1                  ; 0, or the lowest logarithm of what stays of a state
+kda_minus       resd 1                  ; 1 = the speeds of the heads count from the other side
 
 section CODE
 
@@ -23,6 +24,27 @@ su_bailingmoe3:
         jbe     not_supported
         mov     dword [rc_clamp_act], ACT_CLAMPED
         call    activation_limits
+        jmp     su_kimi_linear
+
+su_raon1:                               ; four streams (hyper.asm)
+        mov     edi, HY_HELMERT
+        call    hyper_settings
+        KEY_FLT ".hyper_connection.epsilon",    hy_eps
+        KEY_FLT ".hyper_connection.magnitude",  hy_times
+        KEY_FLT ".kda.gate_lower_bound",        kda_floor, f_minus_inf
+        cmp     dword [kda_floor], __float32__(-__Infinity__)
+        jne     .floor
+        mov     dword [kda_floor], 0
+.floor:
+        mov     dword [kda_minus], 1
+        KEY_FLT ".activation.situ_beta",        rc_situ
+        KEY_FLT ".activation.situ_linear_beta", rc_situ+4
+        call    situ_numbers
+        call    steer_settings
+        SETFN   rc_ffn, steer_ffn
+        cmp     dword [rc_moe_norm], 0
+        je      su_kimi_linear
+        mov     dword [rc_moe_norm], 2
 su_kimi_linear:
         call    recur_settings
         KEY_INT ".kda.head_dim", kda_size
@@ -106,15 +128,29 @@ attn_kda:                               ; esi = input, edx = result
         GSLOT   S_V, esi, r12d
 .multiplied:
         GSLOT   S_SSM_BETA, REF(B_R, 0), ebp
+        HAS     S_SSM_RDA, .no_rda
+        lea     esi, [rbp+15]
+        and     esi, -16
+        add     esi, REF(B_R, 0)
+        GSLOT   S_SSM_RDA, esi, ebp
+.no_rda:
         ; what stays, and the gates: with one matrix, or through a small vector
         HAS     S_SSM_F_B, .stays
-        GSLOT   S_SSM_F_A, REF(B_W, 0), ebx
+        call    .rank
+        GSLOT   S_SSM_F_A, REF(B_W, 0), eax
         jmp     .gates
 .stays:
         GSLOT   S_SSM_F_A, REF(B_G, 0), r12d
 .gates:
+        HAS     S_SSM_G, .no_matrix
+        GSLOT   S_SSM_G, REF(B_E, 0), r12d
+        jmp     .run
+.no_matrix:
         HAS     S_SSM_G_B, .gated
-        lea     esi, [rbx+REF(B_W, 0)]
+        call    .rank
+        add     eax, 15
+        and     eax, -16
+        lea     esi, [rax+REF(B_W, 0)]
         GSLOT   S_SSM_G_A, esi, ebx
         jmp     .run
 .gated:
@@ -122,20 +158,24 @@ attn_kda:                               ; esi = input, edx = result
 .run:
         call    g_run
         HAS     S_SSM_F_B, .stays_known
+        call    .rank
+        mov     edx, eax
         mov     esi, REF(B_W, 0)
-        mov     edx, ebx
         call    g_begin
         GSLOT   S_SSM_F_B, REF(B_G, 0), r12d
         call    g_run
 .stays_known:
         HAS     S_SSM_G_B, .gates_known
-        lea     esi, [rbx+REF(B_W, 0)]
+        call    .rank
+        add     eax, 15
+        and     eax, -16
+        lea     esi, [rax+REF(B_W, 0)]
         mov     edx, ebx
         call    g_begin
         GSLOT   S_SSM_G_B, REF(B_E, 0), r12d
         call    g_run
 .gates_known:
-        ; e^(softplus(f + bias) * a), or e^(floor * sigmoid((f + bias) * a))
+        ; e^(softplus(f + bias) * a), or e^(floor * sigmoid((f + bias) * a));  kda_minus: e^-softplus((f + bias) * -a)
         mov     rdx, [r15+S_SSM_DT+SL.b]
         lea     rdi, [r15+S_SSM_DT]
         test    rdx, rdx
@@ -155,12 +195,36 @@ attn_kda:                               ; esi = input, edx = result
         call    e_scale
         jmp     .logarithm
 .no_floor:
+        cmp     dword [kda_minus], 0
+        jne     .minus
         mov     edi, ACT_SOFTPLUS
         call    .f_act
         call    .speeds
+        jmp     .logarithm
+.minus:
+        call    .speeds
+        mov     edi, ACT_SOFTPLUS
+        call    .f_act
+        mov     esi, REF(B_G, 0)
+        mov     ecx, r12d
+        movss   xmm0, [f_minus_1]
+        call    e_scale
 .logarithm:
         mov     edi, ACT_EXP
         call    .f_act
+        HAS     S_SSM_RDA, .one_number
+        lea     rdi, [c_learned]
+        lea     r13d, [rbp+15]
+        and     r13d, -16
+        lea     esi, [r13*2+REF(B_R, 0)]
+        mov     edx, REF(B_R, 0)
+        mov     ecx, ebp
+        xor     r8d, r8d
+        xor     r9d, r9d
+        call    col_op
+        add     r13d, REF(B_R, 0)
+        mov     [rax+OP.i], r13d
+.one_number:
         mov     edi, ACT_SIGMOID
         mov     esi, REF(B_R, 0)
         mov     ecx, ebp
@@ -181,6 +245,17 @@ attn_kda:                               ; esi = input, edx = result
         mov     esi, REF(B_Q, 0)
         lea     ecx, [r12*3]
         call    e_act
+        HAS     S_SSM_RDA, .same_values
+        lea     rdi, [c_heads_mul]
+        lea     esi, [r12*2+REF(B_Q, 0)]
+        lea     edx, [rbp+15]
+        and     edx, -16
+        lea     edx, [rdx*2+REF(B_R, 0)]
+        mov     ecx, ebx
+        mov     r8d, ebp
+        mov     r9d, ebx
+        call    col_op
+.same_values:
         ; queries and keys get the length 1, and queries are divided by the root of their size
         xor     edi, edi
         mov     esi, REF(B_Q, 0)
@@ -248,10 +323,27 @@ attn_kda:                               ; esi = input, edx = result
         mov     esi, REF(B_G, 0)
         mov     ecx, r12d
         jmp     e_act
+.rank:                                  ; -> eax = floats of the small vector that says what stays
+        mov     rax, [r15+S_SSM_F_A+SL.w]
+        test    rax, rax
+        jz      .no_rank
+        mov     eax, [rax+TN.ne1]
+        ret
+.no_rank:
+        lea     rdi, [r15+S_SSM_F_A]
+        jmp     slot_missing
 .speeds:                                ; times the number of every head
         lea     rdi, [r15+S_SSM_A]
         call    kda_spread
         push    rax
+        cmp     dword [kda_minus], 0
+        je      .signs
+        mov     ecx, r12d
+.sign:
+        xor     dword [rax+rcx*4-4], 0x80000000
+        dec     ecx
+        jnz     .sign
+.signs:
         lea     rdi, [c_mulp]
         mov     esi, REF(B_G, 0)
         xor     edx, edx
@@ -272,3 +364,40 @@ attn_kda:                               ; esi = input, edx = result
         imul    eax, r12d
         lea     r13d, [r13+rax*4]
         jmp     e_conv
+
+; How much more is learned than forgotten:  a = e^(softplus(-b) - softplus(-(b + the numbers at i))), n of each
+c_learned:
+        AT      r12, to
+        AT      r13, from
+        mov     eax, [r15+OP.i]
+        call    ref_at
+        mov     ebp, [r15+OP.n]
+        lea     rdi, [r14+rbp*4+60]     ; in the scratch memory: what is learned, behind what is forgotten
+        and     rdi, -64
+        xor     ecx, ecx
+.next:
+        xorps   xmm0, xmm0
+        subss   xmm0, [r13+rcx*4]
+        movss   [r14+rcx*4], xmm0
+        subss   xmm0, [rax+rcx*4]
+        movss   [rdi+rcx*4], xmm0
+        inc     ecx
+        cmp     ecx, ebp
+        jb      .next
+        mov     r13, rdi
+        mov     ecx, ebp
+        call    [k_softplus]
+        mov     rdi, r14
+        mov     ecx, ebp
+        call    [k_softplus]
+        xor     ecx, ecx
+.difference:
+        movss   xmm0, [r14+rcx*4]
+        subss   xmm0, [r13+rcx*4]
+        movss   [r12+rcx*4], xmm0
+        inc     ecx
+        cmp     ecx, ebp
+        jb      .difference
+        mov     rdi, r12
+        mov     ecx, ebp
+        jmp     [k_exp]

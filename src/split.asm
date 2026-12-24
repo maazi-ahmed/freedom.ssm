@@ -475,6 +475,7 @@ p_whitespace:
 RF_WHOLE        equ 1                   ; a word that is a token is not looked at any further
 RF_BOS          equ 2                   ; texts begin with the begin token unless the file denies it
 RF_RAW          equ 4                   ; tokens are plain UTF-8, a space is written U+2581
+RF_NFC          equ 512                 ; letters and their accents become one character
 RF_LINES        equ 8                   ; the same as RF_WHOLE for words of nothing but newlines
 RF_NO_BOS       equ 16                  ; there is no begin token
 RF_SEP          equ 32                  ; two texts have a separator between them
@@ -562,7 +563,7 @@ split_rules:
         NAMES   "youtu"
         RULE    0, p_number_3, p_kana_han, p_flint
         NAMES   "flint"
-        RULE    0, p_raon               ; its authors also join letters and accents (NFC); we do not
+        RULE    RF_NFC, p_raon
         NAMES   "raon"
         RULE    0, p_bloom
         NAMES   "poro-chat", "bloom", "gpt3-finnish"

@@ -191,7 +191,7 @@ su_nemochonk:
         mov     esi, [rdi+TN.ne0]
         jmp     vec_data
 
-c_streams_read:                         ; a = the sum of the m streams at b, each times its number in p
+c_streams_read:                         ; a = the sum of the m streams at b, each times its number in p, or at i
         AT      r12, to
         AT      r13, from
         mov     rdi, r12
@@ -200,9 +200,14 @@ c_streams_read:                         ; a = the sum of the m streams at b, eac
         rep     stosd
         xor     ebp, ebp
 .stream:
+        mov     rax, [r15+OP.p]
+        test    rax, rax
+        jnz     .numbers
+        mov     eax, [r15+OP.i]
+        call    ref_at
+.numbers:
         mov     rdi, r12
         mov     rsi, r13
-        mov     rax, [r15+OP.p]
         movss   xmm0, [rax+rbp*4]
         mov     ecx, [r15+OP.n]
         call    [k_axpy]
@@ -213,17 +218,24 @@ c_streams_read:                         ; a = the sum of the m streams at b, eac
         jb      .stream
         ret
 
-c_streams_write:                        ; each of the m streams at a = all of them times a row of p + b * its number in q
+; Each of the m streams at a = all of them times a row of p + b * its number in q.  p = 0: every token has numbers of
+; its own, those of q at i, and the rows 16 floats behind them
+c_streams_write:
         AT      r12, to
         AT      r13, from
         xor     ebp, ebp
 .update:
+        mov     rax, [r15+OP.q]
+        cmp     qword [r15+OP.p], 0
+        jne     .numbers
+        mov     eax, [r15+OP.i]
+        call    ref_at
+.numbers:
+        movss   xmm0, [rax+rbp*4]
         mov     edi, [r15+OP.n]         ; they are made in the scratch memory
         imul    edi, ebp
         lea     rdi, [r14+rdi*4]
         mov     rsi, r13
-        mov     rax, [r15+OP.q]
-        movss   xmm0, [rax+rbp*4]
         xorps   xmm1, xmm1
         mov     ecx, [r15+OP.n]
         call    [k_shifted]
@@ -231,6 +243,11 @@ c_streams_write:                        ; each of the m streams at a = all of th
         cmp     ebp, [r15+OP.m]
         jb      .update
         mov     r13, [r15+OP.p]
+        test    r13, r13
+        jnz     streams_mixed
+        mov     eax, [r15+OP.i]
+        call    ref_at
+        lea     r13, [rax+16*4]
 streams_mixed:                          ; r12 = m streams; the ones in the scratch memory += all of them times a row of the
         push    rbx                     ;   numbers at r13, and take their place
         xor     ebx, ebx

@@ -72,6 +72,8 @@
         SOURCE  "deepseek.asm"
         SOURCE  "kimi.asm"
         SOURCE  "nemochonk.asm"
+        SOURCE  "hyper.asm"
+        SOURCE  "steer.asm"
         SOURCE  "gemma3n.asm"
         SOURCE  "mamba.asm"
         SOURCE  "plamo2.asm"

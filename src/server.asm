@@ -2111,6 +2111,7 @@ chat_vars:
         DICT_SET r13, "reasoning_effort"
         jmp     .think
 .no_thoughts:
+        mov     dword [steer_off], 1
         mov     ecx, V_BOOL
         xor     r8d, r8d
         DICT_SET r13, "enable_thinking"
@@ -2179,6 +2180,7 @@ rq_common:
         mov     [rq_usage], eax
 .no_usage:
         mov     dword [rq_begun], 0
+        call    steer_reset
         mov     dword [OF_REPLY(go_on)], GO_NONE
         mov     qword [rp_stops], 0
         mov     esi, V_DICT             ; texts that end the reply
