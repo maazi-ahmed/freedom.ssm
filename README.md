@@ -2,7 +2,7 @@
 
 Runs language models on your own computer, like [llama.cpp](https://github.com/ggml-org/llama.cpp), but written from scratch in x86-64 assembly.
 
-It is one file of 300 KB for Windows or Linux. There is no C compiler, no linker and no library behind it: [NASM](https://www.nasm.us) turns the source into the finished program, and even the headers of the file are written by hand. The chat page, the server, the downloads from Hugging Face and the calculation of the models are all inside.
+It is one file of 330 KB for Windows or Linux. There is no C compiler, no linker and no library behind it: [NASM](https://www.nasm.us) turns the source into the finished program, and even the headers of the file are written by hand. The chat page, the server, the downloads from Hugging Face and the calculation of the models are all inside.
 
 ![The chat page](docs/chat.png)
 
