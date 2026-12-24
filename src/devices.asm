@@ -14,6 +14,7 @@ struc DC                                ; the caches of a layer, for one text
   .keys         resq 1                  ;   and where in it
   .values       resq 1
   .device       resq 1                  ; GD
+  .state        resq 1                  ; what a recurrent layer remembers, where in the piece
 endstruc
 
 struc GR                                ; the columns of a text in the batch
@@ -451,6 +452,8 @@ gpu_cache_size:                         ; r12 = layer -> rax = bytes of its cach
         xor     eax, eax
         cmp     qword [r12+LY.source], 0
         jne     .ret
+        cmp     [r12+LY.caches], eax
+        je      .state
         call    layer_ring
         mov     ecx, [r12+LY.kv_heads]
         imul    rcx, rax
@@ -463,6 +466,11 @@ gpu_cache_size:                         ; r12 = layer -> rax = bytes of its cach
         add     rax, rdx
         add     rax, 255
         and     rax, -256
+.state:
+        mov     rdx, [r12+LY.state_bytes]
+        add     rdx, 255
+        and     rdx, -256
+        add     rax, rdx
 .ret:
         ret
 
@@ -1437,6 +1445,12 @@ gpu_region:                             ; edi = number of the text: caches for i
         jz      .placed
         imul    edx, r13d, DC_size
         mov     [rbx+rdx+DC.keys], r15
+        mov     rax, [r12+LY.state_bytes]       ; (it comes last)
+        add     rax, 255
+        and     rax, -256
+        neg     rax
+        add     rax, rcx
+        mov     [rbx+rdx+DC.state], rax
         push    rcx
         push    rdx
         call    layer_ring
@@ -1594,6 +1608,49 @@ keep_device:
         add     r13, rax
         dec     ebp
         jnz     .head
+        ret
+
+; What the recurrent layers of the text remember: ecx = 1: it comes from the devices to our memory, 0: it goes there
+state_move:
+        cmp     dword [gpu_layers], 0
+        je      .none
+        cmp     qword [state_total], 0
+        jne     .go
+.none:
+        ret
+.go:
+        SAVE    rbx, rbp, r12, r13
+        mov     ebp, ecx
+        mov     rax, [region_now]
+        test    rax, rax
+        jz      .first
+        call    gpu_text_n
+.first:
+        lea     rcx, [gpu_regions]
+        mov     r12, [rcx+rax*8]
+        test    r12, r12
+        jz      .ret
+        lea     rbx, [layers]
+        mov     r13d, [hp_layers]
+.layer:
+        cmp     dword [rbx+LY.dev], 0
+        je      .next
+        cmp     qword [rbx+LY.state_bytes], 0
+        je      .next
+        mov     rdi, [r12+DC.device]
+        mov     rsi, [r12+DC.piece]
+        mov     r9, [r12+DC.state]
+        mov     rdx, [rbx+LY.state_bytes]
+        mov     r8, [rbx+LY.state]
+        mov     ecx, ebp
+        call    gpu_move
+.next:
+        add     rbx, LY_size
+        add     r12, DC_size
+        dec     r13d
+        jnz     .layer
+.ret:
+        RESTORE rbx, rbp, r12, r13
         ret
 
 ; rdi = GD, rsi = GM, r9 = from which byte on, rdx = bytes, r8 = our memory, ecx = 1: from the device to it, 0: back
@@ -1894,7 +1951,7 @@ piece_touches:
 
 section .rdata
         align   4, db 0
-go_writes:      dd      sh_mul, 2, sh_norm, 0, sh_attn, 3, sh_total, 0, sh_spread, 0
+go_writes:      dd      sh_mul, 2, sh_conv, 0, sh_delta, 3, sh_norm, 0, sh_attn, 3, sh_total, 0, sh_spread, 0
                 dd      0
 section CODE
 
@@ -2520,6 +2577,8 @@ piece_program:                          ; r12 = GO: for all columns, or for ever
         je      .cache
         cmp     eax, SY_VALUES
         je      .cache
+        cmp     eax, SY_STATE
+        je      .cache
 .address_next:
         inc     r8d
         jmp     .address
@@ -2562,6 +2621,11 @@ piece_program:                          ; r12 = GO: for all columns, or for ever
         mov     rcx, [rax+DC.keys]
         cmp     r10d, SY_KEYS
         cmovne  rcx, [rax+DC.values]
+        cmp     r10d, SY_STATE
+        jne     .cache_known
+        mov     ecx, [r9+GY.ref]
+        add     rcx, [rax+DC.state]
+.cache_known:
         mov     rax, [rax+DC.piece]
         add     rcx, [rax+GM.address]
         lea     rax, [gr_push]
@@ -2906,6 +2970,8 @@ gt_names:
         GTNAME  sh_total, "total"
         GTNAME  sh_spread, "spread"
         GTNAME  sh_grow, "grow"
+        GTNAME  sh_conv, "conv"
+        GTNAME  sh_delta, "delta"
         GTNAME  0, "?"
 section CODE
 
@@ -2930,6 +2996,9 @@ gpu_compare:
         cmp     [r15+OP.fn], rdx
         cmove   ecx, r8d
         lea     rdx, [b_moe]
+        cmp     [r15+OP.fn], rdx
+        cmove   ecx, r8d
+        lea     rdx, [b_conv]
         cmp     [r15+OP.fn], rdx
         cmove   ecx, r8d
         lea     rdx, [b_attn]
@@ -3085,6 +3154,7 @@ gpu_close:
 gpu_choose:
 gpu_ready:
 gpu_region:
+state_move:
 gpu_say:
 gpu_close:
 keep_device:

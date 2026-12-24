@@ -22,7 +22,8 @@ SY_KEYS         equ 4                   ;   the caches of a layer,
 SY_VALUES       equ 5
 SY_BATCH        equ 6                   ;   what changes with every batch,
 SY_ROPE         equ 7                   ;   cosines and sines,
-SY_CHOICE       equ 8                   ;   the experts that every column asks
+SY_CHOICE       equ 8                   ;   the experts that every column asks,
+SY_STATE        equ 9                   ;   the memory of a recurrent layer, from a byte on
 
 struc GY
   .kind         resd 1
@@ -945,6 +946,129 @@ g2_grow:
         RESTORE rbx
         ret
 
+; ---- layers with a memory
+
+go_state:                               ; rdx = layer, esi = the byte in its memory
+        mov     eax, SY_STATE
+        jmp     go_sym
+
+g2_conv:
+        SAVE    rbx, r12, r13
+        mov     r12, [r15+OP.q]
+        mov     eax, [r15+OP.i]
+        or      eax, [conv_ahead]
+        jnz     .bad
+        cmp     qword [r12+LY.source], 0
+        jne     .bad
+        mov     r13d, [r15+OP.n]
+        add     r13d, 15
+        and     r13d, -16
+        xor     edx, edx
+        call    .one
+        mov     dword [rbx+GO.yk], FX_COLS
+        mov     edx, 1
+        call    .one
+.ret:
+        RESTORE rbx, r12, r13
+        ret
+.bad:
+        mov     dword [go_bad], 1
+        jmp     .ret
+.one:
+        push    rdx
+        lea     rsi, [sh_conv]
+        xor     edi, edi
+        call    go_new
+        pop     rdx
+        mov     dword [rbx+GO.j1], 64
+        mov     dword [rbx+GO.div], 64
+        mov     [rbx+GO.j1+8], edx
+        mov     eax, [r15+OP.n]
+        mov     [rbx+GO.x], eax
+        mov     esi, [r15+OP.to]
+        call    go_buf
+        mov     esi, [r15+OP.from]
+        call    go_buf
+        mov     rdx, [r15+OP.p]
+        mov     esi, [r15+OP.m]
+        imul    esi, r13d
+        call    go_floats
+        mov     rdx, r12
+        mov     esi, [r15+OP.j]
+        call    go_state
+        NUM     [r15+OP.n]
+        NUM     [r15+OP.m]
+        NUM     [r15+OP.step]
+        STRIDE  [r15+OP.to]
+        STRIDE  [r15+OP.from]
+        NUM     r13d
+        FIX     FX_COLS
+        ret
+
+g2_delta:
+        SAVE    rbx, r12
+        mov     r12, [r15+OP.p]
+        mov     eax, [r15+OP.n]
+        cmp     eax, 1024
+        ja      .bad
+        test    eax, 15
+        jnz     .bad
+        cmp     qword [r12+LY.source], 0
+        jne     .bad
+        lea     rsi, [sh_delta]
+        xor     edi, edi
+        call    go_new
+        mov     ecx, 64                 ; rows that a group has: 16 KiB of memory are there everywhere
+.rows:
+        mov     eax, [r15+OP.n]
+        imul    eax, ecx
+        cmp     eax, 4096
+        jbe     .group
+        shr     ecx, 1
+        jmp     .rows
+.group:
+        mov     [rbx+GO.j1], ecx
+        mov     [rbx+GO.div], ecx
+        mov     [rbx+GO.j1+4], eax
+        mov     eax, [r15+OP.g]
+        mov     [rbx+GO.j1+8], eax
+        mov     eax, dword [r15+OP.q]
+        mov     [rbx+GO.j1+12], eax
+        mov     dword [rbx+GO.j1+24], 4
+        mov     eax, [r15+OP.n]
+        imul    eax, [r15+OP.m]
+        mov     [rbx+GO.x], eax
+        mov     esi, [r15+OP.from]
+        call    go_buf
+        mov     esi, [r15+OP.i]
+        call    go_buf
+        mov     esi, [r15+OP.j]
+        call    go_buf
+        mov     esi, [r15+OP.to]
+        call    go_buf
+        mov     rdx, r12
+        mov     esi, [r15+OP.f]
+        call    go_state
+        NUM     [r15+OP.n]
+        NUM     [r15+OP.m]
+        NUM     [r15+OP.step]
+        STRIDE  [r15+OP.from]
+        STRIDE  [r15+OP.i]
+        STRIDE  [r15+OP.to]
+        FIX     FX_COLS
+        mov     eax, [r15+OP.from]
+        call    ref_stride
+        or      eax, [r15+OP.from]
+        test    eax, 3
+        jnz     .ret
+        mov     dword [rbx+GO.j1+24], 16
+.ret:
+        RESTORE rbx, r12
+        ret
+.bad:
+        mov     dword [go_bad], 1
+        jmp     .ret
+
 go_last:                                ; -> rbx = the GO that was written last
         imul    ebx, [go_count], GO_size
         add     rbx, [go_base]
@@ -1236,7 +1360,7 @@ g2_moe:
 section .rdata
         align   4, db 0
 g2_acts:        dd act_silu_g, act_gelu_g, act_relu_g, act_relu2_g, 0, act_sigmoid_g, act_oai_g, act_clamped_g, act_clamped_in_g
-                dd 0, 0, 0, act_situ_g
+                dd act_softplus_g, act_exp_g, 0, act_situ_g
 g2_table:                               ; an operation, and who finds the program for it
         dd      c_norm, g2_norm, b_mul, g2_mul, c_quant, g2_nothing, c_add, g2_add, c_addf, g2_addf
         dd      c_mul, g2_mulb, c_copy, g2_copy, c_scale, g2_scale, c_shift, g2_shift, c_mulp, g2_mulp
@@ -1244,6 +1368,7 @@ g2_table:                               ; an operation, and who finds the progra
         dd      c_gate, g2_gate, c_heads_mul, g2_heads_mul, c_heads, g2_heads, c_rope, g2_rope
         dd      c_query, g2_nothing, c_store, g2_store, b_attn, g2_attn, b_crop, g2_crop
         dd      c_route, g2_route, b_moe, g2_moe, c_parts, g2_parts, b_heads_mul, g2_heads_matrix, c_temp, g2_grow
+        dd      b_conv, g2_conv, b_delta, g2_delta
         dd      0
 gpu_types:
         dd      T_F32, part_f32, 2, 0, 1, 4
