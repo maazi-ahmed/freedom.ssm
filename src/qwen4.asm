@@ -27,7 +27,7 @@ ple_row         resd 1                  ; floats of a head
 ple_eos         resd 1                  ; the token that ends a text
 ple_state       resd 1                  ; where the state of the convolution is
 
-section .text
+section CODE
 
 su_qwen4:
         call    su_qwen35
@@ -553,7 +553,7 @@ c_ple:                                  ; every stream (m) of a = the vector i, 
 section .rdata
         align   8, db 0
 d_micro:        dq 1.0e-6
-section .text
+section CODE
 
 c_ngrams:                               ; a = the rows of the table p for the last tokens
         AT      r12, to

@@ -244,7 +244,7 @@ help_text:
         db "In the chat: /new starts over, /exit ends, Ctrl+C stops a reply.", 10
 help_end:
 
-section .text
+section CODE
 
 ; a word in front of the options, and what belongs to it
 word_run:

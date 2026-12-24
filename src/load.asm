@@ -13,7 +13,7 @@ section .bss
 model_open_now  resd 1                  ; 1 = a model is open
 pool_running    resd 1
 
-section .text
+section CODE
 
 ; Opens a model file up to its vocabulary.  rdi = path.  Errors end the program, or go back to try
 model_read:

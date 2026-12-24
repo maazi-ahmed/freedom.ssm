@@ -33,7 +33,7 @@ n_past          resd 1                  ; tokens in the cache
 n_high          resd 1                  ; the most there were since it was empty
 cache_ids       resd CTX_MAX            ; which tokens they are
 
-section .text
+section CODE
 
 ; AT reg, field     reg = the place that the operation at r15 names, in column rbx.
 ;                   Changes rax r10 r11
@@ -792,7 +792,7 @@ section .rdata
         align   8, db 0
 d_milli:        dq 0.001
 d_zero:         dq 0.0
-section .text
+section CODE
 
 rope_prepare:                           ; cosines and sines for the tokens of this batch
         SAVE    r12, r13, r14, r15

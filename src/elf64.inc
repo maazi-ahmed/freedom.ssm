@@ -10,7 +10,8 @@ SECT_ALIGN      equ 0x1000
 
 section .hdr    progbits start=0 vstart=0
 section .text   progbits follows=.hdr   align=FILE_ALIGN vfollows=.hdr   valign=SECT_ALIGN
-section .rdata  progbits follows=.text  align=FILE_ALIGN vfollows=.text  valign=SECT_ALIGN
+        CODE_SECTIONS
+section .rdata  progbits follows=CODE_LAST align=FILE_ALIGN vfollows=CODE_LAST valign=SECT_ALIGN
 section .data   progbits follows=.rdata align=FILE_ALIGN vfollows=.rdata valign=SECT_ALIGN
 section .bss    nobits   vfollows=.data valign=SECT_ALIGN
 section .mbss   nobits   vfollows=.bss  valign=64       ; what belongs to the model, see load.asm

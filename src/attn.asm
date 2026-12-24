@@ -22,7 +22,7 @@ alibi_slopes    resd 1024               ; one per head
 rc_rel          resd 1                  ; floats in a row of LY.rel, a multiple of 16
 kv_total        resq 1
 
-section .text
+section CODE
 
 ; The queries are scaled, and woven like the keys they meet.  p = the layer
 c_query:

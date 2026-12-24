@@ -951,7 +951,7 @@ KN(sc_shuf):                                    ; picks the scale of each group 
       %assign i i+1
     %endrep
   %endif
-section .text
+section CODE
 
 KN(tile_k4):
         TILE_K  4

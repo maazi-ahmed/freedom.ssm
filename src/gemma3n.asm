@@ -9,7 +9,7 @@ N3_STREAMS      equ 4
 N3_SPARSE       equ 10                  ; the first layers: only the gates far above the others are open
 N3_CACHES       equ 20                  ; the layers after these look into the caches of the last two
 
-section .text
+section CODE
 
 su_gemma3n:
         SWA_DEFAULT 0, 5
@@ -383,4 +383,4 @@ section .rdata
         align   4, db 0
 f_sparse:       dd 1.6448533535003662   ; 95 of 100 numbers are below this, when they are spread normally
 f_quarter:      dd 0.25
-section .text
+section CODE

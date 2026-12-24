@@ -29,7 +29,7 @@ pf_next         resb VAL_size           ;   and after them: an_lead and an_next,
 pf_body         resb VAL_size
 AN_MAX          equ 128                 ; longer texts are no marks
 
-section .text
+section CODE
 
 form_options:                           ; the form that the command line asks for
         mov     rdi, [opt_grammar]

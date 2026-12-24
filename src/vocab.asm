@@ -96,7 +96,7 @@ gap_names:      NAMES   "<|fim_prefix|>", "<fim-prefix>", "<fim_prefix>", "<PRE>
 ; marks inside a reply of gpt-oss that must be seen
 seen_names:     NAMES   "<|channel|>", "<|message|>", "<|start|>", "<|constrain|>"
 
-section .text
+section CODE
 
 kv_array:                               ; rdi = entry, esi = element type -> rax = first, rdx = count
         test    rdi, rdi

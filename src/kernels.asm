@@ -159,4 +159,4 @@ kernels_avx2:
 kernels_ssse3:
         KERNEL_LIST K_ROW_SSSE3
 
-section .text
+section CODE

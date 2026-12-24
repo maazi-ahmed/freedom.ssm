@@ -2,7 +2,7 @@
 
 Runs language models on your own computer, like [llama.cpp](https://github.com/ggml-org/llama.cpp), but written from scratch in x86-64 assembly.
 
-It is one file of less than 400 KB for Windows or Linux. There is no C compiler, no linker and no library behind it: [NASM](https://www.nasm.us) turns the source into the finished program, and even the headers of the file are written by hand. The chat page, the server, the downloads from Hugging Face and the calculation of the models are all inside.
+It is one file of less than 500 KB for Windows or Linux. There is no C compiler, no linker and no library behind it: [NASM](https://www.nasm.us) turns the source into the finished program, and even the headers of the file are written by hand. The chat page, the server, the downloads from Hugging Face and the calculation of the models are all inside.
 
 ![The chat page](docs/chat.png)
 
@@ -40,6 +40,8 @@ freedom --help                                 all options
 
 The options have the names they have in llama.cpp, so its command lines work here too: `freedom -hf unsloth/Qwen3.5-4B-GGUF:Q4_K_M -c 8192 --temp 0.7`. Options for graphics cards are accepted and do nothing.
 
+The reply can be made to follow a form: `-j '{"type": "object", …}'` (a JSON schema) or `--grammar 'root ::= "yes" | "no"'` (GBNF, the grammars of llama.cpp).
+
 ## From other programs
 
 `freedom serve` speaks the API of OpenAI and the one of llama-server, at `http://127.0.0.1:8137/v1`:
@@ -58,6 +60,14 @@ curl http://127.0.0.1:8137/v1/chat/completions -d "{\"messages\":[{\"role\":\"us
 | `GET /props`, `/slots`, `/health` | settings and state |
 
 A request can name another model that is on the computer; it is loaded for it. When a conversation goes on, only its new part is read. Requests are answered one after the other. The server listens only to your own computer unless you say `--host 0.0.0.0`; then set `--api-key` too.
+
+**Tools:** send `tools` as with OpenAI, and the calls of the model come back as `tool_calls`, in streams too. How a model writes its calls is learned from its chat template, so there is no list of models that work: if the template knows tools, they work. Names and arguments can only become what the tools allow, because a grammar is made from them; `tool_choice` (`required`, one tool, some tools) and `parallel_tool_calls` are obeyed in the same way.
+
+**Replies in a given form:** `response_format` with `json_schema` or `json_object`, and `json_schema` and `grammar` as in llama-server.
+
+**Probabilities:** `logprobs` with `top_logprobs`, or `n_probs` and `post_sampling_probs`.
+
+The thoughts of models that think are in `reasoning_content`, apart from the answer.
 
 ## What it runs
 
@@ -104,6 +114,7 @@ Install NASM (`winget install NASM.NASM`, `apt install nasm`), then run `build.b
 |---|---|
 | `pe64.inc`, `win64.asm` | the headers of the `.exe`, and everything the program asks from Windows |
 | `elf64.inc`, `unix.asm` | the same for Linux; it calls the kernel directly |
+| `parts.inc` | gives the code of each file a section of its own, so that NASM needs seconds and not minutes |
 | `gguf.asm`, `load.asm` | opens a model file and checks it |
 | `vocab.asm`, `split.asm` | text to tokens and back; the rules for where words begin |
 | `jinja.asm`, `jfuncs.asm` | an interpreter for chat templates |
@@ -115,8 +126,10 @@ Install NASM (`winget install NASM.NASM`, `apt install nasm`), then run `build.b
 | `gemma.asm`, `gemma3n.asm`, `qwen4.asm`, `deepseek.asm`, `kimi.asm`, `inkling.asm`, `nemochonk.asm`, `variants.asm` | what only some families have |
 | `sparse.asm`, `turn.asm` | attention that chooses what it looks at; matrices that were turned before they were rounded |
 | `threads.asm`, `engine.asm` | the processor cores, the memory |
-| `sample.asm` | the choice of the next token |
+| `sample.asm`, `probs.asm` | the choice of the next token, and how likely it was |
 | `chat.asm`, `request.asm` | conversations and requests |
+| `calls.asm`, `shapes.asm` | tool calls: how a model writes them, finding them in replies, the grammar for them |
+| `grammar.asm`, `schema.asm`, `forms.asm` | grammars, JSON schemas, replies in a given form |
 | `http.asm`, `server.asm`, `json.asm` | the server |
 | `hub.asm`, `sha256.asm` | models on this computer and on Hugging Face, downloads and their checksums |
 | `command.asm`, `options.asm`, `main.asm` | the command line |
@@ -132,13 +145,13 @@ python tests/program.py     options, Ctrl+C, damaged model files
 python tests/lint.py        a mistake that NASM does not find
 ```
 
-They need Python with numpy, and make their own small models. The others compare with llama.cpp and need its libraries; how to use them is written at their beginning: `archs.py` (all architectures), `weights.py` (all types of weights), `tokens.py`, `templates.py`, `sampling.py`, `accuracy.py` and `speed.py` (real models), `kernel_check.c` (every inner loop against plain C). `trace.py` shows the first step that differs, for whoever adds an architecture.
+They need Python with numpy, and make their own small models. The others compare with llama.cpp and need its libraries; how to use them is written at their beginning: `archs.py` (all architectures), `weights.py` (all types of weights), `tokens.py`, `templates.py`, `replies.py` (thoughts and tool calls, with the chat templates of real models), `grammars.py`, `sampling.py`, `accuracy.py` and `speed.py` (real models), `kernel_check.c` (every inner loop against plain C). `trace.py` shows the first step that differs, for whoever adds an architecture.
 
 ## What is missing
 
 - macOS: in work. ARM processors: not yet, the source is for x86-64.
 - Graphics cards, pictures and sound.
-- Tool calls as an own field of the answer, replies in a given form (JSON schema, grammar), `logprobs`.
+- Models for embeddings.
 - Several replies at the same time.
 
 ## Architectures

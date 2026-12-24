@@ -51,7 +51,7 @@ pl_vb           resd 1
 pl_kd           resd 1
 pl_num          resd 1
 
-section .text
+section CODE
 
 ; ---- the shape -----------------------------------------------------------
 
@@ -725,7 +725,7 @@ sh_simple       resd 1                  ; 1 = the arguments can be anything: wit
 sh_unknown      resd 1                  ; 1 = there is a tool that cannot be described
                 resd 1
 sh_word         resb VAL_size           ; the type of a value in place of "number", or V_UNDEF
-section .text
+section CODE
 
 shape_text:                             ; rsi, rdx = a literal -> rax, rdx = it with names in place of the holes
         SAVE    r12, r13

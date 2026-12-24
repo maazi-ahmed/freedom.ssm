@@ -8,7 +8,7 @@ section .mbss
 rc_shared       resd 1                  ; the last layers without caches of their own
 rc_pl           resd 1                  ; floats of the second input of a layer, 0 = there is none
 
-section .text
+section CODE
 
 su_gemma4:
         SWA_DEFAULT 0, 0

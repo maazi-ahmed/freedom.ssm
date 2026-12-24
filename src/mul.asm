@@ -39,7 +39,7 @@ mm_count        resd 1
 mm_total        resd 1
 mm_list         resq 1
 
-section .text
+section CODE
 
 ; ---- a row of a tensor as floats (the embedding of a token) -----------
 
@@ -197,7 +197,7 @@ kernel_tab:
         KERNELS T_F8_E4M3, f8_e4m3, 0,    0,   0
         KERNELS T_PTQ1_0,  ptq1_0,  ptq1_0, b8, 4b
         KERNELS T_PQ2_0,   pq2_0,   pq2_0, b8, 4b
-section .text
+section CODE
 
 ; rdi = TN, r10 = 0 the kernel that unpacks it, 1 for whole rows, 2 for panels, 3 = the pair for them
 ; -> rax = it, 0 if there is none (3: where the pair stands).  Changes only r10
@@ -228,7 +228,7 @@ class_tab:
         dd      5, 32, 8, 32, 80, SEG_P*8               ; CL_B
         dd      5, 32, 8, 32, 80, SEG_P*8               ; CL_O
         dd      4, 64, 0, 64, 40, 0                     ; CL_F
-section .text
+section CODE
 
 ; ---- multiplications -------------------------------------------------
 ; mm_begin, mm_add for every matrix that takes the same activations, then a

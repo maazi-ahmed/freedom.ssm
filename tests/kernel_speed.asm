@@ -5,7 +5,8 @@
 %include "defs.inc"
 section .bss
 rms_eps         resd 1
-section .text
+%define CODE .text
+section CODE
 %include "kernels.asm"
 %include "grids.asm"
         global  gw_2xxs, gw_2xs, gw_2s, gw_1, gw_3xxs, gw_3s
@@ -15,7 +16,7 @@ section .bss
         global  arg_r10, arg_r11
 arg_r10         resq 1
 arg_r11         resq 1
-section .text
+section CODE
 %macro EXPORT 1
         global  %1
 %1:     mov     r10, [arg_r10]

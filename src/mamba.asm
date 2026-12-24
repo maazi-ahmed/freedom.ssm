@@ -12,7 +12,7 @@ rc_mamba1       resd 1                  ; 1 = the older kind
 rc_ssm_rms      resd 1                  ; 1 = its parts have norms without weights
 no_crop         resd 1                  ; 1 = another part of this layer still remembers something
 
-section .text
+section CODE
 
 ; ---- operations -------------------------------------------------------------------
 

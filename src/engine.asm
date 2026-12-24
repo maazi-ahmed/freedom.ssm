@@ -14,7 +14,7 @@ all_logits      resd 1                  ; keep the logits of every token of a ba
                 resd 1
 opt_kv          resq 1                  ; --kv f32 keeps the cache exact, for tests
 
-section .text
+section CODE
 
 ; Hands out rdi bytes at r12, rounded up to whole cache lines.
 %macro CARVE 1

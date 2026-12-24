@@ -138,7 +138,7 @@ jl_from         resd 1                  ; where it begins
 jl_deep         resd 1                  ; open brackets
 jl_new_line     resd 1                  ; 1 = the text begins at the beginning of a line
 
-section .text
+section CODE
 
 ; ---- errors ----------------------------------------------------------
 
@@ -643,7 +643,7 @@ jl_words:       FN "and", JT_AND
                 FN "if", JT_IF
                 FN "else", JT_ELSE
                 db 0
-section .text
+section CODE
 
 fn_find:                                ; rdi = table, rsi, rdx = name -> eax = its number, 0 = not there
         mov     r8, rsi
@@ -784,7 +784,7 @@ lv_sum:         dd px_concat,  '+', N_ADD, '-', N_SUB, 0
 lv_concat:      dd px_product, '~', N_CAT, 0
 lv_product:     dd px_power,   '*', N_MUL, '/', N_DIV, JT_FDIV, N_FDIV, '%', N_MOD, 0
 lv_power:       dd px_unary,   JT_POW, N_POW, 0
-section .text
+section CODE
 px_or:
         lea     rdi, [lv_or]
         jmp     px_level
@@ -1085,7 +1085,7 @@ px_constants:   FN "true", V_BOOL | 1 << 8
                 FN "none", V_NONE
                 FN "None", V_NONE
                 db 0
-section .text
+section CODE
 
 px_tuple:                               ; expressions with commas between them make a tuple
         lea     rcx, [px_expr]
@@ -1466,7 +1466,7 @@ end_words:      FN "elif", 1
                 FN "endfilter", 1
                 FN "endgeneration", 1
                 db 0
-section .text
+section CODE
 
 ; Statements up to a tag that ends them; its word was read last ([jl_t] = 0 at the end of the text)
 ps_body:                                ; -> rax = the first of them, 0 = none
@@ -1962,7 +1962,7 @@ jinja_run:
 section .rdata
         align   4, db 0
 node_code:      dd NODE_CODE            ; one zero in front
-section .text
+section CODE
 
 run:                                    ; rdi = first statement -> eax = 0, LOOP_BREAK or LOOP_NEXT
         SAVE    rbx
@@ -2344,7 +2344,7 @@ loop_names:     FN "index", 1
                 FN "nextitem", 9
                 FN "depth", 10
                 db 0
-section .text
+section CODE
 
 ev_item:                                ; object[index]
         push    qword [rdi+ND.b]

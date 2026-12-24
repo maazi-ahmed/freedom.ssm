@@ -162,7 +162,7 @@ fm_sign         resd 1                  ; + or blank for positive numbers, 0 = n
 fm_type         resd 1
 fm_word         resw 1                  ; x87 control word
 
-section .text
+section CODE
 
 method_find:                            ; rsi, rdx = object, rdi, r8 = name -> eax = the function, 0 = there is none
         mov     eax, esi
@@ -2727,7 +2727,7 @@ day_names:      NAMES   "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", 
 section .bss
         alignb  4
 local_time      resd 7                  ; year, month, day, hour, minute, second, day of the week (0 = Sunday)
-section .text
+section CODE
 
 g_strftime_now:
         push    rsi
@@ -2951,7 +2951,7 @@ section .rdata
 .numbers:       db "Y", 0, "m", 1, "d", 2, "H", 3, "M", 4, "S", 5, "w", 6, 0
         align   2, db 0
 .days:          dw 0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334
-section .text
+section CODE
 
 ; ---- JSON ------------------------------------------------------------
 

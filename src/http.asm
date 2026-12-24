@@ -50,7 +50,7 @@ engine_next     resd 1                  ; numbers for those who want the engine,
 engine_turn     resd 1                  ;   and the one whose turn it is
 conn_count      resd 1
 
-section .text
+section CODE
 
 ; ---- locks -------------------------------------------------------------
 
@@ -217,7 +217,7 @@ status_table:
         STATUS  503, "Service Unavailable", "unavailable_error"
         STATUS  500, "Internal Server Error", "server_error"
         dw      0
-section .text
+section CODE
 
 status_find:                            ; edi = status -> rax, edx = its words, r8, r9d = the type of the error
         lea     rcx, [status_table]
@@ -475,7 +475,7 @@ read_head:                              ; -> eax = 1: a head is there, and its f
         ret
 section .rdata
 no_text_here:   db 0
-section .text
+section CODE
 
 ; A line of the head.  rdi, esi = its name in small letters, with the colon
 ; -> rax = what it says (0 = there is no such line), edx = bytes
@@ -813,7 +813,7 @@ query_get:
 section .rdata
 home_names:     NAMES   "localhost", "127.0.0.1", "[::1]"
 near_ends:      NAMES   ".local", ".lan", ".home", ".internal", ".localhost", ".localdomain"
-section .text
+section CODE
 
 host_end:                               ; rdi, esi = host, perhaps with a port -> esi = bytes without it
         xor     ecx, ecx
@@ -986,7 +986,7 @@ who_asks:                               ; -> ZF set: somebody who may
 section .bss
 api_key_set     resd 1                  ; 1 = --api-key was given
 serve_home      resd 1                  ; 1 = only this computer can reach the server
-section .text
+section CODE
 
 key_ok:                                 ; -> ZF set: the key of the request is one of ours, or there is none
         cmp     dword [api_key_set], 0

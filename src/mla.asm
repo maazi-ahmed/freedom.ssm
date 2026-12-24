@@ -13,7 +13,7 @@ section .mbss
 rc_kv_rank      resd 1                  ; floats of the short vector
 rc_deepseek     resd 1
 
-section .text
+section CODE
 
 ; Every head has its own matrix.  a = the results, b = the vectors: n floats of each of
 ; m heads, every i floats;  a head of a every step floats, p = TN (n, rows, heads)

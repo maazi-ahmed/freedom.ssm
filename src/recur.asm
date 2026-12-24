@@ -32,7 +32,7 @@ rc_recur_kv     resq 1                  ; or the model file says it for every la
 conv_taps       resd 1                  ; for the next convolution: where every token has weights of its own for each
 conv_heads      resd 1                  ;   head, or 0, and the heads
 
-section .text
+section CODE
 
 ; ---- states ---------------------------------------------------------------
 

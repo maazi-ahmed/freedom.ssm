@@ -579,7 +579,7 @@ split_text      resq 1                  ; a dword for every character: its code,
 split_cut       resq 1                  ; a byte for every character: 1 = a piece begins here
 split_end       resd 1                  ; end of the piece at hand
 ascii_class     resb 128
-section .text
+section CODE
 
 ; ---- characters ------------------------------------------------------
 

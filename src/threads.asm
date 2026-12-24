@@ -27,7 +27,7 @@ job_sleepers    resd 1
 
 JOB_CLOSED      equ 1 << 31
 
-section .text
+section CODE
 
 ; %1 = 32-bit register for the number of the chunk, %2 = where to go when there is none
 %macro CHUNK 2
@@ -105,7 +105,7 @@ section .bss
 prof_fn         resq 16
 prof_time       resq 16
 prof_wait       resq 16
-section .text
+section CODE
 pool_run:
         SAVE    rbx, r12, r13
         mov     r12, rdi

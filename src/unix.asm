@@ -93,7 +93,7 @@ argc            resd 1
 argv            resq 256
 in_buf          resb 65536
 
-section .text
+section CODE
 
 ; ---- start and end ---------------------------------------------------
 
@@ -135,7 +135,7 @@ plat_init:
         ret
 section .rdata
 .signals:       db 11, 7, 4, 8, 0
-section .text
+section CODE
 
 on_signal:                              ; edi = number, rsi = function for it
         push    0                       ; nothing else is held back meanwhile
@@ -285,7 +285,7 @@ plat_program_dir:                       ; rdi = room for 3072 bytes -> the folde
         ret
 section .rdata
 .self:          db "/proc/self/exe", 0
-section .text
+section CODE
 
 ; ---- memory ------------------------------------------------------------
 
@@ -779,7 +779,7 @@ plat_local_time:                        ; rdi = room for 7 dwords: year, month, 
 section .rdata
 .date:          db "date", 0
 .form:          db "+%Y %m %d %H %M %S %w", 0
-section .text
+section CODE
 
 ; Counts the first ones of those that share a core
 plat_cores:                             ; -> eax = processor cores (not hardware threads)
@@ -856,7 +856,7 @@ section .rdata
 .number:
 .rest:          db "/topology/thread_siblings_list", 0
 .rest_end:
-section .text
+section CODE
 
 decimal:                                ; eax = number, written to rdi; rdi = its end
         xor     ecx, ecx
@@ -932,7 +932,7 @@ plat_thread_end:                        ; ends the calling thread
 section .rdata
         align   8, db 0
 .all:           dq -1
-section .text
+section CODE
 
 plat_yield:
         SYS     sched_yield
@@ -1239,7 +1239,7 @@ spawn:
 section .rdata
 .null:          db "/dev/null", 0
 .path:          db "/usr/local/bin:/usr/bin:/bin", 0
-section .text
+section CODE
 
 wait_end:                               ; edi = number of a program: wait until it has ended -> eax = 0: all went well
         push    0
@@ -1598,4 +1598,4 @@ section .rdata
 .range:         db 'range = "', 0
 .range_end:     db '-"', 10, 0
 .key:           db 'header = "Authorization: Bearer ', 0
-section .text
+section CODE

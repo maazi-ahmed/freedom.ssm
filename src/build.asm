@@ -41,7 +41,7 @@ model_names:
         MODEL_SLOTS
         dw      0xFFFF
 
-section .text
+section CODE
 
 ; ---- tensors by name -------------------------------------------------------
 
@@ -899,7 +899,7 @@ at_vin          resd 1                  ; what the values are made from, 0 = the
 at_rel          resd 1                  ; what queries say about distances, then their sinks; 0 = nothing
 moe_n           resd 1                  ; floats that the experts get and give
 moe_out         resd 1
-section .text
+section CODE
 
 ; the layer looks at its caches from here on: sizes, and memory if they are its own
 layer_heads:                            ; edi = heads, esi = heads of keys, edx = size of keys, ecx = of values
@@ -2101,7 +2101,7 @@ e_route:
 section .rdata
         align   4, db 0
 f_half:         dd 0.5
-section .text
+section CODE
 
 ; ---- a layer of the common kind ---------------------------------------------------------
 

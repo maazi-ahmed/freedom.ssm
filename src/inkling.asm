@@ -45,7 +45,7 @@ ink_rel_clip    resd 1                  ;   and those numbers
 ink_tau_len     resd 1                  ; from this position on both grow with its logarithm
 ink_tau         resd 1
 
-section .text
+section CODE
 
 ; ---- operations on a column ---------------------------------------------------------
 

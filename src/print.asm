@@ -17,7 +17,7 @@ err_text        resb ERR_MAX
 fail_stack      resq 1                  ; where to go on after an error, 0 = the program ends
 fail_to         resq 1
 
-section .text
+section CODE
 
 ; Replies go to stdout, everything about them to stderr.
 log_on:
@@ -337,7 +337,7 @@ section .rdata
         align   8, db 0
 c_ten:  dq      10.0
 
-section .text
+section CODE
 
 ; An error: fail_begin, then the message with PRINT and the like, then jump to
 ; fail_end.  The program ends, unless somebody waits for errors (fail_stack).
@@ -377,7 +377,7 @@ section .bss
         alignb  8
 mem_list        resq MEM_MAX
 mem_count       resd 1
-section .text
+section CODE
 
 mem_alloc:                              ; rdi = bytes -> rax = zeroed memory, until mem_release
         call    plat_alloc

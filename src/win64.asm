@@ -71,7 +71,7 @@ wide_buf        resw LINE_W             ; a line from the console
 in_buf          resb 4096
 cpu_info        resb 32*512
 
-section .text
+section CODE
 
 ; ---- start and end ---------------------------------------------------
 
@@ -785,7 +785,7 @@ plat_local_time:                        ; rdi = room for 7 dwords: year, month, 
         ret
 section .rdata
 .order:         db 0, 2, 6, 8, 10, 12, 4
-section .text
+section CODE
 
 ; ---- network -----------------------------------------------------------
 
@@ -956,7 +956,7 @@ section .rdata
 w_shell:        dw 's','h','e','l','l','3','2','.','d','l','l',0
 w_open:         dw 'o','p','e','n',0
 z_execute:      db "ShellExecuteW", 0
-section .text
+section CODE
 
 plat_open_url:                          ; rdi = address: shows it in the user's browser
         FRAME   WPATH*2
@@ -1000,7 +1000,7 @@ WTEXT w_get, "GET"
 WTEXT w_agent, "gguf-downloader/1.0"
 WTEXT w_range, "Range: bytes="
 WTEXT w_auth, "Authorization: Bearer "
-section .text
+section CODE
 
 struc HT                                ; a download
   .fn           resq 1

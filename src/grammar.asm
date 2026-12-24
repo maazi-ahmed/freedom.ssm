@@ -127,7 +127,7 @@ tr_good_after   resq 1                  ; ... when the token before it has ended
 tr_good_part    resd 1
 tr_n            resd 1
 
-section .text
+section CODE
 
 ; GROW ls, log2 of the bytes per item -> rax = a new item.  Changes rcx, rdi too
 %macro GROW 2
@@ -1057,7 +1057,7 @@ section .bss
         alignb  8
 gr_start        resb VAL_size           ; the rule that the reply begins with, V_UNDEF = root
 gr_root         resd 1                  ;   and its number
-section .text
+section CODE
 
 ; ---- is the grammar all right? ---------------------------------------
 
@@ -1664,7 +1664,7 @@ state_of:
 section .rdata
         align   4, db 0
 sort_steps:     dd 8929, 3905, 1750, 701, 301, 132, 57, 23, 10, 4, 1
-section .text
+section CODE
 
 element_of:                             ; edx = place -> rdx = its GE
         shl     rdx, 4
@@ -2777,7 +2777,7 @@ section .bss
         alignb  8
 opt_grammars    resq 1
 gt_arena        resb AR_size
-section .text
+section CODE
 
 ; --grammar-test FILE: a list of jobs.  {"schema": ...} gives {"grammar": text}.  {"grammar": text, "tokens": [...]} gives which
 ; tokens fit, at the beginning and after every one of these: {"fits": [[how many, hash of them], ...]}.

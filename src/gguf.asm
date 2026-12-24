@@ -91,7 +91,7 @@ type_tab:
         TYPEROW T_PQ2_0,   CL_B,   34,  128, "PQ2_0"
         times   T_MAX*16 - ($-type_tab) db 0
 
-section .text
+section CODE
 
 ; r12 = where we read, r13 = end of the file
 %macro NEED 1

@@ -472,4 +472,4 @@ c_lowest:       dd      0xFF7FFFFF              ; the lowest float
         PADDD   %1, %4, %2                      ; times 2^n
 %endmacro
 
-section .text
+section CODE

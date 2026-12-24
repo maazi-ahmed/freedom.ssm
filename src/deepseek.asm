@@ -11,7 +11,7 @@ dsa_types_kv    resq 1                  ; which layers ask the index themselves
 dsa_rule        resd 1                  ;   if the file does not say it: 0 = all, 1 = as in GLM 5.2
 dsa_pairs       resd 1                  ; small keys turn in pairs: 0 = of two halves, 1 = of neighbours
 
-section .text
+section CODE
 
 su_deepseek32:
         mov     dword [rc_deepseek], 1

@@ -25,7 +25,7 @@ idx_eps         resd 1                  ;   and the epsilon of the norms of smal
 idx_rope        resq 1                  ;   and how they rotate, 0 = not at all
 idx_query       resq 1                  ;   and what makes the small queries, 0 = they are there already
 
-section .text
+section CODE
 
 tokens_settings:
         call    blocks_settings

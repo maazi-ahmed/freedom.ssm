@@ -2,7 +2,7 @@
 ; command.asm - what the command line asks for
 ; ======================================================================
 
-section .text
+section CODE
 
 command:
         lea     rdi, [talk_arena]
@@ -91,7 +91,7 @@ command:
 section .bss
         alignb  8
 arg_arena       resb AR_size
-section .text
+section CODE
 read_texts:
         push    qword [ar_now]
         lea     rdi, [arg_arena]
@@ -356,4 +356,4 @@ model_menu:
         ret
 section .bss
 menu_line       resb 1024
-section .text
+section CODE

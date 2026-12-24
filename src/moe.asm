@@ -31,7 +31,7 @@ moe_experts     resd 1
 moe_slots       resd 1
 heads_mats      resd 1                  ; matrices of one multiplication if every head has its own
 
-section .text
+section CODE
 
 ; The scores a (n of them) become choices.  m = experts per token, p = numbers added
 ; for the choice only (q = 1: before the scores become weights), i = GATE_*, j = 1: the weights add up
@@ -218,7 +218,7 @@ section .rdata
         align   4, db 0
 f_tiny_sum:     dd 6.103515625e-5
 f_1e_20:        dd 1.0e-20
-section .text
+section CODE
 
 ; a = the weighted sum of what the chosen experts make of b.  n = floats, m = experts per
 ; token, p = the layer, i = activation, q = its numbers, j = kinds of weights: of the matrices that go in
@@ -743,7 +743,7 @@ section .bss
         alignb  8
 act_kernels     resq 2*ACTS             ; the kernels: alone, and with a product (or 0)
 opt_rough       resd 1                  ; --rough-gelu
-section .text
+section CODE
 
 act_init:                               ; after cpu_detect
         lea     rsi, [act_tab]
@@ -980,7 +980,7 @@ f_16:           dd 16.0
 f_gelu_a:       dd 0.044715
 f_gelu_b:       dd 0.79788456080286535
 f_16th:         dd 0.0625
-section .text
+section CODE
 
 act_plain:                              ; rdi = act(rdi), ecx = n, r8 = row of act_kernels
         jmp     [r8]

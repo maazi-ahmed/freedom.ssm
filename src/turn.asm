@@ -32,7 +32,7 @@ turn_groups     resd 1                  ;   0 = they stay
 turn_widths     resq 1                  ; the lists of the signs, 0 = there are none
 turn_signs      resq 1
 
-section .text
+section CODE
 
 turns_load:                             ; after bind_tensors
         SAVE    rbx, rbp, r12, r13

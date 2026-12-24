@@ -17,7 +17,7 @@ pb_told         resd 1                  ; so many dwords of the list are sent al
 pb_shift        resq 1                  ; ln p = score + this, for all of them
 pb_piece        resb 2048
 
-section .text
+section CODE
 
 ; edi = the token that has been chosen
 probs_note:
@@ -173,7 +173,7 @@ probs_note:
 section .rdata
         align   4, db 0
 pb_lowest:      dd 0xFF7FFFFF
-section .text
+section CODE
 
 ; The last edi bytes of the text were a word that ends the reply: the tokens that have made them do not count
 probs_cut:

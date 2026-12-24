@@ -17,7 +17,7 @@ hf_url          resb 512                ; https://huggingface.co, or what HF_END
 hf_key          resq 1                  ; for models with restricted access, 0 = none
 hf_key_room     resb 512
 
-section .text
+section CODE
 
 put_zero:                               ; a 0 behind the text that is being written, it does not count
         xor     edi, edi
@@ -225,7 +225,7 @@ np_parts        resd 1                  ;   and of how many
 section .rdata
 ; in the names of files that are no models by themselves
 no_model_names: NAMES   "mmproj", "imatrix", "mtp-", "eagle3-", "dflash-", "dspark-"
-section .text
+section CODE
 
 same_letters:                           ; rdi, esi = rdx, ecx, capital or not? -> ZF; rdi, rdx kept
         cmp     esi, ecx
@@ -423,7 +423,7 @@ endstruc
 section .bss
         alignb  8
 ms_first        resq 1
-section .text
+section CODE
 
 models_scan:                            ; -> rax = the first one (ML), 0 = there are none
         mov     qword [ms_first], 0
@@ -740,7 +740,7 @@ pick_table:
         PICK    "gemma4:12b", "unsloth/gemma-4-12B-it-GGUF:Q4_K_M", 7121861440, "Gemma 4 12B", \
                 "very good answers, for computers with 16 GB; can think"
 pick_end:
-section .text
+section CODE
 
 pick_next:                              ; rax = pick -> rdi = short name, rsi = repository, rdx = name, rcx = note,
         mov     rdi, rax                ;   r8 = bytes, rax = the one after it; ZF set: that was all
@@ -816,7 +816,7 @@ struc GT                                ; an answer that is collected
 endstruc
 GT_MOST         equ 64 << 20
 
-section .text
+section CODE
 
 ; The answer to an address.  rdi = address -> ecx = status of HTTP (0: no connection),
 ; rax = the data (plat_free gives it back; 0 = none), rdx = bytes
@@ -1267,7 +1267,7 @@ struc DN                                ; a download
   .url          resb 4096
 endstruc
 
-section .text
+section CODE
 
 dl_begin:                               ; rdi = DN, rsi, edx = USER/REPOSITORY[:QUANT], rcx = file, ends in 0, or 0
         mov     dword [rdi+DN.state], DL_ASKS
@@ -1926,7 +1926,7 @@ my_dl           resb DN_size
 dl_since        resq 1                  ; when the bytes began to come,
 dl_had          resq 1                  ;   and how many there were
 dl_shown        resq 1
-section .text
+section CODE
 
 show_download:                          ; rdi = DN: one line that is written over again and again
         SAVE    rbx, r12, r13

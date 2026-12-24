@@ -53,7 +53,7 @@ js_colon        resq 2
 fl_ten          resw 1                  ; x87 control word
 fl_tmp          resq 2
 
-section .text
+section CODE
 
 ; VTEXT ptr, "text"    a text value in rax and rdx
 %macro VTEXT 1+
@@ -283,7 +283,7 @@ ten_power:                              ; st0 = 10 to the power of ecx (0 or mor
 section .rdata
         align   8, db 0
 d_ten:          dq 10.0
-section .text
+section CODE
 
 ; rdi = text, rsi = its end -> rax, rdx = the number (V_BAD: there is none), rdi moves on
 read_number:

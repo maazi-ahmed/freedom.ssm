@@ -14,7 +14,7 @@ grove_groups    resd 1                  ; experts that share one of the second k
 grove_scale     resd 1                  ;   and what those count
 lim_place       resd LAYERS_MAX         ; where the state of a layer is kept, 1 = the first place, 0 = nowhere
 
-section .text
+section CODE
 
 ; ---- how the parts of a layer are added ----------------------------------------------
 
@@ -110,7 +110,7 @@ f_grok_logits:  dd 0.5773502691896257
 f_grok_embd:    dd 78.38367176906169
 f_grok_kq:      dd 0.08838834764831845
 f_root_half:    dd 0.7071067811865476
-section .text
+section CODE
 
 su_grok:
         KEY_FLT ".logit_scale",                 rc_logit_scale, f_grok_logits

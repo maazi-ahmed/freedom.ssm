@@ -62,7 +62,7 @@ cl_atom         resb VAL_size           ; the mark that was found
 cl_final        resd 1                  ; 1 = nothing follows the text, 2 = and it was cut off
 cl_cut          resd 1                  ; 1 = the last value has no end
 
-section .text
+section CODE
 
 ; ---- marks ---------------------------------------------------------------
 
@@ -833,7 +833,7 @@ type_names:     NAMES   "string", "number", "integer", "boolean", "null", "objec
                         "str", "float", "int", "bool", "dict", "list"
 type_bits:      db      TY_STR, TY_NUM, TY_NUM, TY_BOOL, TY_NULL, TY_OBJ, TY_LIST, \
                         TY_STR, TY_NUM, TY_NUM, TY_BOOL, TY_OBJ, TY_LIST, TY_ALL
-section .text
+section CODE
 
 type_bit:                               ; rsi, rdx = value -> eax = its bit
         mov     ecx, esi
@@ -1434,7 +1434,7 @@ section .rdata
 name_keys:      NAMES   "name", "tool_name", "function", "tool", "function_name", "recipient_name"
 args_keys:      NAMES   "arguments", "parameters", "args", "input", "tool_input"
 id_keys:        NAMES   "id", "tool_call_id", "call_id", "tool_use_id"
-section .text
+section CODE
 
 ; An object at r12 as a call: {"name": "f", "arguments": {"a": 1}}, {"f": {"a": 1}}, also {"function": {"name": ...
 ; -> [cl_name], [cl_args], [cl_id], r12 = behind it, ZF set: it is none, r12 stays
@@ -2180,7 +2180,7 @@ lr_tail         resd 1
 lr_key          resd 1
 lr_plain        resb VAL_size           ; the text with a usual answer
 lr_text         resb VAL_size
-section .text
+section CODE
 
 ; rdi, ecx = part of the text rbx, esi = from here, edx = to here -> eax = its last place there, SF set: nowhere
 last_of:
@@ -2293,7 +2293,7 @@ lit_keep:
 section .rdata
 lit_words:      db 9, "call00001", H_ID, 9, "call00002", H_ID, 8, "zq_first", H_NAME, 9, "zq_second", H_NAME
                 db 5, "zq_ka", H_KEY, 5, "zq_kb", H_KEY, 5, "zq_kc", H_KEY, 5, "zq_kd", H_KEY, 0
-section .text
+section CODE
 
 ; KEEP variable, from, to     keeps this part of the text as a literal
 %macro KEEP 3
@@ -2738,7 +2738,7 @@ section .rdata
 zq_order:       db 0, ZQ_THINK, ZQ_ONE, ZQ_ONE | ZQ_THINK, ZQ_AFTER, ZQ_AFTER | ZQ_THINK, \
                    ZQ_AFTER | ZQ_ONE, ZQ_AFTER | ZQ_ONE | ZQ_THINK, ZQ_NULL, ZQ_NULL | ZQ_ONE, ZQ_NULL | ZQ_AFTER
 zq_order_end:
-section .text
+section CODE
 
 before:                                 ; esi = place in the text rbx -> esi = the one before it that is no white space, al = it
         dec     esi
@@ -3150,7 +3150,7 @@ seen_arena      resb AR_size
 seen_reply      resb AR_size
 seen_texts      resq 3
 seen_lens       resd 4
-section .text
+section CODE
 
 replies_file:
         lea     rdi, [talk_arena]
@@ -3561,7 +3561,7 @@ section .rdata
 format_names:   NAMES   "lead", "call", "last", "name_end", "key", "key_text", "key_raw", "val_end", "rest", \
                         "start", "start_2", "start_3", "start_4"
 shape_names:    NAMES   "first", "late", "next", "end", "open", "text", "raw", "quote", "sep", "close"
-section .text
+section CODE
 
 put_format:                             ; what calls_learn has found, as JSON without the brackets
         SAVE    rbx, r12, r13, r14

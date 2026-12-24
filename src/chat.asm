@@ -50,7 +50,7 @@ turn_since      resq 1                  ; when the prompt began to be read
 rf_at           resq 1
 rf_left         resd 1
 
-section .text
+section CODE
 
 ; ---- errors that do not end the program ------------------------------
 
@@ -82,7 +82,7 @@ section .rdata
 plain_template: db "{%- for m in messages -%}{{- '<|im_start|>' + m.role + '\n' + m.content + '<|im_end|>\n' -}}{%- endfor -%}"
                 db "{%- if add_generation_prompt -%}{{- '<|im_start|>assistant\n' -}}{%- endif -%}"
 plain_end:
-section .text
+section CODE
 
 use_arena:                              ; rdi = arena: empties it and takes it; rdi, rsi, rdx may be lost
         push    rdi
@@ -1355,7 +1355,7 @@ turn_add:
 
 section .bss
 rc_piece        resb 2048
-section .text
+section CODE
 
 ; The tokens in the cache with which the prompt begins do not have to be read again.
 ; The model may have written a text with other tokens than those it is cut into now: as long
@@ -1642,7 +1642,7 @@ rp_len          resd 1
 rp_trim         resd 1                  ; 1 = white space is left out until something else comes
 RP_ROOM         equ 65536
 rp_buf          resb RP_ROOM + 4096
-section .text
+section CODE
 
 ; When the model may not think any longer, the mark that ends its thoughts is written in its place.
 ; -> eax = the next token of that mark, -1: the model has the choice
@@ -2286,7 +2286,7 @@ bare_here:
         ret
 section .rdata
 bare_keys:      NAMES   "name", "type", "function", "tool_name", "arguments", "parameters", "id"
-section .text
+section CODE
 
 ; The next text of the model: rdi, esi.  It goes on to piece_tell as soon as it is clear what it is
 reply_feed:
@@ -2813,7 +2813,7 @@ call_arena      resb AR_size
 id_count        resd 1
 section .rdata
 id_letters:     db "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789Aa"
-section .text
+section CODE
 
 id_new:                                 ; rdi = where to, esi = how many letters: an id nobody else has
         SAVE    rdi, rsi
@@ -2845,7 +2845,7 @@ stop_word       resb VAL_size           ; the one that was found
 stop_hold       resd 1                  ; bytes at the end of rp_buf that can be the beginning of one
 stop_found      resd 1
 stop_cut        resd 1                  ; bytes that have been taken away with it
-section .text
+section CODE
 reply_stops:
         mov     dword [stop_hold], 0
         mov     rax, [rp_stops]
@@ -2957,7 +2957,7 @@ section .bss
         alignb  8
 talk_list       resq 1                  ; LS of the messages
 shown_kind      resd 1                  ; 1 = thoughts are being shown
-section .text
+section CODE
 
 talk_new:                               ; an empty conversation, with the instructions of --system-prompt
         lea     rdi, [talk_arena]

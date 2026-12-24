@@ -10,7 +10,8 @@ SECT_ALIGN      equ 0x1000
 
 section .hdr    progbits start=0 vstart=0
 section .text   progbits follows=.hdr   align=FILE_ALIGN vfollows=.hdr   valign=SECT_ALIGN
-section .rdata  progbits follows=.text  align=FILE_ALIGN vfollows=.text  valign=SECT_ALIGN
+        CODE_SECTIONS
+section .rdata  progbits follows=CODE_LAST align=FILE_ALIGN vfollows=CODE_LAST valign=SECT_ALIGN
 section .data   progbits follows=.rdata align=FILE_ALIGN vfollows=.rdata valign=SECT_ALIGN
 section .bss    nobits   vfollows=.data valign=SECT_ALIGN
 section .mbss   nobits   vfollows=.bss  valign=64       ; what belongs to the model, see load.asm
@@ -30,6 +31,9 @@ mbss_begin:
 
 %define BSS_BYTES       ((bss_end - bss_begin) + (mbss_end - mbss_begin))
 %define UP(x, a)        (((x) + (a) - 1) / (a) * (a))
+; the code are many sections, so its size is no difference of two places in one of them: it is counted from
+; its beginning, which is known (behind the headers, at SECT_ALIGN in memory and 2*FILE_ALIGN in the file)
+%define CODE_IN_FILE    section..rdata.start - 2*FILE_ALIGN
 
 section .hdr
 image_base:                             ; address 0 of the image, wherever it is loaded
@@ -47,7 +51,7 @@ pe_header:
 opt_begin:
         dw      0x020B                  ; PE32+
         db      2, 16
-        dd      UP(text_end - text_begin, FILE_ALIGN)
+        dd      CODE_IN_FILE
         dd      UP(rdata_end - rdata_begin, FILE_ALIGN) + UP(data_end - data_begin, FILE_ALIGN)
         dd      UP(BSS_BYTES, FILE_ALIGN)
         dd      start                   ; entry point
@@ -69,8 +73,8 @@ opt_begin:
         times   14 dd 0, 0
 opt_end:
         db      '.text', 0, 0, 0
-        dd      text_end - text_begin, text_begin
-        dd      UP(text_end - text_begin, FILE_ALIGN), section..text.start
+        dd      text_end - SECT_ALIGN, text_begin
+        dd      CODE_IN_FILE, section..text.start
         dd      0, 0, 0, 0x60000020
         db      '.rdata', 0, 0
         dd      rdata_end - rdata_begin, rdata_begin

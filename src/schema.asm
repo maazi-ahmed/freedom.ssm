@@ -101,7 +101,7 @@ basic_rules:
         BASIC   "date-time-string", '"\"" date-time "\""', "date-time"
         db      0
 
-section .text
+section CODE
 
 ; SC_GET "name"   a member of the schema rbx -> rax, rdx
 %macro SC_GET 1+
@@ -609,7 +609,7 @@ put_between:
 section .rdata
 zeros:          times 24 db "0"
 nines:          times 24 db "9"
-section .text
+section CODE
 
 digits_of:                              ; rax = number, 0 or more, rdi = room for 24 bytes -> rdi = its digits, ecx = how many
         add     rdi, 24
@@ -848,7 +848,7 @@ put_integers:
 section .rdata
 powers:         db "1"
                 times 23 db "0"
-section .text
+section CODE
 
 ; ---- what kind of schema is it? --------------------------------------
 
@@ -1414,7 +1414,7 @@ section .rdata
         align   4, db 0
 .kinds:         dd visit_any, visit_ref, visit_one_of, visit_one_of, visit_all_of, visit_const, visit_enum, visit_null
                 dd visit_boolean, visit_number, visit_integer, visit_string, visit_array, visit_tuple, visit_object
-section .text
+section CODE
 
 ; Each of these: rbx = SV, r12, r13 = SV.pay -> rax, rdx = the name of its rule.  They need not keep rbp and r12-r15
 
@@ -3348,7 +3348,7 @@ json_controls:  db 8, "b", 0, 0
                 db 12, "f", 0, 0
                 db 13, "r", 0, 0
                 dd 0
-section .text
+section CODE
 
 ; [a-z], [^,] or \d -> rax, rdx = a piece of a rule
 pattern_class:
@@ -3703,7 +3703,7 @@ short_classes:
         dd      1, '0' - 1, '9' + 1, 'A' - 1, 'Z' + 1, '_' - 1, '`', '`', 'z' + 1, 0x10FFFF
         db      "S", 3, 0, 0
         dd      1, 8, 14, 31, '!', 0x10FFFF
-section .text
+section CODE
 
 ; ---- the whole ---------------------------------------------------------
 

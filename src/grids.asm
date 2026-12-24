@@ -41,7 +41,7 @@ grid_1          resq 4096               ; the second half: with 1/8 less instead
 grid_3xxs       resd 256
 grid_3s         resd 512
 
-section .text
+section CODE
 
 %macro GRID 6                           ; table, entries, weights in each, bits, their values, words
         lea     rdi, [%1]
@@ -492,4 +492,4 @@ gw_3s:          ; IQ3_S
         dw      0x0E10, 0x0E12, 0x0E1E, 0x0E20, 0x0E2C, 0x0E32, 0x0E42, 0x0E49, 0x0E54, 0x0E63, 0x0E65, 0x0E81
         dw      0x0E84, 0x0E88, 0x0E8E, 0x0E91, 0x0E98, 0x0EA9, 0x0EC2, 0x0EDA, 0x0EDD, 0x0EEB, 0x0F01, 0x0F05
         dw      0x0F0B, 0x0F10, 0x0F28, 0x0F52, 0x0F62, 0x0F82, 0x0F99, 0x0FC0
-section .text
+section CODE

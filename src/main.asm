@@ -10,66 +10,67 @@
         default rel
 
 %define NAME     "freedom.ssm"
-%define VERSION  "0.5"
+%define VERSION  "0.6"
 %define HOME_URL "https://github.com/maazi-ahmed/freedom.ssm"
 
 %include "defs.inc"
 %include "slots.inc"
+%include "parts.inc"
 %ifdef LINUX
 %include "elf64.inc"
-%include "unix.asm"
+        SOURCE  "unix.asm"
 %else
 %include "pe64.inc"
-%include "win64.asm"
+        SOURCE  "win64.asm"
 %endif
-%include "print.asm"
-%include "math.asm"
-%include "sample.asm"
-%include "options.asm"
-%include "gguf.asm"
-%include "split.asm"
-%include "vocab.asm"
-%include "json.asm"
-%include "jinja.asm"
-%include "jfuncs.asm"
-%include "request.asm"
-%include "chat.asm"
-%include "calls.asm"
-%include "grammar.asm"
-%include "schema.asm"
-%include "shapes.asm"
-%include "forms.asm"
-%include "probs.asm"
-%include "kernels.asm"
-%include "grids.asm"
-%include "threads.asm"
-%include "model.asm"
-%include "build.asm"
-%include "arch.asm"
-%include "plan.asm"
-%include "turn.asm"
-%include "mul.asm"
-%include "attn.asm"
-%include "moe.asm"
-%include "recur.asm"
-%include "sparse.asm"
-%include "variants.asm"
-%include "qwen4.asm"
-%include "inkling.asm"
-%include "gemma.asm"
-%include "mla.asm"
-%include "deepseek.asm"
-%include "kimi.asm"
-%include "nemochonk.asm"
-%include "gemma3n.asm"
-%include "mamba.asm"
-%include "engine.asm"
-%include "load.asm"
-%include "http.asm"
-%include "sha256.asm"
-%include "hub.asm"
-%include "server.asm"
-%include "command.asm"
+        SOURCE  "print.asm"
+        SOURCE  "math.asm"
+        SOURCE  "sample.asm"
+        SOURCE  "options.asm"
+        SOURCE  "gguf.asm"
+        SOURCE  "split.asm"
+        SOURCE  "vocab.asm"
+        SOURCE  "json.asm"
+        SOURCE  "jinja.asm"
+        SOURCE  "jfuncs.asm"
+        SOURCE  "request.asm"
+        SOURCE  "chat.asm"
+        SOURCE  "calls.asm"
+        SOURCE  "grammar.asm"
+        SOURCE  "schema.asm"
+        SOURCE  "shapes.asm"
+        SOURCE  "forms.asm"
+        SOURCE  "probs.asm"
+        SOURCE  "kernels.asm"
+        SOURCE  "grids.asm"
+        SOURCE  "threads.asm"
+        SOURCE  "model.asm"
+        SOURCE  "build.asm"
+        SOURCE  "arch.asm"
+        SOURCE  "plan.asm"
+        SOURCE  "turn.asm"
+        SOURCE  "mul.asm"
+        SOURCE  "attn.asm"
+        SOURCE  "moe.asm"
+        SOURCE  "recur.asm"
+        SOURCE  "sparse.asm"
+        SOURCE  "variants.asm"
+        SOURCE  "qwen4.asm"
+        SOURCE  "inkling.asm"
+        SOURCE  "gemma.asm"
+        SOURCE  "mla.asm"
+        SOURCE  "deepseek.asm"
+        SOURCE  "kimi.asm"
+        SOURCE  "nemochonk.asm"
+        SOURCE  "gemma3n.asm"
+        SOURCE  "mamba.asm"
+        SOURCE  "engine.asm"
+        SOURCE  "load.asm"
+        SOURCE  "http.asm"
+        SOURCE  "sha256.asm"
+        SOURCE  "hub.asm"
+        SOURCE  "server.asm"
+        SOURCE  "command.asm"
 
 TOKENS_MAX      equ CTX_MAX
 TIMES_MAX       equ 4096
@@ -90,7 +91,7 @@ bench_times     resd TIMES_MAX          ; microseconds per token, sorted
 line_buf        resb 65536
 tokens          resd TOKENS_MAX
 
-section .text
+section CODE
 
 start:
         and     rsp, -16
@@ -292,7 +293,7 @@ show_speed:                             ; "[24 tokens read, 31.2 per second; 120
 section .rdata
         align   8, db 0
 d_1e6:          dq 1.0e6
-section .text
+section CODE
 
 ; ---- tests and measurements ------------------------------------------
 
@@ -679,10 +680,10 @@ bench_show:                             ; "median 28.1 ms, best 26.9 ms]"; forge
 section .rdata
         align   8, db 0
 d_1e3:          dq 1.0e3
-section .text
+section CODE
 
 ; ---- ends of the sections, for the headers -----------------------------
-section .text
+        CODE_ENDS
 text_end:
 section .rdata
 rdata_end:

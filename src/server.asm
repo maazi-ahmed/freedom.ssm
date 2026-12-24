@@ -91,7 +91,7 @@ rq_budget       resd 1
 rq_number       resd 1                  ; requests so far
 rq_id           resb 32
 
-section .text
+section CODE
 
 ; ---- pieces of answers -------------------------------------------------
 
@@ -632,7 +632,7 @@ state_names:
         STATE_NAME "done"
         STATE_NAME "failed"
         STATE_NAME "stopped"
-section .text
+section CODE
 
 h_props:                                ; GET /props
         call    need_model
@@ -1547,7 +1547,7 @@ endstruc
 section .bss
         alignb  8
 fm_now          resb FM_size
-section .text
+section CODE
 
 found_next:                             ; r12 = item of the list, r13d = how many are left -> [fm_now], ZF set: no more
 .next:
@@ -2855,7 +2855,7 @@ reply_finish:                           ; the end of a stream, or the whole answ
 section .rdata
         align   8, db 0
 no_answer:      dq 0, 0, 0
-section .text
+section CODE
 
 ; ---- the server --------------------------------------------------------
 

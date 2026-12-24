@@ -10,7 +10,7 @@ kda_size        resd 1                  ; floats of a head,
 kda_heads       resd 1                  ;   and how many there are
 kda_floor       resd 1                  ; 0, or the lowest logarithm of what stays of a state
 
-section .text
+section CODE
 
 su_bailingmoe3:
         call    su_glm4                 ; files that see pictures rotate in another way

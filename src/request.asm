@@ -6,7 +6,7 @@ section .bss
         alignb  8
 opt_choose      resq 1                  ; --sample-test
 
-section .text
+section CODE
 
 as_float:                               ; rax, rdx = value -> xmm0, ZF set: it is no number
         cmp     eax, V_FLOAT

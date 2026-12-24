@@ -295,7 +295,7 @@ f_1p4:          dd 1.4
 f_0p1:          dd 0.1
 f_ln2:          dd 0.6931471805599453
 
-section .text
+section CODE
 
 ; ---- reading settings ----------------------------------------------------------
 
@@ -999,7 +999,7 @@ act_names:                              ; .hidden_activation
         ACT_NAME ACT_SILU,     "swish"
         ACT_NAME ACT_RELU,     "relu"
         db      0, 0
-section .text
+section CODE
 act_named:                              ; the activation of the file, if it names one
         LSTR    rdi, esi, ".hidden_activation"
         call    kv_arch

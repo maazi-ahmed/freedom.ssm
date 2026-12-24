@@ -8,7 +8,7 @@ cpu_level       resd 1                  ; 1 = SSSE3, 2 = AVX2
 panel_rows      resd 1                  ; rows in a panel, as many as floats in a vector
 opt_cpu         resq 1                  ; --cpu
 
-section .text
+section CODE
 
 ; ---- processor -------------------------------------------------------
 
@@ -157,4 +157,4 @@ count_weights:                          ; -> rax = how many numbers the model co
 section .rdata
         align   8, db 0
 d_1e9:          dq 1.0e9
-section .text
+section CODE

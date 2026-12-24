@@ -14,7 +14,7 @@ section .mbss
 gdp_heads       resd 1
 gdp_floor       resd 1                  ; the lowest logarithm of what stays of a state, 0 = there is none
 
-section .text
+section CODE
 
 su_nemochonk:
         call    recur_settings
@@ -509,4 +509,4 @@ section .rdata
         align   4, db 0
 f_root_128th:   dd 0.08838834764831845
 f_128th:        dd 0.0078125
-section .text
+section CODE
