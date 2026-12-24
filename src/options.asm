@@ -310,7 +310,7 @@ word_table:
 
 help_text:
 first_device:   db "0", 0
-        db NAME, " ", VERSION, " - runs language models from GGUF files on the processor.", 10
+        db NAME, " ", VERSION, " - runs language models from GGUF files, on processors and graphics processors.", 10
         db "Written from scratch in x86-64 assembly.  ", HOME_URL, 10, 10
         db "  freedom                                opens the chat page; choose and download a model there", 10
         db "  freedom run                            the same in this window", 10
@@ -379,6 +379,11 @@ first_device:   db "0", 0
         db "       --prompt-share N       tokens of new prompts in a batch while others write (a quarter of -b)", 10
         db "  -cram, --cache-ram N        MB for conversations that are put aside (an eighth of the memory; 0 = none)", 10
         db "       --slot-save-path DIR   lets programs save conversations there", 10, 10
+        db "Graphics processors (Vulkan)", 10
+        db "  -ngl, --gpu-layers N        layers they calculate (as many as fit; 0 = none)", 10
+        db "  -dev, --device 0,1          which ones, see freedom devices; none = only the processor", 10
+        db "       --gpu-memory N         MiB of each one, the most that is taken (all that is free)", 10
+        db "       --no-coopmat           without their matrix units", 10, 10
         db "Several computers: the layers of one model, spread over a network (IPv4 addresses; nothing is encrypted)", 10
         db "  freedom worker [--host A] [--port N] [--key K] [-m FILE|DIR] [-ngl N] [-t N]", 10
         db "                              runs layers for a main program (127.0.0.1:50052); -m: a copy of the model", 10

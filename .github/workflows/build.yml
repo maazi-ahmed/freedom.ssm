@@ -99,6 +99,23 @@ jobs:
           path: bin/freedom
           if-no-files-found: error
 
+  matrix-units:                         # lavapipe has them in newer versions than the one of Ubuntu
+    needs: linux
+    runs-on: ubuntu-latest
+    container: fedora:latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: dnf install -y -q python3-numpy vulkan-loader mesa-vulkan-drivers vulkan-validation-layers
+      - uses: actions/download-artifact@v6
+        with:
+          name: freedom-linux-x64
+          path: bin
+      - name: Layers on a graphics processor with matrix units
+        run: |
+          chmod +x bin/freedom
+          bin/freedom devices
+          VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation python3 tests/gpu.py bin/freedom types --tiles
+
   linux-arm64:
     needs: linux
     runs-on: ubuntu-24.04-arm

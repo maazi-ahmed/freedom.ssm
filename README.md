@@ -110,7 +110,11 @@ The thoughts of models that think are in `reasoning_content`, apart from the ans
 
 ## Graphics processors
 
-On Windows and Linux the layers of many models can be calculated by graphics processors, through Vulkan 1.2. The program looks for one with memory of its own by itself and gives it as many layers as fit. `freedom devices` shows which ones there are, `-dev 0,1` chooses, `-ngl 20` says how many layers, `-dev none` uses the processor only.
+On Windows and Linux the layers of many models can be calculated by graphics processors, through Vulkan 1.2. The program looks for one with memory of its own by itself and gives it as many layers as fit. `freedom devices` shows which ones there are, `-dev 0,1` chooses, `-ngl 20` says how many layers, `-dev none` uses the processor only, and `--gpu-memory 6000` takes at most so many MiB of each one. Several of them share the layers of a model.
+
+Where the driver offers them (`VK_KHR_cooperative_matrix`; `freedom devices` then says "matrix units"), long prompts are read with the matrix units of the device. These calculate with floats of 16 bits, so scores differ from those of the processor by about a thousandth; `--no-coopmat` does without them.
+
+What has been tested: a graphics processor of Intel, and a driver that plays one on the processor (lavapipe), also for the matrix units. Results from cards of NVIDIA and AMD are welcome as an issue.
 
 On Linux this needs the library `libvulkan.so.1` and a driver:
 

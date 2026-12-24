@@ -1234,6 +1234,10 @@ command_devices:
         jne     .own
         PRINT   " (the memory of the computer)"
 .own:
+        cmp     dword [r12+GD.coop], 0
+        je      .plain
+        PRINT   ", matrix units"
+.plain:
         cmp     dword [r12+GD.usable], 0
         jne     .next
         PRINT   ": its driver is too old for this program"

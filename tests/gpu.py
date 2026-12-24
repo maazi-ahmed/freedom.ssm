@@ -2,10 +2,11 @@
 """Layers on graphics processors: do they calculate what the processor calculates?
 
     python tests/gpu.py PROGRAM MODEL [--device 0] [--none]       a real model: texts, scores, the server
-    python tests/gpu.py PROGRAM types [--device 0]                small models of all types of weights (needs numpy)
+    python tests/gpu.py PROGRAM types [--device 0] [--tiles]      small models of all types of weights (needs numpy)
 
 MODEL is a file, or what `freedom run` takes.  A driver that calculates on the processor will do: lavapipe, the
-package mesa-vulkan-drivers.  --none: this computer has no Vulkan, and everything must work without it."""
+package mesa-vulkan-drivers.  --none: this computer has no Vulkan, and everything must work without it.
+--tiles: the device has matrix units, and they are to be used for these short texts, too."""
 import argparse
 import array
 import concurrent.futures
@@ -144,9 +145,14 @@ def main():
     args.add_argument("model")
     args.add_argument("--device", default="0")
     args.add_argument("--none", action="store_true")
+    args.add_argument("--tiles", action="store_true")
     args = args.parse_args()
     program = os.path.abspath(args.program)
     there = ["-ngl", "99", "-dev", args.device]
+    if args.tiles:
+        out = run(program, "devices")[1]
+        check("matrix units", re.search(rf"(?m)^{args.device}: .*matrix units", out), out)
+        there += ["--tiles-from", "4"]
     if args.model == "types":
         types(program, there)
     else:
