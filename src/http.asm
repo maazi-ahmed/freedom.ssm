@@ -1276,6 +1276,7 @@ connection:                             ; a thread begins here, rcx = the socket
         jle     .hang_up
         dec     r12d
         jnz     .drain
+        jmp     .hang_up
 .refuse:
         mov     dword [rbx+CN.unread], 1
         VTEXT   '{"error":{"code":503,"message":"too many connections at once, try again","type":"unavailable_error"}}'
