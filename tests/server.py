@@ -1489,6 +1489,110 @@ def tapes():
         check('the program did not end', s.end(), s.log[-900:])
 
 
+def guesses():
+    """Speculative decoding: the replies are the same as without, whoever guesses, and however bad the guesses are."""
+    folder = WORK / 'guesses'
+    folder.mkdir()
+    big = models.model(3, embd=128, layers=3, context=4096)
+    (folder / 'large.gguf').write_bytes(big)
+    (folder / 'other.gguf').write_bytes(models.model(4))
+    (folder / 'window.gguf').write_bytes(models.model(6))
+    # one that repeats itself: every token has a favourite follower
+    (folder / 'strange.gguf').write_bytes(models.model(3, more={'tokenizer.ggml.tokens': [f'x{i}' for i in range(models.WORDS)]}))
+    text = ' '.join(f'w{300 + i % 13}' for i in range(60))
+    think = {'chat_template_kwargs': {'enable_thinking': False}}
+    asks = [('/completion', {'prompt': text, 'n_predict': 90, 'temperature': 0, 'ignore_eos': True, 'n_probs': 2}),
+            ('/completion', {'prompt': 'w301', 'n_predict': 120, 'temperature': 0.3, 'seed': 5, 'ignore_eos': True, 'repeat_penalty': 1.3, 'repeat_last_n': 7}),
+            ('/completion', {'prompt': text[:90], 'n_predict': 60, 'temperature': 1.2, 'seed': 6, 'ignore_eos': True, 'dry_multiplier': 0.7}),            # (mirostat has hard limits: the last digits of the scores can decide there)
+            ('/completion', {'prompt': text, 'n_predict': 40, 'temperature': 0, 'grammar': 'root ::= ("w3" [0-9] [0-9] " "?)+'}),
+            ('/v1/chat/completions', {'messages': [{'role': 'user', 'content': text}], 'max_tokens': 60, 'temperature': 0, 'n': 2, **think}),
+            ('/v1/chat/completions', {'messages': [{'role': 'user', 'content': 'w400'}], 'max_tokens': 80, 'temperature': 0, 'stop': ['w33', 'w41', 'w5'], **think}),
+            ('/completion', {'prompt': [1] + [310, 311, 312] * 40, 'n_predict': 300, 'temperature': 0, 'ignore_eos': True})]
+    counts = ('timings', 'id_slot', 'tokens_cached', 'created', 'id', 'generation_settings', 'prompt_tokens_details')
+
+    def heart(a):
+        if isinstance(a, dict):
+            return {k: heart(v) for k, v in a.items() if k not in counts}
+        return [heart(x) for x in a] if isinstance(a, list) else a
+
+    def same(a, b):                             # the last digits depend on how many tokens are calculated together
+        if isinstance(a, float) and isinstance(b, float):
+            return abs(a - b) < 1e-2
+        if isinstance(a, dict) and isinstance(b, dict):
+            return a.keys() == b.keys() and all(same(a[k], b[k]) for k in a)
+        if isinstance(a, list) and isinstance(b, list):
+            return len(a) == len(b) and all(map(same, a, b))
+        return a == b
+
+    def differ(a, b):
+        if not isinstance(a, dict):
+            return a
+        return {k: [(i, x, y) for i, (x, y) in enumerate(zip(a.get(k), b.get(k))) if x != y][:2] if isinstance(a.get(k), (list, str)) and isinstance(b.get(k), (list, str))
+                and len(a[k]) == len(b[k]) else (a.get(k), b.get(k)) for k in {*a, *b} if a.get(k) != b.get(k)}
+    s = Server(folder, 'large', '-c', 2048, '-np', 1)
+    try:
+        want = [heart(s.post(p, **b)[1]) for p, b in asks]
+    finally:
+        s.end()
+    for args, good in ((['--spec-type', 'ngram-simple', '--spec-ngram-size-n', 3], None), (['--spec-type', 'ngram-map-k', '--spec-ngram-size-n', 2, '--spec-ngram-min-hits', 2, '-b', 16], None),
+                       (['--spec-type', 'ngram-map-k4v', '--spec-ngram-size-n', 2, '--spec-ngram-size-m', 9], None), (['--spec-type', 'ngram-cache', '--draft-max', 7], None),
+                       (['--spec-type', 'ngram-mod,ngram-cache', '--spec-ngram-mod-n-match', 4, '--spec-ngram-mod-n-min', 5], None),
+                       (['-md', 'large', '--draft-max', 6], 0.99), (['-md', 'other', '--draft-max', 5, '--draft-p-min', 0.01], None),
+                       (['-md', 'large', '--draft-max', 16, '--spec-type', 'ngram-simple,draft-simple', '--spec-ngram-size-n', 6], 0.3)):
+        s = Server(folder, 'large', '-c', 8192, '-np', 4, *args)
+        try:
+            name = ' '.join(map(str, args[:2]))
+            drafted = right = 0
+            sure = [0, 0]                       # the same of the replies where the best token is always taken
+            for turn in range(2):
+                got = {}
+
+                def one(k):
+                    p, b = asks[k % len(asks)]
+                    if k >= len(asks) and p == '/completion':
+                        e, _ = s.events(p, **b)
+                        got[k] = {**heart(e[-1]), 'content': ''.join(x['content'] for x in e), 'tokens': []}
+                        if 'n_probs' in b:
+                            got[k]['completion_probabilities'] = [y for x in e for y in x.get('completion_probabilities', [])]
+                        a = e[-1]
+                    else:
+                        a = s.post(p, **b)[1]
+                        got[k] = heart(a)
+                    t = a.get('timings', {})
+                    if k % len(asks) in (0, 4, 6):
+                        sure[0] += t.get('draft_n_accepted', 0)
+                        sure[1] += t.get('draft_n', 0)
+                    return t
+                times = []
+                side_by_side(lambda k: times.append(one(k)), range(len(asks) * 2), 1 + 5 * turn)
+                for k in range(len(asks) * 2):
+                    check(f'{name}: reply {k} is the same, turn {turn}', same(heart(got.get(k)), want[k % len(asks)]), differ(got.get(k), want[k % len(asks)]))
+                drafted += sum(t.get('draft_n', 0) for t in times)
+                right += sum(t.get('draft_n_accepted', 0) for t in times)
+            check(f'{name}: there were guesses', drafted > 50 and right <= drafted and (good is None or sure[0] / sure[1] > good), (right, drafted, sure))
+            m = s.ask('GET', '/metrics')[2].decode()
+            n = [float(re.search(rf'^llamacpp:spec_decode_num_{k}_tokens_total(?:\{{.*\}})? (\S+)', m, re.M)[1]) for k in ('draft', 'accepted')]
+            check(f'{name}: they are counted', n[0] >= drafted and n[1] >= right and s.get('/slots')[0]['speculative'], (n, drafted, right))
+            a = s.post('/completion', **asks[0][1], **{'speculative.n_max': 0, 'speculative.type': 'none'})[1]
+            check(f'{name}: not for this request', same(heart(a), want[0]) and 'draft_n' not in a['timings'], a)
+            if 'other' in args:                 # another large model: the small one goes with it, or does not fit
+                a = s.post('/completion', prompt='w300', n_predict=30, temperature=0, model='window', ignore_eos=True)[1]
+                check('with another model', a['timings'].get('draft_n', 0) > 5, a['timings'])
+                status, a = s.post('/completion', prompt='x300', n_predict=30, temperature=0, model='strange', ignore_eos=True)
+                check('it does not fit', status == 200 and 'draft_n' not in a['timings'] and b'not that of the large one' in bytes(s.log), a)
+                check('and the first again', heart(s.post('/completion', model='large', **{**asks[0][1]})[1])['content'] == want[0]['content'])
+        finally:
+            check('the program did not end', s.end(), s.log[-900:])
+    for args, words in ((('--spec-type', 'magic'), '--spec-type knows'), (('--spec-type', 'draft-simple'), 'needs a small model'), (('-md', 'nobody'), 'there is no model file'),
+                        (('-md', 'strange'), 'not that of the large one')):
+        code, _, err = run(folder, 'run', 'large', '-p', 'w300', '-n', 4, *args)
+        check(f'refused: {words}', code == 1 and words in err, err)
+    plain = run(folder, 'run', 'large', '-p', text, '-n', 60, '--temp', 0)[1]
+    for args in (('-md', 'large'), ('--spec-type', 'ngram-cache')):
+        code, out, err = run(folder, 'run', 'large', '-p', text, '-n', 60, '--temp', 0, *args)
+        check('in the terminal', code == 0 and out == plain and 'guesses were right' in err, (out, plain, err))
+
+
 def with_key():
     s = Server(WORK / 'files', 'a', '--api-key', 'one,two', '--host', '127.0.0.1')
     try:
@@ -1603,7 +1707,7 @@ def manager():
 if __name__ == '__main__':
     start = time.time()
     try:
-        steps = {'downloads': downloads, 'terminal': terminal, 'interface': interface, 'apis': apis, 'vectors': vectors, 'extras': extras, 'turns': taking_turns, 'together': together, 'choices': choices, 'tapes': tapes, 'with_key': with_key, 'manager': manager}
+        steps = {'downloads': downloads, 'terminal': terminal, 'interface': interface, 'apis': apis, 'vectors': vectors, 'extras': extras, 'turns': taking_turns, 'together': together, 'choices': choices, 'tapes': tapes, 'guesses': guesses, 'with_key': with_key, 'manager': manager}
         if {'interface', 'apis', 'with_key'} & set(sys.argv):
             terminal()
         for name, step in steps.items():

@@ -1731,6 +1731,10 @@ turn_run:
         mov     dword [tokens], 0
         inc     dword [turn_count]
 .some:
+        cmp     dword [serving], 0
+        jne     .choose
+        call    spec_begin
+.choose:
         call    region_choose
         call    many_load
         call    reuse_cache

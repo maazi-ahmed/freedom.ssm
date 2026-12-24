@@ -69,13 +69,16 @@ su_kimi_k3:
         lea     rdx, [model_slots + G_OUT_NORM]
         jmp     kimi3_read
 
-shape_kimi3:
+routed_names:                           ; r15 = layer: these matrices have another name in some files
         lea     rsi, [r15+S_ROUTED_DOWN]
         lea     rdi, [r15+S_LAT_DOWN]
-        call    .move
+        call    shape_kimi3.move
         lea     rsi, [r15+S_ROUTED_UP]
         lea     rdi, [r15+S_LAT_UP]
-        call    .move
+        jmp     shape_kimi3.move
+
+shape_kimi3:
+        call    routed_names
         mov     dword [r15+LY.block], 0
         mov     dword [r15+LY.follows], 0
         call    shape_kda

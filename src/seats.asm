@@ -34,7 +34,9 @@ struc SEAT                              ; a reply
   .vars         resq 1                  ; what belongs to it, while another one has the engine
   .region       resq 1                  ; RG, 0 = none yet
   .scores       resq 1                  ; memory for scores that must outlast the next batch
-  .scores_n     resd 1
+  .scores_n     resd 1                  ;   its bytes,
+                resd 1
+  .logits       resq 1                  ;   and the place in it that comes next
                 alignb 8
 endstruc
 
@@ -93,6 +95,7 @@ seat_parts:
         PART    stop_flag, stop_flag + 4
         PART    steer_wish, steer_wish + 4
         PART    rq_echo, rq_many_end
+        PART    spec_vars, spec_vars_end
         dd      0
 
 section CODE
@@ -131,12 +134,42 @@ seats_context:                          ; edi = tokens of the context -> eax = t
 .ret:
         ret
 
+ECHO_SCORES     equ 8                   ; for "echo" with probabilities: the prompt is read faster when more scores fit in
+ECHO_BYTES      equ 64 << 20            ;   but not at any price
+
 seats_before:                           ; before the memory for the model is shared out
+        SAVE    rbx
+        call    spec_columns
+        mov     ebx, eax
         cmp     dword [serving], 0
-        je      seats_want.ret
+        jne     .server
+        mov     [draft_scores], ebx
+        cmp     ebx, 1
+        je      .ret
+        mov     [logit_cols], ebx
+        jmp     .ret
+.server:
         call    seats_want
-        imul    eax, [draft_scores]
+        mov     r8d, eax
+        mov     eax, [hp_vocab]
+        shl     rax, 2
+        imul    rax, r8
+        mov     rcx, rax                ; bytes of a score for everybody
+        mov     eax, ECHO_BYTES
+        xor     edx, edx
+        div     rcx
+        mov     ecx, ECHO_SCORES
+        cmp     eax, ecx
+        cmova   eax, ecx
+        cmp     eax, [n_batch]
+        cmova   eax, [n_batch]
+        cmp     eax, ebx
+        cmovb   eax, ebx
+        mov     [draft_scores], eax
+        imul    eax, r8d
         mov     [logit_cols], eax
+.ret:
+        RESTORE rbx
         ret
 
 seats_after:                            ; and behind that
@@ -242,6 +275,7 @@ seat_take:                              ; a reply comes in -> rax = its SEAT; wi
 .found:
         mov     qword [rbx+SEAT.region], 0
         mov     dword [rbx+SEAT.shared], 0
+        mov     qword [rbx+SEAT.logits], 0
         mov     dword [rbx+SEAT.state], SS_WORKS
         call    door_open
         mov     rdi, rbx
@@ -343,7 +377,7 @@ seat_enter:                             ; rdi = a reply: it takes the engine
         pop     rdi
 seat_exchange:                          ; ... has it: its variables come to their places
         mov     [seat_now], rdi
-        mov     rax, [rdi+SEAT.scores]
+        mov     rax, [rdi+SEAT.logits]
         cmp     dword [rdi+SEAT.shared], 0
         je      .own_scores
         mov     rax, [rdi+SEAT.run+RUN.scores]
@@ -454,13 +488,16 @@ seat_ring:                              ; rdx = a reply that waits: it looks aga
 seat_away:
         SAVE    rbx
         mov     rbx, [seat_now]
+        mov     rax, [logits]
+        mov     [rbx+SEAT.logits], rax
         cmp     dword [rbx+SEAT.shared], 0
         je      .kept
         cmp     qword [rbx+SEAT.region], 0
         je      .kept
-        mov     eax, [hp_vocab]         ; the next batch writes over the scores
+        mov     eax, [bufs + B_L*BF_size + BF.stride]
+        imul    eax, [draft_scores]     ; the next batch writes over the scores
         cmp     [rbx+SEAT.scores_n], eax
-        je      .room
+        jae     .room
         push    rax
         mov     rdi, [rbx+SEAT.scores]
         test    rdi, rdi
@@ -468,15 +505,18 @@ seat_away:
         call    plat_free
 .new:
         mov     rdi, [rsp]
-        shl     rdi, 2
         call    plat_alloc
         mov     [rbx+SEAT.scores], rax
         pop     rax
         mov     [rbx+SEAT.scores_n], eax
 .room:
         mov     rdi, [rbx+SEAT.scores]
-        mov     rsi, [rbx+SEAT.run+RUN.scores]
-        mov     ecx, eax
+        mov     [rbx+SEAT.logits], rdi
+        mov     rsi, [logits]           ; from the one that is used now on
+        mov     ecx, [spec_left]
+        inc     ecx
+        imul    ecx, [bufs + B_L*BF_size + BF.stride]
+        shr     ecx, 2
         rep     movsd
         mov     dword [rbx+SEAT.shared], 0
 .kept:

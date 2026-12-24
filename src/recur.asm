@@ -26,6 +26,7 @@ rc_state        resd 1                  ; size of a state, or of a head
 rc_rank         resd 1                  ; heads of values, or floats of the time step
 rc_group        resd 1                  ; heads of keys, or groups
 rc_every        resd 1                  ; every n-th layer looks at all tokens
+rc_delta_eps    resd 1                  ; for the length of its queries and keys, 0 = as for all norms
 rc_delta_act    resd 1                  ; what the gates of a delta net go through
         alignb  8
 rc_recur_kv     resq 1                  ; or the model file says it for every layer
@@ -633,6 +634,8 @@ attn_conv:                              ; esi = input, edx = result: the part of
 
 ; ---- the gated delta net (Qwen 3.5, Qwen3-Next) ----------------------------------------
 
+su_clover:                              ; the same with a number of its own
+        SETF    rc_delta_eps, f_1e_6
 su_qwen35:
         or      dword [rc_flags], F_QGATE
         mov     dword [rc_delta_act], ACT_SILU
@@ -848,6 +851,10 @@ attn_delta:                             ; esi = input, edx = result
         call    e_norm
         cvtsi2ss xmm1, ebx
         movss   xmm0, [rax+OP.f]
+        cmp     dword [rc_delta_eps], 0
+        je      .usual_eps
+        movss   xmm0, [rc_delta_eps]
+.usual_eps:
         divss   xmm0, xmm1
         movss   [rax+OP.f], xmm0
         mov     r12d, ebx

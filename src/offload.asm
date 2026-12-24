@@ -431,8 +431,12 @@ g2_rope:
         ret
 
 g2_store:
+        mov     rax, [r15+OP.p]
+        mov     ecx, [rax+LY.same]      ; keys that are values, too, and cells made of several tokens
+        or      ecx, [rax+LY.ratio]
+        jnz     g2_bad
         SAVE    rbx, r12
-        mov     r12, [r15+OP.p]
+        mov     r12, rax
         mov     eax, SY_KEYS
         mov     esi, [r15+OP.to]
         mov     edx, [r12+LY.hkp]
@@ -508,6 +512,9 @@ g2_attn:
         or      eax, [r15+OP.j]
         or      eax, [rc_alibi]
         or      eax, [r12+LY.block]
+        or      eax, [r12+LY.picks]
+        or      eax, [r12+LY.same]
+        or      eax, [r12+LY.ratio]
         jnz     .bad
         cmp     dword [rc_both], BOTH_NONE
         jne     .bad

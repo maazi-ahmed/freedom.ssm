@@ -23,6 +23,8 @@ idx_at          resd 1                  ; where the small queries go; the key an
 idx_runs        resd 1                  ; where the chosen places go
 idx_tokens      resd 1                  ; 1 = single tokens are chosen, 2 = blocks with weights for their tokens,
 idx_eps         resd 1                  ;   and the epsilon of the norms of small keys and queries
+idx_pools       resd 1                  ; 1 = the block of a token itself is never whole, and the keys of blocks are made of
+                                        ;   other numbers than those of tokens (Hunyuan 4 Flash)
 idx_best        resd 1                  ; 1 = a block counts as much as its best token, see minimax.asm
 idx_turn        resd 1                  ; the first float of them that rotates
 idx_block       resd 1                  ; tokens of a block, when the layers do not differ
@@ -93,6 +95,8 @@ blocks_shape:                           ; r15 = a layer with caches, r14d = its 
         jnz     not_supported
         test    eax, eax
         jz      not_supported
+        sub     eax, [idx_pools]        ; (the one that is always there counts, too)
+        jz      not_supported
         mov     [r15+LY.block], ecx
         mov     [r15+LY.blocks], eax
         call    .sizes
@@ -147,6 +151,8 @@ blocks_in:                              ; two more matrices for the input of att
         GSLOT   S_IDX_K, esi, [idx_size]
         ret
 .tokens:
+        cmp     dword [idx_pools], 0
+        jne     .pools
         IDX_KEY esi
         GSLOT   S_IDX_KA, esi, [idx_size]
         IDX_KEY esi
@@ -158,7 +164,16 @@ blocks_in:                              ; two more matrices for the input of att
         GSLOT   S_IDXC_GATE, esi, [idx_size]
 .ret:
         ret
+.pools:                                 ; the keys behind all the others
+        call    idx_weights
+        add     esi, [idx_size]
+        GSLOT   S_IDX_KA, esi, [idx_size]
+        IDX_KEY esi
+        add     esi, [idx_size]
+        GSLOT   S_IDX_PROJ, esi, [idx_heads]
+        ret
 .all:
+        UNUSED S_IDXC_NORM, S_IDXC_VALUE
         UNUSED S_IDX_Q, S_IDX_K, S_IDX_Q_NORM, S_IDX_K_NORM, S_IDX_KA, S_IDX_QB, S_IDX_SSMAX, S_IDX_PROJ, S_IDXC_GATE, S_IDXC_APE
         ret
 
@@ -210,7 +225,39 @@ blocks_keep:                            ; what later tokens need
         call    blocks_choose.turn
         lea     rdi, [b_keep_keys]
         jmp     .keep
+.pools:                                 ; made from the normed key: what a block has a mean of, and how much it counts
+        SAVE    rbx
+        call    idx_weights
+        add     esi, [idx_size]
+        mov     ebx, esi
+        lea     rdi, [r15+S_IDX_K_NORM]
+        cmp     qword [rdi+SL.w], 0
+        je      slot_missing
+        mov     edx, esi
+        mov     ecx, [idx_size]
+        xor     r8d, r8d
+        xor     r9d, r9d
+        call    e_norm
+        mov     esi, ebx
+        mov     edx, [idx_size]
+        call    g_begin
+        IDX_KEY esi
+        GSLOT   S_IDXC_VALUE, esi, [idx_size]
+        call    idx_weights
+        GSLOT   S_IDXC_GATE, esi, [idx_size]
+        call    g_run
+        lea     rdi, [r15+S_IDXC_NORM]
+        cmp     qword [rdi+SL.w], 0
+        je      slot_missing
+        mov     rdi, [rdi+SL.w]
+        mov     esi, [idx_size]
+        call    vec_data
+        mov     [r15+LY.pool_norm], rax
+        RESTORE rbx
+        jmp     .weights
 .tokens:
+        cmp     dword [idx_pools], 0
+        jne     .pools
         IDX_KEY edx
         lea     rdi, [r15+S_IDX_K_NORM]
         mov     esi, edx
@@ -223,6 +270,7 @@ blocks_keep:                            ; what later tokens need
         lea     rdi, [b_keep_keys]
         cmp     dword [idx_tokens], 2
         jne     .keep
+.weights:
         lea     rdi, [r15+S_IDXC_APE]
         cmp     qword [rdi+SL.w], 0
         je      slot_missing
@@ -551,6 +599,25 @@ b_pool_weights:
         inc     ecx
         cmp     ecx, [r15+OP.n]
         jb      .divide
+        mov     rdx, [r14+LY.pool_norm]
+        test    rdx, rdx
+        jz      .ready
+        mov     rdi, r13                ; a norm, and the rotation of its first token
+        mov     rsi, r13
+        mov     ecx, [r15+OP.n]
+        movss   xmm0, [rc_eps]
+        call    [k_rmsnorm]
+        mov     rdi, [idx_rope]
+        mov     esi, r12d
+        imul    esi, [r14+LY.block]
+        mov     rdx, [scr_base]
+        call    rope_row
+        mov     eax, [idx_turn]
+        lea     rdi, [r13+rax*4]
+        mov     rsi, [scr_base]
+        mov     r8, [idx_rope]
+        call    rope_turn
+.ready:
         inc     r12d
         jmp     .block
 .keep:                                  ; the block that goes on: keys and numbers of its new tokens are kept
@@ -651,7 +718,9 @@ c_choose:
         div     dword [rbp+LY.ratio]    ; cells made of so many tokens
         xor     edx, edx
 .blocks:
+        sub     eax, [idx_pools]
         div     dword [rbp+LY.block]    ; whole blocks, and tokens after them
+        add     edx, [idx_pools]
         cmp     eax, [rbp+LY.blocks]
         ja      .choose
         imul    eax, [rbp+LY.block]

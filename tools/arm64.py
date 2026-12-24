@@ -14,7 +14,7 @@
 #   flags       kept as after an ARM comparison: C is the opposite of the carry of x86.  Most flags
 #               are never looked at; which ones are is found out first (class Flags).
 #   memory      a store of x86 is seen by other threads in the order of the program, one of ARM is not.
-#               In the files where threads meet (STRICT), barriers keep that order.
+#               In the files where threads meet (strict_parts), barriers keep that order.
 #   addresses   the source holds 32-bit offsets of code and data in its tables.  The program is
 #               assembled twice, the second time with the sections moved: what differs is an offset.
 # ======================================================================
@@ -37,7 +37,7 @@ import arm64_enc as E
 PAGE = 0x10000                          # segments fit pages of 4, 16 and 64 KB
 SIGNAL_STACK = 0x10000                  # for the first thread; the others have it below their stack
 THREAD_SIGNALS = 0x1E0000               # how far below the top of the stack of a thread that is
-STRICT = ("pool_run", "desk_take", "serve", "hub_init", "plat_thread", "plat_exit")     # a label of each file
+STRICT = ("pool_run", "desk_take", "serve", "hub_init", "plat_thread", "plat_exit")     # a label of each file that surely is one
 
 # ---- registers -------------------------------------------------------
 
@@ -323,9 +323,11 @@ class Program:
         return found
 
     def strict_parts(self, code):
-        """The sections of code where the order of loads and stores is kept"""
+        """The sections of code (one for each file) where the order of loads and stores is kept: those above, and all that
+        lock something.  A lone "lock xadd" only takes the next chunk of a job, and says nothing about other data"""
         starts = sorted(code)
-        found = []
+        locks = [i.address for i in self.insns if i.mnemonic.startswith("lock ") and i.mnemonic != "lock xadd"]
+        found = [(a, a + stop - start) for a, start, stop in starts if any(a <= at < a + stop - start for at in locks)]
         for name in STRICT:
             address = self.labels[name]
             found.append(next((a, a + stop - start) for a, start, stop in starts if a <= address < a + stop - start))
@@ -438,7 +440,9 @@ class Translator:
         if mem.segment:
             raise SystemExit(f"a segment register at {ins.address:#x}")
         if mem.base == X.X86_REG_RIP:
-            self.address_of(rd, Program.target(ins, mem))
+            target = Program.target(ins, mem)
+            name = next((n for n in ("c_main", "c_thread") if self.labels[n] == target), None)
+            self.address_of(rd, "from c " + name if name else target)
             return
         base = GPR[mem.base] if mem.base else None
         index = GPR[mem.index] if mem.index else None
@@ -607,9 +611,9 @@ class Translator:
         e, to = self.emit, self.to
         flush = E.mrs(T0, E.SYS_FPCR), E.orr_imm(T0, T0, 1 << 24), E.msr(E.SYS_FPCR, T0)    # denormals count as 0
 
-        self.label("entry")             # the kernel begins here; sp = the arguments
+        self.label("entry")             # the kernel begins here, or the loader of the system; sp = the arguments
         to("image", 0, BASE)
-        e(E.mov_sp(RSP, E.SP))
+        e(E.mov_sp(RSP, E.SP), E.mov_reg(RDX, 0))
         self.address_of(T0, self.signal_stack)
         e(E.mov_sp(E.SP, T0), *flush)
         to("b", "unix_start")
@@ -618,6 +622,7 @@ class Translator:
         # kernel has kept all registers in front of sp and brings them back
         for name in ("on_crash", "on_ctrl_c"):
             self.label("signal " + name)
+            to("image", 0, BASE)                            # (a library may have been at work)
             e(E.mov_reg(RDI, 0), E.mov_reg(RSI, 1), E.mov_sp(RSP, E.SP))
             e(E.sub_imm(E.SP, E.SP, 4, 12))                 # room for the function, below it for another signal
             e(E.str_pre(E.LR, RSP, -16), E.adr(T0, 12), E.str_pre(T0, RSP, -8))
@@ -635,6 +640,8 @@ class Translator:
         to("cond", "syscall sigaction", E.EQ)
         e(E.subs_imm(E.XZR, 8, 16, 12, 0))
         to("cond", "syscall vfork", E.EQ)
+        e(E.subs_imm(E.XZR, 8, 17, 12, 0))
+        to("cond", "syscall c_call", E.EQ)
         self.label("syscall go")
         e(E.svc())
         self.label("syscall back")
@@ -650,6 +657,37 @@ class Translator:
         self.label("syscall vfork")     # shares memory and stack until it has become another program
         e(E.movz(0, 0x4111), E.movz(1, 0), E.movz(2, 0), E.movz(3, 0), E.movz(4, 0), E.movz(8, 220), E.svc())
         to("b", "syscall back")
+
+        # A function of a library: x0 = function, x1 = our rsp = 16 arguments, the last 8 stay on the stack; there is
+        # room for one more number behind them.  It keeps x19-x28.  Its stack goes on below ours
+        self.label("syscall c_call")
+        e(E.mov_reg(21, T1), E.mov_reg(22, 12), E.mov_reg(23, 13), E.mov_reg(24, 14), E.mov_reg(25, 15), E.mov_reg(27, E.LR))
+        e(E.mov_reg(T0, 0), E.mov_reg(9, 1), E.mov_sp(10, E.SP), E.str_(10, 9, 128), E.add_imm(E.SP, 9, 64))
+        e(*(E.ldp(i, i + 1, 9, 8 * i) for i in (0, 2, 4, 6)), E.blr(T0))
+        e(E.ldr(9, E.SP, 64), E.mov_sp(E.SP, 9), E.mov_reg(RBX, 21), E.mov_reg(RSP, 19), E.mov_reg(RBP, 20))
+        e(E.mov_reg(12, 22), E.mov_reg(13, 23), E.mov_reg(14, 24), E.mov_reg(15, 25), E.ret(27))
+
+        # Where libraries call the program: x0 = its argument.  Its stack goes on below theirs
+        for name in ("c_main", "c_thread"):
+            self.label("from c " + name)
+            e(E.sub_imm(E.SP, E.SP, 160))
+            e(*(E.stp(i, i + 1, E.SP, 8 * (i - 19)) for i in (19, 21, 23, 25, 27, 29)))
+            e(*(E.str_d(i, E.SP, 96 + 8 * (i - 8)) for i in range(8, 16)))
+            to("image", 0, BASE)
+            e(E.mov_sp(RSP, E.SP), E.mov_reg(RDI, 0), *flush)
+            to("adr", "to c", T0)
+            e(E.str_pre(T0, RSP, -8))
+            if name == "c_main":
+                self.address_of(T0, self.signal_stack)
+            else:
+                e(E.movz(T0, THREAD_SIGNALS >> 16, 16), E.sub_reg(T0, RSP, T0), E.and_imm(T0, T0, 0xFFFFFFFFFFFFFFF0))
+            e(E.mov_sp(E.SP, T0))
+            to("b", name)
+        self.label("to c")
+        e(E.mov_sp(E.SP, RSP))
+        e(*(E.ldr_d(i, E.SP, 96 + 8 * (i - 8)) for i in range(8, 16)))
+        e(*(E.ldp(i, i + 1, E.SP, 8 * (i - 19)) for i in (19, 21, 23, 25, 27, 29)))
+        e(E.add_imm(E.SP, E.SP, 160), E.ret())
 
         self.label("syscall sigaction")
         to("cbz", "syscall go", 1)
@@ -773,6 +811,10 @@ class Translator:
         else:
             self.pop(T0)
             self.put(ins, op, T0)
+
+    def i_leave(self, ins):
+        self.emit(E.mov_reg(RSP, RBP))
+        self.pop(RBP)
 
     def i_ret(self, ins, *ops):
         self.pop(E.LR)
@@ -1596,6 +1638,8 @@ class Translator:
                 word = E.cbz(extra, off, kind == "cbz")
             elif kind == "cbnz":
                 word = E.cbnz(extra, off)
+            elif kind == "adr":
+                word = E.adr(extra, off)
             elif kind in ("page", "image"):
                 word = E.adrp(extra, here & -4096, goal & -4096)
             else:
@@ -1739,9 +1783,12 @@ def write_elf(path, program, t):
     def segment(kind, flags, place, size, memory):
         return struct.pack("<IIQQQQQQ", kind, flags, place, place, place, size, memory, PAGE)
 
+    size = program.labels["dynamic_end"] - program.labels["dynamic"]
+    dynamic = t.address_in_image(program.labels["dynamic"]), size, size
     segments = (segment(1, 5, 0, text_end, text_end) +
                 segment(1, 4, t.rdata, at["rdata_end"] - begin, at["rdata_end"] - begin) +
                 segment(1, 6, t.rdata + data, len(tables) - data, total - data) +
+                segment(2, 6, *dynamic) +                       # for the loader of the system, see linux.asm
                 segment(0x6474E551, 6, 0, 0, 0))                # nothing is run from the stack
     header = struct.pack("<16sHHIQQQIHHHHHH", b"\x7fELF\x02\x01\x01", 3, 183, 1,        # may be loaded anywhere; ARM64
                          t.text + 4 * t.place["entry"], 64, 0, 0, 64, 56, len(segments) // 56, 64, 0, 0)

@@ -168,6 +168,27 @@ option_table:
         OPT     OK_FLAG,  opt_no_cache,    "--no-cache-prompt"
         OPT     OK_ZERO,  opt_no_cache,    "--cache-prompt"
         OPT     OK_FLAG,  opt_spm_infill,  "--spm-infill"
+        ; guesses that make writing faster
+        OPT     OK_TEXT,  opt_spec,        "--spec-type"
+        OPT     OK_TEXT,  opt_draft,       "-md", "--model-draft", "--spec-draft-model"
+        OPT     OK_TEXT,  opt_draft_hf,    "-hfd", "-hfrd", "--hf-repo-draft", "--spec-draft-hf"
+        OPT     OK_TEXT,  opt_ngl_draft,   "-ngld", "--gpu-layers-draft", "--n-gpu-layers-draft", "--spec-draft-ngl"
+        OPT     OK_TEXT,  opt_dev_draft,   "-devd", "--device-draft", "--spec-draft-device"
+        OPT     OK_INT,   opt_draft_max,   "--draft-max", "--draft", "--draft-n", "--spec-draft-n-max"
+        OPT     OK_INT,   opt_draft_min,   "--draft-min", "--draft-n-min", "--spec-draft-n-min"
+        OPT     OK_FLOAT, opt_draft_p,     "--draft-p-min", "--spec-draft-p-min"
+        OPT     OK_INT,   opt_ng_n,        "--spec-ngram-size-n", "--spec-ngram-simple-size-n", "--spec-ngram-map-k-size-n", "--spec-ngram-map-k4v-size-n"
+        OPT     OK_INT,   opt_ng_m,        "--spec-ngram-size-m", "--spec-ngram-simple-size-m", "--spec-ngram-map-k-size-m", "--spec-ngram-map-k4v-size-m"
+        OPT     OK_INT,   opt_ng_hits,     "--spec-ngram-min-hits", "--spec-ngram-simple-min-hits", "--spec-ngram-map-k-min-hits", "--spec-ngram-map-k4v-min-hits"
+        OPT     OK_INT,   opt_mod_n,       "--spec-ngram-mod-n-match"
+        OPT     OK_INT,   opt_mod_max,     "--spec-ngram-mod-n-max"
+        OPT     OK_INT,   opt_mod_min,     "--spec-ngram-mod-n-min"
+        ; models that fill in blanks
+        OPT     OK_INT,   opt_df_steps,    "--diffusion-steps"
+        OPT     OK_FLOAT, opt_df_eps,      "--diffusion-eps"
+        OPT     OK_INT,   opt_df_block,    "--diffusion-block-length"
+        OPT     OK_INT,   opt_df_algo,     "--diffusion-algorithm"
+        OPT     OK_FLAG,  opt_df_show,     "--diffusion-visual"
         ; vectors for texts
         OPT     OK_TEXT,  opt_pooling,     "--pooling"
         OPT     OK_TEXT,  opt_attention,   "--attention"
@@ -189,6 +210,7 @@ option_table:
         OPT     OK_TEXT,  opt_dump,        "--dump"
         OPT     OK_TEXT,  opt_choose,      "--sample-test"
         OPT     OK_FLAG,  opt_keep_test,   "--keep-test"
+        OPT     OK_INT,   opt_keep_test,   "--guess-test"
         OPT     OK_INT,   opt_seats_test,  "--seats-test"
         OPT     OK_FLAG,  opt_rough,       "--rough-gelu"
         OPT     OK_FLAG,  opt_version,     "--version"
@@ -277,6 +299,11 @@ help_text:
         db "       --typical X  --top-nsigma X  --xtc-probability X  --xtc-threshold X", 10
         db "       --dry-multiplier X  --dynatemp-range X  --mirostat N", 10
         db "  -s,  --seed N               the same number gives the same reply", 10, 10
+        db "Models that fill in a whole text at once (Dream, LLaDA, RND1); -c N is the length of the text (512)", 10
+        db "       --diffusion-steps N    how often they read it (128)", 10
+        db "       --diffusion-eps X      all blanks together, or --diffusion-block-length N: so many after the others", 10
+        db "       --diffusion-algorithm N   which ones first: 0, 3 any, 1 entropy, 2 margin, 4 the likeliest (4)", 10
+        db "       --diffusion-visual     shows the text after every step", 10, 10
         db "Vectors for texts (freedom embed, or /v1/embeddings and /v1/rerank of the server)", 10
         db "       --pooling mean|cls|last|rank|none   how one is made of those of the tokens (the model file says it)", 10
         db "       --attention causal|non-causal       do the tokens see those that follow? (the model file says it)", 10
@@ -292,6 +319,12 @@ help_text:
         db "       --prompt-share N       tokens of new prompts in a batch while others write (a quarter of -b)", 10
         db "  -cram, --cache-ram N        MB for conversations that are put aside (an eighth of the memory; 0 = none)", 10
         db "       --slot-save-path DIR   lets programs save conversations there", 10, 10
+        db "Guesses: several tokens are checked at once, the reply stays the same", 10
+        db "  -md, --model-draft FILE     a small model with the same vocabulary guesses (or -hfd REPO[:QUANT])", 10
+        db "       --draft-max N  --draft-min N  --draft-p-min X   how many tokens (3, 0), and how sure (0)", 10
+        db "       --spec-type LIST       draft-simple; or without a model, from what the text repeats: ngram-simple,", 10
+        db "                              ngram-map-k, ngram-map-k4v, ngram-mod, ngram-cache", 10
+        db "       --spec-ngram-size-n N  so many last tokens are looked for (12); --spec-ngram-size-m N: guessed (48)", 10, 10
         db "In the chat: /new starts over, /exit ends, Ctrl+C stops a reply.", 10
 help_end:
 

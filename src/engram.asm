@@ -24,6 +24,7 @@ en_grams        resd 1                  ; how many tokens belong together at mos
 en_per          resd 1                  ;   heads for each number of them,
 en_heads        resd 1                  ;   heads of a layer
 en_row          resd 1                  ; floats of a row
+en_eps          resd 1                  ; for the length of streams and keys, 0 = as for all norms
 en_only         resd 1                  ; 1 = a token without a number does not hide those before it
 
 section CODE
@@ -355,4 +356,10 @@ engram_fit:
         mov     ecx, [hp_embd]
         mov     r8d, [hc_streams]
         xor     r9d, r9d
-        jmp     e_norm
+        call    e_norm
+        mov     ecx, [en_eps]
+        test    ecx, ecx
+        jz      .usual
+        mov     [rax+OP.f], ecx
+.usual:
+        ret

@@ -60,6 +60,7 @@ segments:
         SEGMENT 1, 5, 0, text_end, text_end
         SEGMENT 1, 4, rdata_begin, rdata_end - rdata_begin, rdata_end - rdata_begin
         SEGMENT 1, 6, data_begin, data_end - data_begin, UP(data_end - data_begin, SECT_ALIGN) + BSS_BYTES
+        SEGMENT 2, 6, dynamic, dynamic_end - dynamic, dynamic_end - dynamic     ; only for the loader, see linux.asm
         SEGMENT 0x6474E551, 6, 0, 0, 0  ; nothing is run from the stack
 segments_end:
 hdr_end:

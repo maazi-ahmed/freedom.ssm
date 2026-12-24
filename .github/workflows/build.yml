@@ -75,6 +75,16 @@ jobs:
           name: arm64-same
           path: same
           retention-days: 3
+      - name: Layers on a graphics processor, which lavapipe plays here
+        run: |
+          bin/freedom devices | grep -q "no graphics"
+          sudo apt-get install -y -q mesa-vulkan-drivers libvulkan1 vulkan-validationlayers
+          bin/freedom devices | grep "^0: "
+          VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation python3 tests/gpu.py bin/freedom types
+          # the same program with the threads of libc: the loader of the system starts it
+          printf '#!/bin/sh\nexec %s "%s" "$@"\n' /lib64/ld-linux-x86-64.so.2 "$PWD/bin/freedom" > bin/through
+          chmod +x bin/through
+          python3 tests/program.py bin/through
       - name: A real model from Hugging Face
         continue-on-error: true
         shell: bash
@@ -82,6 +92,7 @@ jobs:
           bin/freedom run unsloth/SmolLM2-135M-Instruct-GGUF -p "What is the capital of France?" --temp 0 -n 40 | tee reply.txt
           grep -q Paris reply.txt
           bin/freedom bench unsloth/SmolLM2-135M-Instruct-GGUF
+          python3 tests/gpu.py bin/freedom unsloth/SmolLM2-135M-Instruct-GGUF
       - uses: actions/upload-artifact@v5
         with:
           name: freedom-linux-x64
@@ -113,6 +124,16 @@ jobs:
           python3 tests/decimals.py
           python3 tests/server.py -v
           python3 tests/program.py -v
+      - name: Layers on a graphics processor, which lavapipe plays here
+        run: |
+          bin/freedom devices | grep -q "no graphics"
+          sudo apt-get install -y -q mesa-vulkan-drivers libvulkan1 vulkan-validationlayers
+          bin/freedom devices | grep "^0: "
+          VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation python3 tests/gpu.py bin/freedom types
+          # the same program with the threads of libc: the loader of the system starts it
+          printf '#!/bin/sh\nexec %s "%s" "$@"\n' /lib/ld-linux-aarch64.so.1 "$PWD/bin/freedom" > bin/through
+          chmod +x bin/through
+          python3 tests/program.py bin/through
       - name: A real model from Hugging Face
         continue-on-error: true
         shell: bash
@@ -120,6 +141,7 @@ jobs:
           bin/freedom run unsloth/SmolLM2-135M-Instruct-GGUF -p "What is the capital of France?" --temp 0 -n 40 | tee reply.txt
           grep -q Paris reply.txt
           bin/freedom bench unsloth/SmolLM2-135M-Instruct-GGUF
+          python3 tests/gpu.py bin/freedom unsloth/SmolLM2-135M-Instruct-GGUF
       - uses: actions/upload-artifact@v5
         with:
           name: freedom-linux-arm64

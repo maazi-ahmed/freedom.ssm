@@ -71,6 +71,8 @@ rc_rope_when    resd 1                  ; which layers rotate: ROPE_*
 rc_rope_skip    resd 1
 rc_rope_kv      resq 1                  ; a list that says it for every layer, or 0
 rc_swa_plain    resd 1                  ; 1 = sliding window layers rotate without scaling
+rc_rope_plain   resd 1                  ; 1 = factors for angles in the file do not count
+rc_norm_halves  resd 1                  ; 1 = the two halves of a query or key are normed one by one
 rc_rope_first   resd 1                  ; the first layers that rotate in any case
 rc_vocab        resd 1                  ; tokens, if the matrices have rows for more
 rc_groups       resd 1                  ; the experts stand in this many groups,
@@ -80,6 +82,7 @@ rc_norm_groups  resd 1                  ; the norms look at this many parts of a
 rc_gate_act     resd 1                  ; what the gates of attention go through: f(x),
 rc_gate_beta    resd 1                  ;   or f(b x) / b
 rc_both         resd 1                  ; what a token sees: BOTH_*
+rc_diffuse      resd 1                  ; not 0: it fills in blanks everywhere, so many at a time (1 = all), see diffuse.asm
 rc_vector       resd 1                  ; floats of the vector that the layers leave, 0 = as many as the embedding has
 rc_causal       resd 1
 rc_cls_from     resd 1                  ; for scores of documents: POOL_MEAN when the file does not say it, see embed.asm
@@ -104,6 +107,7 @@ rc_add          resq 1                  ; how the parts of a layer are added to 
 rc_ffn          resq 1                  ;   and its feed forward
 rc_more         resq 1                  ; or 0: more matrices with the input of attention,
 rc_gates        resq 1                  ;   what is done to the ecx gates of a dense network (B_G) first,
+rc_raw          resq 1                  ;   what is done to the queries, keys and values (edx floats, when one matrix made them),
 rc_values       resq 1                  ;   what else is done to the values,
 rc_heads        resq 1                  ;   to the results of the heads,
 rc_scores       resq 1                  ;   and to the scores of the tokens
@@ -196,6 +200,10 @@ arch_table:
   ARCH "modern-bert",   F_LN | F_SWA | F_DENSE1,        ACT_GELU_ERF, GATE_SOFTMAX, su_modern_bert
   ARCH "eurobert",      0,                              ACT_SILU,  GATE_SOFTMAX, su_both
   ARCH "llama-embed",   F_ADJ | F_MNORM,                ACT_SILU,  GATE_SOFTMAX, su_both
+  ARCH "dream",         0,                              ACT_SILU,  GATE_SOFTMAX, su_dream
+  ARCH "llada",         F_ADJ,                          ACT_SILU,  GATE_SOFTMAX, su_llada
+  ARCH "llada-moe",     0,                              ACT_SILU,  GATE_SOFTMAX, su_llada_moe
+  ARCH "rnd1",          F_MNORM,                        ACT_SILU,  GATE_SOFTMAX, su_dream
   ARCH "gpt2",          F_LN | F_NOROPE | F_ABS,        ACT_GELU,  GATE_SOFTMAX, 0
   ARCH "starcoder",     F_LN | F_NOROPE | F_ABS,        ACT_GELU,  GATE_SOFTMAX, 0
   ARCH "starcoder2",    F_LN,                           ACT_GELU,  GATE_SOFTMAX, 0
@@ -266,6 +274,10 @@ arch_table:
   ARCH "glm-dsa",       F_ADJ | F_KEXPERT,              ACT_SILU,  GATE_SIGMOID, su_glm_dsa
   ARCH "qwen35",        F_POSTFFN,                      ACT_SILU,  GATE_SOFTMAX, su_qwen35
   ARCH "qwen35moe",     F_POSTFFN | F_MNORM,            ACT_SILU,  GATE_SOFTMAX, su_qwen35
+  ARCH "clover_moe",    F_POSTFFN | F_MNORM,            ACT_SILU,  GATE_SOFTMAX, su_clover
+  ARCH "cogvlm",        0,                              ACT_SILU,  GATE_SOFTMAX, su_cogvlm
+  ARCH "deepseek2-ocr", F_KEXPERT,                      ACT_SILU,  GATE_SOFTMAX, su_deepseek2_ocr
+  ARCH "sensenova_u1",  0,                              ACT_SILU,  GATE_SOFTMAX, su_sensenova
   ARCH "qwen3next",     F_POSTFFN | F_MNORM,            ACT_SILU,  GATE_SOFTMAX, su_qwen35
   ARCH "qwen4exp",      F_MNORM,                        ACT_SILU,  GATE_SOFTMAX, su_qwen4
   ARCH "inkling2",      F_NOROPE | F_SWA | F_KSCALE,    ACT_SITU,  GATE_SIGMOID, su_inkling2
@@ -303,6 +315,9 @@ arch_table:
   ARCH "nemochonk",     F_NOROPE | F_KEXPERT,           ACT_RELU2_SOFT, GATE_SIGMOID, su_nemochonk
   ARCH "dots3note",     F_ADJ | F_SWA | F_KEXPERT,      ACT_SILU,  GATE_SIGMOID, su_dots3note
   ARCH "mistral-large4", F_ADJ | F_KEXPERT,             ACT_SILU,  GATE_SOFTMAX, su_large4
+  ARCH "metis16",       F_NOROPE,                       ACT_SILU,  GATE_CHOSEN,  su_metis
+  ARCH "hy_v4",         F_ADJ | F_KEXPERT,              ACT_SILU,  GATE_SIGMOID, su_hy_v4
+  ARCH "hy_v4_flash",   F_ADJ | F_SWA | F_KEXPERT,      ACT_SILU,  GATE_SIGMOID, su_hy_v4_flash
   ARCH "glm5-next",     F_NOROPE | F_KEXPERT,           ACT_SILU,  GATE_SIGMOID, su_glm5next
   ARCH "kimi-k3",       F_NOROPE | F_KEXPERT,           ACT_SITU,  GATE_SIGMOID, su_kimi_k3
   ARCH "kimi-k31",      F_NOROPE | F_KEXPERT,           ACT_SITU,  GATE_SIGMOID, su_kimi_k31
@@ -667,6 +682,8 @@ arch_load:                              ; after gguf_open: everything up to the 
         DIE     "the sizes given in the model file are not supported"
 
 both_settings:                          ; do the tokens see those that follow?
+        cmp     dword [rc_diffuse], 0
+        jne     .blanks
         xor     ecx, ecx
         cmp     dword [rc_both], BOTH_NONE
         sete    cl
@@ -692,6 +709,9 @@ both_settings:                          ; do the tokens see those that follow?
         mov     eax, BOTH_ALL
 .set:
         mov     [rc_both], eax
+        ret
+.blanks:                                ; always, whatever the file says
+        mov     dword [rc_causal], 0
         ret
 
 ; ---- positions ----------------------------------------------------------------------
@@ -864,6 +884,7 @@ layer_rope:                             ; r15 = layer, r14d = its number: how it
 rope_factors:                           ; -> rax = factors for the angles of this layer, or 0; xmm0-2 kept
         mov     eax, [rc_swa_plain]
         and     eax, [r15+LY.swa]
+        or      eax, [rc_rope_plain]
         jnz     .plain
         sub     rsp, 24
         movsd   [rsp], xmm0

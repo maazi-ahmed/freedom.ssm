@@ -98,10 +98,19 @@
         SLOT    S_IDXC_GATE,    "indexer_compressor_gate"
         SLOT    S_IDXC_APE,     "indexer_compressor_ape"
         SLOT    S_IDXC_NORM,    "indexer_compressor_norm"
+        SLOT    S_IDXC_VALUE,   "indexer_compressor_value"
         SLOT    S_TID2EID,      "ffn_gate_tid2eid"
         SLOT    S_EXP_BIAS_VL,  "exp_probs_b_vl"
+        SLOT    S_EXP_EMBD,     "ffn_exp_embd"
+        SLOT    S_PASS_DOWN,    "attn_pass_lora_down"
+        SLOT    S_PASS_UP,      "attn_pass_lora_up"
+        SLOT    S_PASS_GATE,    "attn_pass_gate"
         SLOT    S_ENGRAM_KV,    "engram_kv"
         SLOT    S_ENGRAM_GATE,  "engram_gate"
+        SLOT    S_ENGRAM_KV_B,  "engram_kv_b"
+        SLOT    S_ENGRAM_ROWS,  "engram_lookup_norm"
+        SLOT    S_ENGRAM_GAMMA, "engram_pre_gamma"
+        SLOT    S_ENGRAM_SCALE, "engram_hc_scale"
         SLOT    S_HC_NORM,      "hc_attn_norm"          ; five that belong together,
         SLOT    S_HC_DOWN,      "hc_attn_down"
         SLOT    S_HC_UP,        "hc_attn_up"
@@ -201,6 +210,11 @@
         SLOT    S_LAUREL_L,     "laurel_l"
         SLOT    S_LAUREL_R,     "laurel_r"
         SLOT    S_LAUREL_NORM,  "laurel_post_norm"
+        SLOT    S_VIS_QKV,      "vis_attn_qkv"          ; CogVLM: the same for pictures
+        SLOT    S_VIS_O,        "vis_attn_output"
+        SLOT    S_VIS_GATE,     "vis_gate"
+        SLOT    S_VIS_DOWN,     "vis_down"
+        SLOT    S_VIS_UP,       "vis_up"
         SLOT    S_ROPE_FREQS,   "rope_freqs"
         SLOT    S_ROPE_LONG,    "rope_factors_long"
         SLOT    S_ROPE_SHORT,   "rope_factors_short"
@@ -283,6 +297,26 @@
         SLOT    G_DENSE_3,      "dense_3"
         SLOT    G_HRM_ZL,       "hrm.z_l_init"
         SLOT    G_RES_SCALE_IN, "res_scale_in"
+        SLOT    G_STREAMS,      "stream_embd"           ; for metis.asm
+        SLOT    G_DM_WRITE,     "depth_mem_state_write"
+        SLOT    G_DM_META,      "depth_mem_meta_write"
+        SLOT    G_DM_ENTRY,     "depth_mem_entry_bias"
+        SLOT    G_DM_QUERY,     "depth_mem_query"
+        SLOT    G_DM_KEY,       "depth_mem_key"
+        SLOT    G_DM_VALUE,     "depth_mem_value"
+        SLOT    G_DM_OUT,       "depth_mem_out"
+        SLOT    G_DM_STATE,     "depth_mem_route_state"
+        SLOT    G_DM_SEEN,      "depth_mem_route_retr"
+        SLOT    G_DM_CHANGE,    "depth_mem_route_diff"
+        SLOT    G_DM_PAST,      "depth_mem_route_hist"
+        SLOT    G_DM_ROUTE,     "depth_mem_route"
+        SLOT    G_DM_GATE,      "depth_mem_stream_gate"
+        SLOT    G_GO_STATE,     "cont_hidden_state"
+        SLOT    G_GO_SEEN,      "cont_hidden_retr"
+        SLOT    G_GO_CHANGE,    "cont_hidden_diff"
+        SLOT    G_GO_ROUTE,     "cont_hidden_route"
+        SLOT    G_GO_HIDDEN,    "cont_hidden"
+        SLOT    G_GO_OUT,       "cont_output"
 %endmacro
 
 ; the constants: offsets into the table of slots
@@ -307,6 +341,7 @@ struc LY                        ; a layer
   .state        resq 1          ; what a recurrent layer remembers
   .state_bytes  resq 1
   .pool         resq 1          ; the keys of blocks of tokens, see sparse.asm
+  .pool_norm    resq 1          ;   and weights for them, 0 = they have their length already
   .rel          resq 1          ; what distances are worth: rows of [rc_rel] floats, the farthest first,
   .maker        resq 1          ; the layer in whose cache the cells made of several tokens are, see deepseek4.asm
   .heads        resd 1

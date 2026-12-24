@@ -1047,7 +1047,9 @@ layer_crop:                             ; edi = buffers that are still needed.  
 %endmacro
 
 head_norms:                             ; every query and key by itself; those without weights only
-        call    .queries                ;   where positions rotate
+        cmp     dword [rc_norm_halves], 0       ;   where positions rotate
+        jne     head_halves
+        call    .queries
         cmp     dword [r15+LY.caches], 0
         je      .ret
         test    dword [rc_flags], F_BAREV
@@ -1312,6 +1314,11 @@ attn_std:
         call    attn_gate_in
         call    blocks_in
         call    g_run
+        cmp     qword [rc_raw], 0
+        je      .not_raw
+        mov     edx, ebx
+        call    [rc_raw]
+.not_raw:
         call    attn_apart
         call    values_routed
         mov     esi, [at_vin]
@@ -2276,7 +2283,12 @@ plan_build:                             ; after bind_tensors; n_ctx and n_batch 
         call    [rc_shape]
         mov     eax, [r15+LY.caches]
         or      rax, [r15+LY.state_bytes]
-        jz      .look_next
+        jnz     .keeper
+        cmp     dword [r15+LY.block], 0 ; or only small keys of its own, see large4.asm
+        je      .look_next
+        cmp     dword [r15+LY.follows], 0
+        jne     .look_next
+.keeper:
         mov     [last_keeper], r14d
 .look_next:
         add     r15, LY_size
@@ -2349,8 +2361,11 @@ plan_build:                             ; after bind_tensors; n_ctx and n_batch 
         call    [rc_head]
         mov     rax, [plan_end]
         mov     [plan_embd], rax
+        cmp     dword [rc_diffuse], 0
+        jne     .scores
         cmp     dword [rc_both], BOTH_NONE
         jne     .no_scores              ; after which token would they be asked?
+.scores:
         mov     esi, REF(B_T, 0)
         mov     edx, [hp_embd]
         call    g_begin

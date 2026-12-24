@@ -862,9 +862,9 @@ echo_read:                              ; reads all tokens but the last, and not
         mov     rcx, [cache_ids]
         lea     eax, [r12+r14+1]
         mov     edi, [rcx+rax*4]
-        mov     eax, [hp_vocab]
+        mov     eax, [bufs + B_L*BF_size + BF.stride]
         imul    rax, r14
-        lea     rax, [r13+rax*4]
+        add     rax, r13
         mov     [logits], rax
         call    probs_note
         inc     r14d

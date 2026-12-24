@@ -74,6 +74,7 @@
         SOURCE  "mla.asm"
         SOURCE  "deepseek.asm"
         SOURCE  "large4.asm"
+        SOURCE  "hunyuan4.asm"
         SOURCE  "kimi.asm"
         SOURCE  "nemochonk.asm"
         SOURCE  "hyper.asm"
@@ -88,6 +89,8 @@
         SOURCE  "chameleon.asm"
         SOURCE  "hrm.asm"
         SOURCE  "graniteswitch.asm"
+        SOURCE  "metis.asm"
+        SOURCE  "diffuse.asm"
         SOURCE  "zaya1.asm"
         SOURCE  "engine.asm"
         SOURCE  "load.asm"
@@ -109,6 +112,7 @@
         SOURCE  "seats.asm"
         SOURCE  "many.asm"
         SOURCE  "tape.asm"
+        SOURCE  "draft.asm"
         SOURCE  "command.asm"
 
 TOKENS_MAX      equ CTX_MAX
@@ -151,6 +155,7 @@ start:
         jne     render_file
         cmp     qword [opt_replies], 0
         jne     replies_file
+        call    gpu_prepare
         call    cpu_detect
         call    grids_make
         cmp     qword [opt_choose], 0
@@ -284,11 +289,8 @@ generate:
         mov     eax, [n_past]
         cmp     eax, [n_ctx]
         jae     .full
-        mov     [one_token], ebx
-        lea     rdi, [one_token]
-        mov     esi, 1
-        mov     edx, 1
-        call    decode
+        mov     edi, ebx
+        call    spec_decode
         mov     rax, [token_tell]
         test    rax, rax
         jz      .told
@@ -307,6 +309,7 @@ generate:
 .full:
         mov     r13d, GEN_FULL
 .end:
+        call    spec_stop
         call    plat_time_us
         sub     rax, r12
         mov     [time_reply], rax
@@ -330,7 +333,19 @@ show_speed:                             ; "[24 tokens read, 31.2 per second; 120
         mov     edi, [count_reply]
         mov     rsi, [time_reply]
         call    .rate
-        PRINT   " per second]", 10
+        PRINT   " per second"
+        mov     edi, [spec_all]
+        test    edi, edi
+        jz      .no_guesses
+        PRINT   "; "
+        mov     edi, [spec_good]
+        call    out_dec
+        PRINT   " of "
+        mov     edi, [spec_all]
+        call    out_dec
+        PRINT   " guesses were right"
+.no_guesses:
+        PRINT   "]", 10
         jmp     log_off
 .rate:
         cvtsi2sd xmm0, rdi

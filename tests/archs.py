@@ -92,19 +92,22 @@ def read_gguf(path):
 
 MOE = set('''llama4 cohere2moe grok qwen2moe qwen3moe qwen3next qwen3vlmoe qwen35moe qwen4exp phimoe dbrx olmoe
     arctic deepseek deepseek2 deepseek32 dots3note deepseek4 glm4moe glm-dsa exaone-moe bailingmoe bailingmoe2 deepseek41
-    bailingmoe3 dots1 afmoe ernie4_5-moe hunyuan-moe hy_v3 hy_v4 gpt-oss lfm2moe smallthinker llada-moe grovemoe
+    bailingmoe3 dots1 afmoe ernie4_5-moe hunyuan-moe hy_v3 hy_v4 hy_v4_flash gpt-oss lfm2moe smallthinker llada-moe grovemoe
     minimax-01 minimax-m2 minimax-m3 rnd1 mimo2 kimi-linear kimi-k3 kimi-k31 glm5-next step35 mistral4 mistral-large4 mellum laguna
     maple granitemoe inkling2 inkling2_loop minicpm5_moe flint muse-spark maion-coder bienenelfe1 kolibri1 ergo
-    beam nemochonk zaya1 raon1 xing4_0'''.split())
-MLA = set('deepseek2 deepseek32 glm-dsa dots3note kimi-linear bailingmoe3 kimi-k3 kimi-k31 glm5-next mistral4 mistral-large4 hy_v4 raon1 xing4_0'.split())
+    beam nemochonk zaya1 raon1 xing4_0 metis16 clover_moe deepseek2-ocr'''.split())
+MLA = set('deepseek2 deepseek32 glm-dsa dots3note kimi-linear bailingmoe3 kimi-k3 kimi-k31 glm5-next mistral4 mistral-large4 hy_v4 hy_v4_flash raon1 xing4_0'.split())
 HYBRID = set('plamo2 jamba nemotron_h nemotron_h_moe granitehybrid lfm2 lfm2moe lfm3 kimi-linear bailingmoe3 kimi-k3 kimi-k31'.split())
 # llama.cpp lets it choose blocks only with the fast attention; that rounds the caches of layers without an index to F16
 FAST = {'minimax-m3'}
 SWA_LIST = set('''cohere2moe mimo2 step35 spark2_5 muse-glimmer muse-spark granite_swa dots3note maple flint
-    bienenelfe1 kolibri1 ergo beam ricursive domynedge'''.split())
+    bienenelfe1 kolibri1 ergo beam ricursive domynedge hy_v4_flash'''.split())
 
 BOTH = set('''bert nomic-bert nomic-bert-moe jina-bert-v2 jina-bert-v3 neo-bert modern-bert eurobert llama-embed gemma-embedding
     gemma-embedding2'''.split())        # every token sees all the others
+
+
+DIFFUSE = {'dream', 'llada', 'llada-moe', 'rnd1'}      # the same, but they write
 
 
 def meta(arch, moe):
@@ -118,7 +121,7 @@ def meta(arch, moe):
     if arch in ('qwen3', 'muse-glimmer', 'afmoe', 'minicpm5_moe', 'maion-coder', 'beam', 'ricursive', 'limite'): heads = 4
     if arch == 'aion': heads, layers = 6, 4
     if arch in MLA: embd, heads, ff = 128, 1, 192
-    if arch == 'mistral-large4': layers = 4
+    if arch in ('mistral-large4', 'hy_v4_flash', 'metis16'): layers = 4
     if arch in ('nemotron_h', 'nemotron_h_moe', 'lfm3'): layers = 3
     if arch == 'smollm3' or arch == 'exaone4': layers = 5
     if arch in ('inkling2', 'inkling2_loop'): vocab, embd, heads, ff, layers = 130, 128, 4, 48, 6
@@ -143,7 +146,7 @@ def meta(arch, moe):
          'ssm.group_count': 0 if arch == 'plamo2' else 2, 'kda.head_dim': 128, 'kda.safe_gate': True,
          'kda.gate_lower_bound': -5.0, 'shortconv.l_cache': 3, 'residual_scale': 3.5565588200778455,
          'attn_res.block_size': 12, 'activation.situ_beta': 4.0, 'activation.situ_linear_beta': 25.0}
-    if arch in ('qwen3next', 'qwen35', 'qwen35moe', 'qwen4exp'): m['ssm.inner_size'] = 256
+    if arch in ('qwen3next', 'qwen35', 'qwen35moe', 'qwen4exp', 'clover_moe'): m['ssm.inner_size'] = 256
     if arch == 'qwen4exp':
         m.update({'rope.dimension_count': 32, 'rope.dimension_sections': [6, 5, 5, 0], 'hyper_connection.count': 4,
                   'hyper_connection.low_rank': 24, 'attention.indexer.head_count': 12, 'attention.indexer.key_length': 48,   # many: blocks with the score 0 are all the same
@@ -174,6 +177,18 @@ def meta(arch, moe):
         embd, heads, ff = 128, 16, 192
         m.update({'attention.head_count': 16, 'attention.head_count_kv': [1, 0], 'hyper_connection.count': 4, 'hyper_connection.sinkhorn_iterations': 2,
                   'hyper_connection.epsilon': 1e-6, 'expert_weights_scale': 1.0, 'expert_weights_norm': True})
+    if arch == 'hy_v4_flash':
+        m.update({'attention.head_count': [heads * (1 + i % 2) for i in range(layers)], 'attention.head_count_kv': 1, 'rope.freq_base_swa': 10000.0, 'rope.dimension_sections': [12, 10, 10, 0],
+                  'attention.indexer.head_count': 2, 'attention.indexer.key_length': 96, 'ple.layers': [1], 'ple.ngram_size': 3, 'ple.heads_per_ngram': 2, 'embedding_length_per_layer_input': 32,
+                  'ple.layer_multipliers': (U64, [3, 5, 7]), 'ple.head_offsets': (U64, [0, 7, 18, 31]), 'ple.head_vocab_sizes': (U64, [7, 11, 13, 17]),
+                  'engram.pad_token_id': 1, 'engram.token_map': (I32, list(range(vocab))), 'expert_latent_length': 64})
+    if arch == 'metis16':
+        m.update({'attention.head_count_kv': [heads * (1 - i % 2) for i in range(layers)], 'metis.pass_count': 2, 'metis.memory_length': 64, 'metis.route_length': 32,
+                  'metis.continuation_logit_limit': 4.0, 'attention.pass_lora_rank': 8, 'hyper_connection.count': 4, 'ssm.norm_epsilon': 1e-5, 'moe_latent_size': embd // 2})
+    if arch in ('hy_v4', 'hy_v4_flash'):
+        m.update({'hyper_connection.count': 4, 'hyper_connection.epsilon': 1e-6, 'hyper_connection.magnitude': 2.0, 'swiglu_clamp_exp': 10.0,
+                  'expert_weights_scale': 1.0, 'expert_weights_norm': True, 'attention.indexer.types': [1 - i % 2 for i in range(layers)]})
+    if arch == 'sensenova_u1': m['rope.freq_base_spatial'] = 10000.0
     if arch == 'xing4_0': m.update({'hyper_connection.count': 4, 'hyper_connection.sinkhorn_iterations': 20, 'hyper_connection.epsilon': 1e-6})
     if arch in ('deepseek4', 'deepseek41'):
         m.update({'attention.key_length': head, 'attention.value_length': head, 'rope.dimension_count': head // 2,
@@ -390,6 +405,25 @@ TESTS = {
                                        'block_count=6 attention.head_count=4 attention.head_count_kv=[1,0,1,1,0,1] attention.indexer.types=[1,0,0,1,1,0] attention.indexer.top_k=9 attention.indexer.kpool=3 swiglu_clamp_exp=0.2 kda.head_dim=32',
                                        'attention.head_count=3 attention.head_count_kv=[0,1] attention.indexer.kpool=7 attention.indexer.top_k=21 kda.gate_lower_bound=-inf hyper_connection.sinkhorn_iterations=4 expert_weights_norm=false '
                                        'expert_gating_func=2 swiglu_clamp_exp=[0.0,0.3] swiglu_clamp_shexp=[0.2,0.1] kda.head_dim=48 ssm.conv_kernel=3')],
+    'hy_v4': ['', 'attention.indexer.top_k=16', 'attention.indexer.top_k=0', 'block_count=5 attention.indexer.top_k=9 attention.indexer.types=[1,0,0,1,0] attention.indexer.head_count=24 attention.head_count=3 '
+              'expert_count=5 expert_used_count=3 expert_weights_scale=2.5 expert_weights_norm=false swiglu_clamp_exp=0.5 hyper_connection.count=3 hyper_connection.magnitude=1.5 hyper_connection.epsilon=0.01',
+              'attention.indexer.top_k=16 -exp_probs_b leading_dense_block_count=0 rope.scaling.type=yarn rope.scaling.factor=8.0 rope.scaling.original_context_length=64'],
+    'hy_v4_flash': ['', 'attention.indexer.top_k=16 attention.indexer.head_count=24', 'attention.indexer.top_k=12 -ple attention.indexer.head_count=24',   # with few small queries many blocks have the score 0
+                    'attention.indexer.top_k=20 attention.indexer.head_count=16 ple.layers=[0,3] ple.layer_multipliers=[3,5,7,11,13,17] ple.head_offsets=[0,7,18,31,0,5,12,23] ple.head_vocab_sizes=[7,11,13,17,5,7,11,13] '
+                    'engram.token_map=[' + ','.join('-1' if i % 5 == 2 else str(i * 7 % 128) for i in range(128)) + ']',
+                    'block_count=5 attention.sliding_window_pattern=[0,1,1,0,0] attention.indexer.types=[1,0,0,1,1] attention.head_count=[3,2,4,1,2] attention.sliding_window=7 attention.indexer.kpool=3 attention.indexer.top_k=9 attention.indexer.head_count=24 '
+                    'attention.indexer.key_length=80 expert_count=5 expert_used_count=3 expert_weights_scale=2.5 swiglu_clamp_exp=0.5 hyper_connection.count=3 hyper_connection.magnitude=1.5 hyper_connection.epsilon=0.01 '
+                    'rope.freq_base_swa=5000.0 -exp_probs_b expert_latent_length=0'],
+    'cogvlm': ['', '-output.weight rope.freq_base=500.0 rope.scaling.type=yarn rope.scaling.factor=4.0 rope.scaling.original_context_length=64', 'attention.head_count=4 attention.head_count_kv=4 attention.layer_norm_rms_epsilon=0.1 -rope', 'attention.head_count=16 attention.head_count_kv=16'],
+    'deepseek2-ocr': ['', 'expert_count=5 expert_used_count=3 expert_weights_scale=2.5 expert_weights_norm=true', '-output.weight -exp_probs_b leading_dense_block_count=0 attention.head_count=4 attention.head_count_kv=4', 'expert_gating_func=1 expert_count=5 expert_used_count=2 block_count=3 leading_dense_block_count=2'],
+    'sensenova_u1': ['', '-output.weight attention.head_count=4 attention.head_count_kv=2 rope.freq_base=5000000.0', 'attention.key_length=96 attention.value_length=96 attention.layer_norm_rms_epsilon=0.1', 'attention.key_length=32 attention.value_length=32 attention.head_count=4 attention.head_count_kv=1 rope.scaling.type=linear rope.scaling.factor=4.0'],
+    'dream': ['-output.bias', '-output.bias -output.weight attention.head_count=4 attention.head_count_kv=2 rope.freq_base=1000000.0', '-output.bias rope.scaling.type=linear rope.scaling.factor=4.0'],
+    'llada': ['-bias', '-bias -output.weight attention.head_count=4 attention.head_count_kv=2 rope.scaling.type=linear rope.scaling.factor=4.0', '-bias attention.key_length=64 attention.value_length=64'],
+    'llada-moe': ['', 'expert_count=5 expert_used_count=3 attention.head_count=4 attention.head_count_kv=2'],
+    'rnd1': ['', 'expert_count=5 expert_used_count=3 -output.weight', 'expert_count=4 expert_used_count=1 attention.key_length=64 attention.value_length=64'],
+    'clover_moe': ['', 'expert_count=5 expert_used_count=3 attention.layer_norm_rms_epsilon=0.1', '-output.weight', 'expert_shared_count=0 attention.head_count=4 attention.head_count_kv=2 ssm.time_step_rank=4 ssm.inner_size=512 ssm.group_count=4 block_count=3 attention.recurrent_layers=[1,0,1]'],
+    'metis16': ['', 'attention.head_count=4 attention.head_count_kv=[0,2,0,2] ssm.norm_epsilon=0.1 metis.continuation_logit_limit=0.25', 'metis.pass_count=1', 'block_count=8 metis.pass_count=2 attention.head_count_kv=[1,1,0,0,1,1,0,0]',
+                'block_count=6 metis.pass_count=3 attention.head_count_kv=[0,1,0,1,0,1] hyper_connection.count=3 metis.memory_length=32 metis.route_length=48 expert_count=6 expert_used_count=3 ssm.group_count=1 attention.pass_lora_rank=16'],
     'xing4_0': ['', 'expert_count=5 expert_used_count=3 expert_weights_scale=2.5 expert_weights_norm=true attention.head_count=3 hyper_connection.sinkhorn_iterations=1',
                 'rope.scaling.type=yarn rope.scaling.factor=4.0 rope.scaling.original_context_length=64 rope.scaling.yarn_log_multiplier=0.0707 expert_gating_func=1 -output.weight',
                 'hyper_connection.sinkhorn_iterations=3 hyper_connection.epsilon=0.01 attention.layer_norm_rms_epsilon=0.001 leading_dense_block_count=0 -exp_probs_b'],
@@ -554,7 +588,9 @@ def make(args, arch, variant, path):
         if w.startswith('-'): drops.append(w[1:])
         elif w.startswith('pool='): pass
         elif w.startswith('no:'): del m[f'{arch}.{w[3:]}']
-        elif '=' in w: k, v = w.split('=', 1); m[arch + '.' + k] = value(v)
+        elif '=' in w:
+            k, v = w.split('=', 1); was, new = m.get(arch + '.' + k), value(v)
+            m[arch + '.' + k] = (was[0], new) if isinstance(was, tuple) and isinstance(new, list) else new    # (the type stays)
         elif w in FILES: kind = w
     for k, v in m.items():
         if k.endswith('candidate_source_layer'): m[k] = struct.pack('<Ii', I32, v)
@@ -562,6 +598,7 @@ def make(args, arch, variant, path):
     m = {'general.architecture': arch, **m, 'tokenizer.ggml.model': 'test',
          'tokenizer.ggml.tokens': [f'tok_{i}' for i in range(n)], 'tokenizer.ggml.scores': [0.0] * n}
     if arch in BOTH: m['tokenizer.ggml.token_type_count'] = 2
+    if arch in DIFFUSE: m['tokenizer.ggml.mask_token_id'] = 127
     if arch != 'plamo2': m = {k: v for k, v in m.items() if v != 0 or not k.endswith('group_count')}
     write_gguf(path + '.meta', m, [])
     run([args.tiny, path + '.meta', path, '7'])
@@ -624,7 +661,7 @@ def one(args, arch, variant, number):
                 make(args, arch, variant, path)
                 if pool: run([args.ref_embed, path, args.ids, ref + '.new', pool[1], '1', 'f32'])
                 # (it holds the picture tokens of Chameleon back in the first scores of a batch only)
-                else: run([tool, path, ids, ref + '.new', '1' if arch == 'chameleon' else '32', '1', 'f32'])
+                else: run([tool, path, ids, ref + '.new', '1' if arch == 'chameleon' else str(count) if arch in DIFFUSE else '32', '1', 'f32'])
                 os.replace(ref + '.new', ref)
             except RuntimeError as e:
                 note = 'llama.cpp cannot make or load it: ' + ' '.join(str(e).split())[:160]

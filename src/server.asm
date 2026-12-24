@@ -2165,6 +2165,7 @@ rq_common:
         call    sp_begin
         mov     rdi, r12
         call    sp_request
+        call    spec_fields
         FLAG    r12, "stream", 0
         mov     [rq_stream], eax
         FLAG    r12, "return_progress", 0
@@ -2995,6 +2996,7 @@ put_timings:                            ; ,"timings":{...}
         mov     edi, [count_reply]
         mov     rsi, [time_reply]
         call    put_ratio
+        call    put_draft_timings
         PUT     '}'
         ret
 put_usage:                              ; ,"usage":{...}
