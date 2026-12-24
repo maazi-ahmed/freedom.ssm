@@ -22,7 +22,7 @@ kx              equ 36                  ; a number of x
 ; the sums.  The third dimension: with J(5) = 1 the experts that a token asks,
 ; with 2 matrices that lie one behind the other.
 
-        GPROG   sh_mul, 4, 10           ; PTR: weights, x, out, choice of experts
+        GPROG   sh_mul, 4, 12           ; PTR: weights, x, out, choice of experts
 %define mu_rows     PAR(0)
 %define mu_row      PAR(1)              ; words from one row to the next,
 %define mu_x        PAR(2)              ; floats from one column to the next: of x,
@@ -33,6 +33,8 @@ kx              equ 36                  ; a number of x
 %define mu_zx       PAR(7)              ;   x,
 %define mu_zo       PAR(8)              ;   results
 %define mu_choice   PAR(9)              ; numbers of a column in the choice of experts
+%define mu_map      PAR(10)             ; J(5) = 3: where sh_sort says who asks which expert,
+%define mu_tiles    PAR(11)             ;   and where its tiles are
         GREG    %$s, 32                  ; sums
         GREG    %$wb, 8                  ; where the rows begin,
         GREG    %$xb, 8                  ;   and the columns
@@ -68,6 +70,8 @@ kx              equ 36                  ; a number of x
         GREG    %$nb, 8
         GREG    %$at                    ; J(4) = 2: where the weights of an item go,
         GREG    %$it                    ;   and the first item of a round
+        GREG    %$nc                    ; J(5) = 3: columns of this tile, and where their list begins
+        GREG    %$list
         jwhen   J(4), EQ, I(2)
         guse    I(1)
         jelse
@@ -171,13 +175,44 @@ kx              equ 36                  ; a number of x
         jfi
         GEND
 
+%macro TILE_COLUMN 4                     ; %1 = where column %2 of the list begins: %3 from one column of the batch to the
+        gadd    %$u, %$list, %2          ;   next, %4 from one of its experts to the next
+        gld     %$u, PTR(3), %$u
+        gdiv    %$q, %$u, mu_choice
+        gmul    %$q+1, %$q, mu_choice
+        gsub    %$q+1, %$u, %$q+1
+        gmul    %$q, %$q, %3
+        gmad    %1, %$q+1, %4, %$q
+%endmacro
+
 ; J(4) = 2: many rows and columns, with the matrix units of a device.  A group makes 64 x 64 results: of 64 numbers after
 ; the other each of its 64 invocations writes down those of a row and those of a column, then every subgroup multiplies
 ; matrices of J(16) x J(18) and J(18) x J(17).  It has J(19) results: J(22) below each other, J(23) side by side.
 ; J(7) items are 64 weights, each has J(3); J(25) = numbers of a result, J(26) of them for each invocation,
-; J(27) in a subgroup
+; J(27) in a subgroup.  J(5) = 3: a tile has columns that ask the same expert
 part_tiles:
         gmul    %$r0, GROUP_X, J(0)
+        jwhen   J(5), EQ, I(3)
+        gld     %$t, PTR(3), mu_map
+        gcmp    LT, %$ok, SELF_Y, %$t
+        gif     %$ok
+        gmad    %$t, SELF_Y, I(3), mu_tiles
+        gld     %$zw, PTR(3), %$t
+        gmul    %$zw, %$zw, mu_zw
+        gadd    %$t, %$t, I(1)
+        gld     %$list, PTR(3), %$t
+        gadd    %$list, %$list, mu_map
+        gadd    %$list, %$list, I(4)
+        gadd    %$t, %$t, I(1)
+        gld     %$nc, PTR(3), %$t
+        gmov    %$c0, I(0)
+        gmov    %$zx, I(0)
+        gmov    %$zo, I(0)
+        gsub    %$u, %$nc, I(1)
+        gbin    MIN, %$t, IN_X, %$u
+        TILE_COLUMN %$xb, %$t, mu_x, mu_zx
+        jelse
+        gmov    %$nc, mu_cols
         gmul    %$c0, SELF_Y, J(0)
         gmul    %$zx, SELF_Z, mu_zx
         gmul    %$zo, SELF_Z, mu_zo
@@ -186,14 +221,15 @@ part_tiles:
         jelse
         gmov    %$zw, I(0)
         jfi
-        gadd    %$t, %$r0, IN_X
-        gsub    %$u, mu_rows, I(1)
-        gbin    MIN, %$t, %$t, %$u
-        gmad    %$wb, %$t, mu_row, %$zw
         gadd    %$t, %$c0, IN_X
         gsub    %$u, mu_cols, I(1)
         gbin    MIN, %$t, %$t, %$u
         gmad    %$xb, %$t, mu_x, %$zx
+        jfi
+        gadd    %$t, %$r0, IN_X
+        gsub    %$u, mu_rows, I(1)
+        gbin    MIN, %$t, %$t, %$u
+        gmad    %$wb, %$t, mu_row, %$zw
         jrep    40, J(19)
         gczero  J(40)
         jend
@@ -248,7 +284,7 @@ part_tiles:
         gmad    %$t, SUB_N, J(23), J(49)
         gmul    %$t, %$t, J(17)
         gadd    %$u, %$c0, %$t
-        gcmp    LT, %$ok, %$u, mu_cols
+        gcmp    LT, %$ok, %$u, %$nc
         gif     %$ok
         gmad    %$t, %$t, J(20), %$k
         gcloadb %$t
@@ -287,17 +323,25 @@ part_tiles:
         gmad    %$x+2, %$x+3, J(17), %$x+2
         gadd    %$x+2, %$x+2, %$c0       ;   its column
         gcmp    LT, %$ok, %$x+1, mu_rows
-        gcmp    LT, %$x+4, %$x+2, mu_cols
+        gcmp    LT, %$x+4, %$x+2, %$nc
         gand    %$ok, %$ok, %$x+4
         gif     %$ok
+        jwhen   J(5), EQ, I(3)
+        TILE_COLUMN %$v, %$x+2, mu_out, mu_zo
+        gadd    %$v, %$v, %$x+1
+        jelse
         gmad    %$v, %$x+2, mu_out, %$x+1
         gadd    %$v, %$v, %$zo
+        jfi
         gst     PTR(2), %$v, %$x
         gendif
         jend
         gbarrier
         jend
         jend
+        jwhen   J(5), EQ, I(3)
+        gendif
+        jfi
         gret
 
 %macro TILE_ROW 0                       ; four weights of an item with four, %$q
@@ -2135,6 +2179,122 @@ section CODE
         gst     PTR(1), %$t, %$x
         RT_CHOSEN_NEXT
         gendif
+        GEND
+
+; Which columns ask which expert?  One group: first every expert is counted, then its places in the choice (column * m +
+; number) are written one after the other, and tiles of up to 64 of them: expert, the first place, how many.
+; In front of the places: how many tiles there are.  J(1) = experts
+        GPROG   sh_sort, 1, 5           ; PTR: choice
+%define so_n        PAR(0)              ; experts
+%define so_m        PAR(1)
+%define so_cols     PAR(2)
+%define so_map      PAR(3)
+%define so_tiles    PAR(4)
+        GREG    %$e
+        GREG    %$i
+        GREG    %$k
+        GREG    %$t
+        GREG    %$u
+        GREG    %$ok
+        GREG    %$one
+        GREG    %$zero
+        GREG    %$many
+        GREG    %$count
+        GREG    %$first
+        GREG    %$tile
+        GREG    %$c
+        GREG    %$x, 4
+        gmul    %$many, so_cols, so_m
+        gmov    %$one, I(1)
+        gmov    %$zero, I(0)
+        gvar    %$e, IN_X
+        gloop
+        gcmp    GE, %$ok, %$e, so_n
+        gbreakif %$ok
+        gvar    %$count, I(0)
+        gvar    %$i, I(0)
+        gloop
+        gcmp    GE, %$ok, %$i, %$many
+        gbreakif %$ok
+        gld4    %$x, PTR(0), %$i, I(16)
+        jrep    kx, I(4)
+        gcmp    EQ, %$ok, R(%$x, kx, 1), %$e
+        gadd    %$t, %$i, J(kx)
+        gcmp    LT, %$t, %$t, %$many
+        gand    %$ok, %$ok, %$t
+        gsel    %$t, %$ok, %$one, %$zero
+        gadd    %$count, %$count, %$t
+        jend
+        gadd    %$i, %$i, I(4)
+        gendloop
+        gun     UTOF, %$t, %$count
+        gsst    %$e, %$t
+        gadd    %$e, %$e, J(0)
+        gendloop
+        gbarrier
+        gmov    %$e, IN_X
+        gloop
+        gcmp    GE, %$ok, %$e, so_n
+        gbreakif %$ok
+        gvar    %$first, I(0)
+        gvar    %$tile, I(0)
+        gvar    %$k, I(0)
+        gloop
+        gcmp    GE, %$ok, %$k, %$e
+        gbreakif %$ok
+        gsld    %$t, %$k
+        gun     FTOU, %$t, %$t
+        gadd    %$first, %$first, %$t
+        gadd    %$t, %$t, I(63)
+        gshr    %$t, %$t, I(6)
+        gadd    %$tile, %$tile, %$t
+        gadd    %$k, %$k, I(1)
+        gendloop
+        gsld    %$t, %$e
+        gun     FTOU, %$c, %$t
+        gmov    %$k, I(0)
+        gloop
+        gcmp    GE, %$ok, %$k, %$c
+        gbreakif %$ok
+        gmad    %$t, %$tile, I(3), so_tiles
+        gst     PTR(0), %$t, %$e
+        gadd    %$t, %$t, I(1)
+        gadd    %$u, %$first, %$k
+        gst     PTR(0), %$t, %$u
+        gadd    %$t, %$t, I(1)
+        gsub    %$u, %$c, %$k
+        gbin    MIN, %$u, %$u, I(64)
+        gst     PTR(0), %$t, %$u
+        gadd    %$tile, %$tile, I(1)
+        gadd    %$k, %$k, I(64)
+        gendloop
+        gadd    %$t, %$e, I(1)
+        gcmp    EQ, %$ok, %$t, so_n
+        gif     %$ok
+        gst     PTR(0), so_map, %$tile
+        gendif
+        gadd    %$t, so_map, I(4)
+        gvar    %$u, %$t
+        gadd    %$u, %$u, %$first
+        gmov    %$k, I(0)
+        gloop
+        gcmp    GE, %$ok, %$k, %$many
+        gbreakif %$ok
+        gld4    %$x, PTR(0), %$k, I(16)
+        jrep    kx, I(4)
+        gcmp    EQ, %$ok, R(%$x, kx, 1), %$e
+        gadd    %$c, %$k, J(kx)
+        gcmp    LT, %$t, %$c, %$many
+        gand    %$ok, %$ok, %$t
+        gif     %$ok
+        gst     PTR(0), %$u, %$c
+        gadd    %$u, %$u, I(1)
+        gendif
+        jend
+        gadd    %$k, %$k, I(4)
+        gendloop
+        gadd    %$e, %$e, J(0)
+        gendloop
         GEND
 
 ; What stands beside the matrices of the experts.  A number of an expert is added (J(2) = 0) to what it made of a

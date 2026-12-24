@@ -42,6 +42,8 @@ struc GO                                ; a program that is run
                                         ;   of the others
   .many         resd 1                  ; from so many columns on the second one is used, 0 = there is none
   .tiles        resd 1                  ; the same for the third one, when the device multiplies matrices
+  .experts      resd 1                  ; and then it is for so many experts,
+  .least        resd 1                  ;   and this one only for so many columns, on devices that do that
   .x            resd 1
   .y            resd 1
   .z            resd 1
@@ -99,6 +101,7 @@ opt_ngl         resq 1                  ; layers for graphics processors: a numb
 opt_dev         resq 1                  ; which ones
 opt_gpu_check   resd 1
 opt_gpu_list    resd 1
+opt_tiles       resd 1                  ; for tests: from so many columns on they are used
 opt_no_coop     resd 1                  ; matrix units of the devices are not used
 opt_gpu_apart   resd 1                  ; for tests: memory of the devices is only reached with copies
 opt_gpu_times   resd 1
@@ -781,7 +784,10 @@ g2_matrix:
         mov     [rbx+GO.j2+24], ecx
         ; still more: tiles of 64 x 64
         mov     [rbx+GO.j3+24], ecx
-        mov     dword [rbx+GO.tiles], 16
+        mov     eax, 16
+        cmp     dword [opt_tiles], 0
+        cmovne  eax, [opt_tiles]
+        mov     [rbx+GO.tiles], eax
         mov     eax, 64
         mov     [rbx+GO.j3], eax
         mov     [rbx+GO.div+16], eax
@@ -818,6 +824,8 @@ g2_matrix:
         pop     rax
         call    go_num
         FIX     FX_COLS
+        NUM     0
+        NUM     0
         NUM     0
         NUM     0
         NUM     0
@@ -899,6 +907,29 @@ g2_route:
         NUM     [r15+OP.f]
         call    choice_floats
         call    go_num
+        ; for tiles: which columns ask which expert
+        mov     ecx, [r15+OP.n]
+        mov     eax, [r15+OP.m]
+        call    moe_least
+        jz      .ret
+        mov     r12d, eax
+        lea     rsi, [sh_sort]
+        xor     edi, edi
+        call    go_new
+        mov     [rbx+GO.least], r12d
+        mov     eax, [r15+OP.n]
+        mov     [rbx+GO.j1+4], eax
+        mov     dword [rbx+GO.j1], 128
+        mov     dword [rbx+GO.x], 1
+        mov     eax, SY_CHOICE
+        call    go_sym
+        NUM     [r15+OP.n]
+        NUM     [r15+OP.m]
+        FIX     FX_COLS
+        call    choice_map
+        call    go_num
+        call    choice_tiles
+        call    go_num
 .ret:
         RESTORE rbx, r12
         ret
@@ -909,6 +940,46 @@ g2_route:
 choice_floats:                          ; -> eax = where the weights begin, behind the choice
         mov     eax, [n_batch]
         imul    eax, [moe_used]
+        ret
+choice_map:                             ; -> eax = where sh_sort writes: number of tiles, 3 empty words, the places,
+        call    choice_floats
+        add     eax, eax
+        ret
+choice_tiles:                           ; -> eax = and the tiles
+        call    choice_floats
+        lea     eax, [rax+rax*2+4]
+        ret
+choice_words:                           ; -> eax = all of it
+        call    choice_floats
+        lea     ecx, [rax+63]
+        shr     ecx, 6
+        add     ecx, MOE_SORTED
+        lea     ecx, [rcx+rcx*2]
+        lea     eax, [rax+rax*2+4]
+        add     eax, ecx
+        ret
+
+MOE_SORTED      equ 2048                ; experts of a layer, the most that sh_sort counts
+; ecx = experts, eax = how many a column asks -> eax = columns that make tiles worth it, 0 = never (ZF).  A tile costs
+; about as much as a column
+moe_least:
+        cmp     ecx, MOE_SORTED
+        ja      .never
+        push    rdx
+        mov     r8d, eax
+        lea     eax, [rcx*2]
+        xor     edx, edx
+        div     r8d
+        pop     rdx
+        mov     ecx, 32
+        cmp     eax, ecx
+        cmovb   eax, ecx
+        cmp     dword [opt_tiles], 0
+        cmovne  eax, [opt_tiles]
+        test    eax, eax
+        ret
+.never:
+        xor     eax, eax
         ret
 
 ; Parts of a column: m times n floats, from every i floats of b to every step floats of a
@@ -1335,11 +1406,22 @@ g2_moe:
         mov     [rbx+GO.j2+20], eax
         mov     [rbx+GO.j2+12], eax
         mov     [rbx+GO.div+12], eax
-        mov     dword [rbx+GO.tiles], 0
+        mov     dword [rbx+GO.j3+20], 3
+        mov     rcx, [r12+SL.w]
+        mov     ecx, [rcx+TN.ne2]
+        mov     [rbx+GO.experts], ecx
+        mov     eax, [r15+OP.m]
+        call    moe_least
+        mov     [rbx+GO.tiles], eax
         mov     eax, [r15+OP.m]
         mov     [rbx+GO.z], eax
         mov     dword [rbx+3*GY_size+GO.sym+GY.kind], SY_CHOICE
         lea     r8, [rbx+GO.push+4*8]
+        call    choice_map
+        mov     [r8+10*4], eax
+        call    choice_tiles
+        mov     [r8+11*4], eax
+        mov     eax, [r15+OP.m]
         mov     [r8+9*4], eax
         mov     rcx, [r12+SL.w]
         mov     eax, [r8+4]             ; words of an expert

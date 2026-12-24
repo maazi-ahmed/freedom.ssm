@@ -1050,11 +1050,11 @@ gpu_buffers:                            ; r12 = GD, r13 = GH: buffers, and what 
         call    gpu_alloc
         test    eax, eax
         jz      gpu_piece.no
-        mov     esi, [n_batch]
-        imul    esi, [moe_used]
-        test    esi, esi
-        jz      .no_experts
-        shl     rsi, 3
+        cmp     dword [moe_used], 0
+        je      .no_experts
+        call    choice_words
+        mov     esi, eax
+        shl     rsi, 2
         mov     rdi, r12
         mov     edx, GPU_OWN
         lea     rcx, [r13+GH.choice]
@@ -1389,6 +1389,12 @@ gpu_settle:
         lea     rsi, [r15+GO.j2]
         call    .pipe
         mov     [r15+GO.pipe+8], rax
+        cmp     dword [r12+GD.coop], 0
+        jne     .coop_there
+        cmp     dword [r15+GO.least], 0
+        je      .coop_there
+        mov     dword [r15+GO.least], -1 ; never
+.coop_there:
         cmp     dword [r15+GO.tiles], 0
         je      .ret
         cmp     dword [r12+GD.coop], 0
@@ -2481,6 +2487,9 @@ piece_write:
 
 piece_program:                          ; r12 = GO: for all columns, or for every text
         SAVE    rbx, r13
+        mov     eax, [gr_cols]
+        cmp     eax, [r12+GO.least]
+        jb      .ret
         mov     eax, [r12+GO.beside]
         mov     [gr_beside], eax
         xor     ebx, ebx                ; GR, 0 = all of them
@@ -2719,6 +2728,21 @@ piece_program:                          ; r12 = GO: for all columns, or for ever
         xor     edx, edx
         div     r9d
         mov     ecx, [r12+GO.z]
+        cmp     r10d, 2
+        jne     .dispatch
+        cmp     dword [r12+GO.experts], 0
+        je      .dispatch
+        push    rax                     ; all tiles that there can be: some of an expert are not full
+        mov     eax, FX_COLS
+        call    .value
+        imul    eax, ecx
+        add     eax, 63
+        shr     eax, 6
+        add     eax, [r12+GO.experts]
+        mov     r8d, eax
+        pop     rax
+        mov     ecx, 1
+.dispatch:
         VK      CmdDispatch, r15, rax, r8, rcx
         ret
 .value:                                 ; eax = FX_* -> eax, 0 = none of them.  rbx = the text, 0 = all
@@ -2996,6 +3020,7 @@ gt_names:
         GTNAME  sh_attn, "attend"
         GTNAME  sh_pick, "pick"
         GTNAME  sh_route, "route"
+        GTNAME  sh_sort, "sort"
         GTNAME  sh_beside, "beside"
         GTNAME  sh_total, "total"
         GTNAME  sh_spread, "spread"
