@@ -111,6 +111,8 @@ seats_want:                             ; -> eax = replies at the same time that
         je      .ret
         cmp     dword [rc_whole], 0
         jne     .ret
+        cmp     dword [vs_on], 0        ; with pictures, whose tokens have to be read together
+        jne     .ret
         mov     eax, [opt_parallel]
         test    eax, eax
         jg      .said

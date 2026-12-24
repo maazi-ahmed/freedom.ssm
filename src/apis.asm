@@ -481,12 +481,20 @@ message_in:
         je      .use
         IS      "tool_result"
         je      .result
+        IS      "image"
+        je      .picture
         mov     rdi, r12
         call    block_says
         test    ecx, ecx
         jz      .block
         mov     rdi, [in_parts]
         call    add_part
+        jmp     .block
+.picture:                               ; it stays as it is: see vis_request
+        mov     rdi, [in_parts]
+        mov     rsi, [r12]
+        mov     rdx, [r12+8]
+        call    list_add
         jmp     .block
 .thinking:
         SB_BEGIN
@@ -700,6 +708,8 @@ result_parts:
         add     rbx, 16
         TEXT_FIELD "type"
         mov     rsi, rax
+        IS      "image"
+        je      .picture
         IS      "tool_reference"
         jne     .text
         inc     r13d
@@ -713,6 +723,12 @@ result_parts:
         mov     rdi, r12
         mov     esi, V_DICT
         pop     rdx
+        call    list_add
+        jmp     .block
+.picture:                               ; it stays as it is: see vis_request
+        mov     rdi, r12
+        mov     rsi, [rbx-16]
+        mov     rdx, [rbx-8]
         call    list_add
         jmp     .block
 .text:
@@ -1159,7 +1175,7 @@ content_parts:                          ; rax, rdx = text, or list of parts -> r
         IS      "refusal"
         je      .refusal
         IS      "input_image"
-        je      parts_text.no_text
+        je      .picture
         IS      "input_file"
         je      .file
         IS      "input_text"
@@ -1176,6 +1192,12 @@ content_parts:                          ; rax, rdx = text, or list of parts -> r
 .add:
         mov     rdi, r13
         call    add_part
+        jmp     .next
+.picture:                               ; it stays as it is: see vis_request
+        mov     rdi, r13
+        mov     rsi, [rbx-16]
+        mov     rdx, [rbx-8]
+        call    list_add
         jmp     .next
 .refusal:
         BLOCK   rbx-16

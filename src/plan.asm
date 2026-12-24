@@ -169,6 +169,8 @@ c_row:                                  ; a = the row of the matrix p for this t
         ja      tensor_row
         mov     rax, [d_tokens]
         mov     esi, [rax+rbx*4]
+        cmp     esi, IMG_BASE
+        jae     vis_row                 ; a vector of a picture stands here
         jmp     tensor_row
 
 c_norm:                                 ; a = norm(b) * p + q;  f = epsilon, i = 1: LayerNorm, 0: RMS,

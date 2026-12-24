@@ -1570,6 +1570,9 @@ text_tokens:                            ; rax, rdx = a finished prompt -> tokens
 
 ; Adds the tokens of a text: rdi = text, esi = bytes, edx = flags as for tok_encode
 turn_add:
+        cmp     dword [vq_n], 0
+        jne     vis_turn                ; marks in the text stand for pictures
+turn_add_text:
         mov     r8d, edx
         mov     eax, [turn_count]
         lea     rdx, [tokens]
@@ -3562,6 +3565,7 @@ chat:
         call    log_on
         PRINT   10, "Write a message and press Enter.  /new starts over, /exit ends, Ctrl+C stops a reply.", 10
         call    talk_new
+        call    vis_chat_begin
 .next:
         call    log_on
         PRINT   10, "> "
@@ -3599,8 +3603,13 @@ chat:
         LSTR    rdx, ecx, "/bye"
         call    .is
         je      .end
+        mov     rdx, r12
+        mov     esi, r13d
+        call    vis_chat_command
+        je      .next
         mov     rsi, rbx
         mov     rdx, r12
+        call    vis_chat_say
         LSTR    rdi, ecx, "user"
         call    talk_add
         call    talk_run
@@ -3611,9 +3620,11 @@ chat:
 .forget:                                ; the message was not answered
         mov     rax, [talk_list]
         dec     dword [rax+LS.n]
+        call    vis_chat_forget
         jmp     .next
 .new:
         call    talk_new
+        call    vis_chat_new
         call    log_on
         PRINT   "A new conversation.", 10
         jmp     .next

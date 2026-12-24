@@ -82,6 +82,7 @@ model_open:
         inc     dword [pool_running]
         call    pool_start
 .small:
+        call    vis_model
         mov     dword [lora_must], 0    ; adapters may not fit another model
         jmp     draft_open
 .ret:
@@ -153,6 +154,14 @@ model_sizes:
 .batch_high:
         cmp     ecx, eax
         cmova   ecx, eax
+        cmp     dword [vs_on], 0
+        je      .batch_set
+        cmp     ecx, [vs_tokens]        ; a picture is read in one batch
+        jae     .batch_set
+        mov     ecx, [vs_tokens]
+        cmp     ecx, eax
+        cmova   ecx, eax
+.batch_set:
         mov     [n_batch], ecx
         cmp     dword [n_threads], 0
         jne     .ret                    ; they are running already

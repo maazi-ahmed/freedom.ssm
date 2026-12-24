@@ -267,6 +267,7 @@ bench_run:
         mov     rdi, [bn_path]
         mov     rsi, [bn_id]
         call    model_open
+        call    must_write
         cmp     dword [bn_rows], 0
         jne     .said
         call    show_model

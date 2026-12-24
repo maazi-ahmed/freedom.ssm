@@ -77,6 +77,13 @@ header { display: flex; align-items: center; gap: .75rem; padding: .55rem 1rem; 
 .words { min-width: 0; overflow-wrap: anywhere; }
 .mine .words > .said { display: inline-block; max-width: 100%; background: var(--mine); border-radius: .5rem; padding: .5rem .9rem; white-space: pre-wrap; }
 .mine textarea { width: 100%; resize: vertical; }
+.pictures { display: flex; flex-wrap: wrap; gap: .5rem; margin-bottom: .4rem; }
+.pictures img { display: block; max-width: min(16rem, 100%); max-height: 12rem; border: 1px solid var(--line); border-radius: .5rem; }
+.box .pictures { padding: .1rem .3rem 0; margin: 0 0 .25rem; }
+.box .pictures img { max-height: 4.5rem; max-width: 8rem; }
+.box .pictures figure { position: relative; margin: 0; }
+.box .pictures button { position: absolute; top: .15rem; inset-inline-end: .15rem; padding: 0 .4rem; line-height: 1.4; }
+.box.over { border: 1px dashed var(--accent); }
 .reply > :first-child { margin-top: 0; }
 .reply > :last-child { margin-bottom: 0; }
 .reply p, .reply ul, .reply ol, .reply blockquote { margin: .7rem 0; }
@@ -185,8 +192,11 @@ footer { background: var(--ground); }
   <main id="page"><div id="talk"></div></main>
   <footer id="writing">
     <form id="form"><div class="box">
+      <div id="chosen" class="pictures" hidden></div>
       <textarea id="text" rows="1" dir="auto" placeholder="Message" aria-label="Message" autofocus></textarea>
       <div class="row">
+        <button type="button" id="attach" class="plain" hidden title="Add pictures; you can also drop or paste them">Picture</button>
+        <input id="files" type="file" accept="image/*" multiple hidden>
         <button type="button" id="think" class="plain" hidden>Thinking</button>
         <div id="state" role="status"></div>
         <button id="send" class="main">Send</button>
@@ -419,10 +429,10 @@ function fill(words, chat, n) {                 // the inside of a turn
     if (editing === n) {
       const text = make('textarea', { value: t.content, dir: 'auto', rows: Math.min(12, t.content.split('\n').length + 1) });
       const send = () => {
-        if (!text.value.trim() || running) return;
+        if (!(text.value.trim() || t.pictures) || running) return;
         editing = -1;
         chat.turns.length = n;
-        chat.turns.push({ role: 'user', content: text.value.trim() });
+        chat.turns.push({ role: 'user', content: text.value.trim(), ...(t.pictures && { pictures: t.pictures }) });
         reply(chat);
       };
       text.onkeydown = e => {
@@ -435,8 +445,9 @@ function fill(words, chat, n) {                 // the inside of a turn
       return;
     }
     const copy = button('Copy', () => copyText(t.content, copy), 'plain');
-    words.replaceChildren(make('div', { className: 'said', dir: 'auto', textContent: t.content }),
-      make('div', { className: 'tools' }, copy, button('Edit', () => { if (!running) { editing = n; draw(); } }, 'plain')));
+    words.replaceChildren(...[t.pictures && make('div', { className: 'pictures' }, ...t.pictures.map(src => make('img', { src, alt: 'A picture you sent' }))),
+      t.content && make('div', { className: 'said', dir: 'auto', textContent: t.content }),
+      make('div', { className: 'tools' }, copy, button('Edit', () => { if (!running) { editing = n; draw(); } }, 'plain'))].filter(Boolean));
     return;
   }
   const live = running?.turn === t;
@@ -514,7 +525,10 @@ const fields = {
 
 async function reply(chat, on = false) {          // on: the last reply was cut off and goes on
   const turn = on ? chat.turns.at(-1) : { role: 'assistant', content: '', thoughts: '' };
-  const messages = chat.turns.map(({ role, content }) => ({ role, content }));
+  const sees = !!program?.model?.vision;
+  const messages = chat.turns.map(({ role, content, pictures }) => ({ role, content: !(pictures && sees) ? content :
+    [...pictures.map(url => ({ type: 'image_url', image_url: { url } })), ...(content ? [{ type: 'text', text: content }] : [])] }));
+  const unseen = !sees && chat.turns.some(t => t.pictures) ? 'This model cannot see pictures: only the words were sent.' : '';
   if (on && turn.thoughts) messages.at(-1).reasoning_content = turn.thoughts;
   delete turn.cut;
   delete turn.more;
@@ -602,11 +616,11 @@ async function reply(chat, on = false) {          // on: the last reply was cut 
   $('send').textContent = 'Send';
   if (failure?.name === 'AbortError') { turn.cut = 'Stopped'; turn.more = true; say(''); }
   else if (failure) say(failure.message, true);
-  else say('');
+  else say(unseen);
   if (!turn.content && !turn.thoughts && !end) {        // nothing came: the question goes back to be sent again
     chat.turns.pop();
     const question = chat.turns.pop();
-    if (current() === chat && !$('text').value) { $('text').value = question.content; fit(); }
+    if (current() === chat && !$('text').value && !chosen.length) { $('text').value = question.content; chosen = question.pictures || []; showChosen(); fit(); }
     if (!chat.turns.length) { kept.chats.splice(kept.chats.indexOf(chat), 1); if (kept.now === chat.id) kept.now = null; }
   }
   const follow = atEnd();
@@ -617,6 +631,56 @@ async function reply(chat, on = false) {          // on: the last reply was cut 
 }
 
 // ---- writing -------------------------------------------------------------
+let chosen = [];                // pictures for the next message, as data: addresses
+
+function showChosen() {
+  $('chosen').hidden = !chosen.length;
+  $('chosen').replaceChildren(...chosen.map((src, n) => {
+    const drop = button('\u00d7', () => { chosen.splice(n, 1); showChosen(); });
+    drop.setAttribute('aria-label', 'Take this picture away');
+    return make('figure', {}, make('img', { src, alt: 'A picture to send' }), drop);
+  }));
+}
+// Every kind the browser can show becomes a JPEG of a size that a model and the storage here can take.
+async function choose(files) {
+  if (!program?.model?.vision) return say('This model cannot see pictures.', true);
+  for (const file of files) {
+    try {
+      const picture = await createImageBitmap(file);
+      const scale = Math.min(1, 1536 / Math.max(picture.width, picture.height));
+      const canvas = make('canvas', { width: Math.max(1, Math.round(picture.width * scale)), height: Math.max(1, Math.round(picture.height * scale)) });
+      const paint = canvas.getContext('2d');
+      paint.fillStyle = '#fff';                 // where a picture is transparent
+      paint.fillRect(0, 0, canvas.width, canvas.height);
+      paint.drawImage(picture, 0, 0, canvas.width, canvas.height);
+      chosen.push(canvas.toDataURL('image/jpeg', .92));
+      say('');
+    } catch { say(`${file.name || 'This file'} is not a picture that can be read.`, true); }
+  }
+  showChosen();
+  $('text').focus();
+}
+$('attach').onclick = () => $('files').click();
+$('files').onchange = () => { choose([...$('files').files]); $('files').value = ''; };
+$('text').addEventListener('paste', e => {
+  const files = [...e.clipboardData.files];
+  if (files.length && program?.model?.vision) { e.preventDefault(); choose(files); }
+});
+const carriesFiles = e => !$('writing').hidden && e.dataTransfer.types.includes('Files');
+const box = $('form').firstElementChild;
+for (const kind of ['dragenter', 'dragover']) $('right').addEventListener(kind, e => {
+  if (!carriesFiles(e)) return;
+  e.preventDefault();
+  box.classList.add('over');
+});
+$('right').addEventListener('dragleave', e => { if (!$('right').contains(e.relatedTarget)) box.classList.remove('over'); });
+$('right').addEventListener('drop', e => {
+  if (!carriesFiles(e)) return;
+  e.preventDefault();                           // else the browser would leave the page for the file
+  box.classList.remove('over');
+  choose([...e.dataTransfer.files]);
+});
+
 function fit() {
   const t = $('text');
   t.style.height = 'auto';
@@ -634,15 +698,17 @@ $('form').addEventListener('submit', e => {
   e.preventDefault();
   if (running) return running.stop.abort();
   const text = $('text').value.trim();
-  if (!text) return;
+  if (!text && !chosen.length) return;
   if (program && program.model?.state !== 'ready') return view('models');
   let chat = current();
   if (!chat) {
-    chat = { id: Date.now().toString(36), title: text.replace(/\s+/g, ' ').slice(0, 60), turns: [] };
+    chat = { id: Date.now().toString(36), title: text.replace(/\s+/g, ' ').slice(0, 60) || 'A picture', turns: [] };
     kept.chats.unshift(chat);
     kept.now = chat.id;
   }
-  chat.turns.push({ role: 'user', content: text });
+  chat.turns.push({ role: 'user', content: text, ...(chosen.length && { pictures: chosen }) });
+  chosen = [];
+  showChosen();
   $('text').value = '';
   fit();
   reply(chat);
@@ -657,6 +723,7 @@ $('new').onclick = () => {
 };
 $('think').onclick = () => { set.think = set.think === false; keep(); think(); };
 function think() {
+  $('attach').hidden = !program?.model?.vision;
   $('think').hidden = !program?.model?.thinking;
   $('think').setAttribute('aria-pressed', String(set.think !== false));
   $('think').title = set.think === false ? 'The model answers at once' : 'The model thinks before it answers';

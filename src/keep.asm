@@ -1011,7 +1011,13 @@ h_slot:                                 ; POST /slots/N?action=save|restore|eras
         mov     dword [rbx+CN.unread], 1
         ERROR_ANSWER 501, "This server does not support slots action. Start it with `--slot-save-path`"
         ret
+.pictures:
+        mov     dword [rbx+CN.unread], 1
+        ERROR_ANSWER 501, "This server does not save slots while it reads pictures (--mmproj)"
+        ret
 .on:
+        cmp     dword [vs_on], 0        ; the tokens of a picture mean nothing in another run
+        jne     .pictures
         lea     rdi, [rbx+CN.arena]
         call    desk_take
         mov     dword [rbx+CN.unread], 1

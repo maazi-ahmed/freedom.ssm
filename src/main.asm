@@ -122,6 +122,7 @@
         SOURCE  "bench.asm"
         SOURCE  "loadgen.asm"
         SOURCE  "image.asm"
+        SOURCE  "vision.asm"
 
 TOKENS_MAX      equ CTX_MAX
 
@@ -205,6 +206,13 @@ eval_tokens:
         cmp     esi, ebx
         cmova   esi, ebx
         sub     ebx, esi
+        jz      .uncut
+        cmp     dword [vs_on], 0
+        je      .uncut
+        mov     rdi, r12
+        call    vis_cut                 ; a picture is read in one batch
+        add     ebx, eax
+.uncut:
         mov     rdi, r12
         lea     r12, [r12+rsi*4]
         xor     edx, edx
@@ -554,7 +562,12 @@ test_logits:
         test    eax, eax
         js      .read
         cmp     eax, [hp_vocab]
-        jae     .number
+        jb      .token
+        cmp     dword [vs_on], 0        ; a place of a picture of --image
+        je      .number
+        cmp     eax, IMG_BASE
+        jb      .number
+.token:
         lea     rdx, [tokens]
         mov     [rdx+rbx*4], eax
         inc     ebx
@@ -583,6 +596,14 @@ test_logits:
         cmova   esi, [n_batch]
         lea     rdi, [tokens]
         lea     rdi, [rdi+r12*4]
+        mov     eax, ebx
+        sub     eax, r12d
+        cmp     esi, eax
+        jae     .uncut
+        cmp     dword [vs_on], 0
+        je      .uncut
+        call    vis_cut                 ; a picture is read in one batch
+.uncut:
         add     r12d, esi
         mov     edx, 1
         call    decode
