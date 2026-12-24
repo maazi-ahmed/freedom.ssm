@@ -41,16 +41,19 @@ opt_open        resd 1
 opt_no_open     resd 1
 opt_offline     resd 1
 opt_no_autoload resd 1
+opt_props       resd 1
+                resd 1
 opt_nothing     resq 1                  ; for options that change nothing here
 
 section .data
         align   8, db 0
 opt_ctx         dd 0                    ; 0 = as much as fits, see choose_context
-opt_batch       dd 64
+opt_batch       dd -1                   ; tokens of a batch, -1 = 64, or 512 with a graphics processor
 opt_threads     dd 0
 opt_read        dd 128
 opt_port        dd 0                    ; 0 = 8137, or the next one that is free
 opt_budget      dd -1                   ; tokens for thoughts, -1 = no limit
+opt_cache_ram   dd CACHE_RAM_AUTO       ; --cache-ram: millions of bytes for texts put aside, -1 = no limit
 opt_ping        dd 30                   ; seconds without any data, then a stream gets a sign of life
 
 section .rdata
@@ -98,6 +101,7 @@ option_table:
         OPT     OK_INT,   opt_threads,     "-t", "--threads"
         OPT     OK_TEXT,  opt_kv,          "--kv"
         OPT     OK_TEXT,  opt_ngl,         "-ngl", "--gpu-layers", "--n-gpu-layers"
+        OPT     OK_TEXT,  opt_shares,      "-ts", "--tensor-split"
         OPT     OK_FLAG,  opt_gpu_check,   "--gpu-check"
         OPT     OK_FLAG,  opt_gpu_times,   "--gpu-times"
         OPT     OK_TEXT,  opt_dev,         "-dev", "--device"
@@ -151,6 +155,18 @@ option_table:
         OPT     OK_FLAG,  opt_no_open,     "--no-open", "--no-browser"
         OPT     OK_FLAG,  opt_no_autoload, "--no-models-autoload"
         OPT     OK_INT,   opt_ping,        "--sse-ping-interval"
+        OPT     OK_FLAG,  opt_props,       "--props"
+        OPT     OK_INT,   opt_parallel,    "-np", "--parallel"
+        OPT     OK_FLAG,  opt_unified,     "-kvu", "--kv-unified"
+        OPT     OK_ZERO,  opt_unified,     "-no-kvu", "--no-kv-unified"
+        OPT     OK_INT,   opt_share,       "--prompt-share"
+        OPT     OK_FLAG,  opt_no_slots,    "--no-slots"
+        OPT     OK_ZERO,  opt_no_slots,    "--slots"
+        OPT     OK_TEXT,  opt_slot_path,   "--slot-save-path"
+        OPT     OK_INT,   opt_cache_ram,   "-cram", "--cache-ram"
+        OPT     OK_FLAG,  opt_no_cache,    "--no-cache-prompt"
+        OPT     OK_ZERO,  opt_no_cache,    "--cache-prompt"
+        OPT     OK_FLAG,  opt_spm_infill,  "--spm-infill"
         ; vectors for texts
         OPT     OK_TEXT,  opt_pooling,     "--pooling"
         OPT     OK_TEXT,  opt_attention,   "--attention"
@@ -171,6 +187,8 @@ option_table:
         OPT     OK_TEXT,  opt_ids,         "--ids"
         OPT     OK_TEXT,  opt_dump,        "--dump"
         OPT     OK_TEXT,  opt_choose,      "--sample-test"
+        OPT     OK_FLAG,  opt_keep_test,   "--keep-test"
+        OPT     OK_INT,   opt_seats_test,  "--seats-test"
         OPT     OK_FLAG,  opt_rough,       "--rough-gelu"
         OPT     OK_FLAG,  opt_version,     "--version"
         OPT     OK_FLAG,  opt_help,        "-h", "--help", "--usage"
@@ -179,14 +197,14 @@ option_table:
                                            "--no-mmap", "--mmap", "--warmup", "--no-warmup", "-v", "--verbose", \
                                            "--log-disable", "--no-perf", "--perf", "-e", "--escape", "-kvo", "-nkvo", \
                                            "--kv-offload", "--no-kv-offload", "-cb", "--cont-batching", "-nocb", \
-                                           "--no-cont-batching", "--slots", "--no-slots", "--props", "--metrics", \
+                                           "--no-cont-batching", "--metrics", \
                                            "--swa-full", "-nr", "--no-repack", "--repack", "--no-mmproj", "-ag", \
                                            "--no-display-prompt", "-co", "--color", "-i", "--interactive", "--simple-io", \
-                                           "--context-shift", "--no-context-shift", "--cache-prompt", "--models-autoload", \
+                                           "--context-shift", "--no-context-shift", "--models-autoload", \
                                            "--embedding", "--embeddings"
         OPT     OK_SKIP_VALUE, opt_nothing, "-fa", "--flash-attn", \
                                            "-sm", "--split-mode", "-ts", "--tensor-split", "-mg", "--main-gpu", "-ctk", \
-                                           "--cache-type-k", "-ctv", "--cache-type-v", "-np", "--parallel", "-tb", \
+                                           "--cache-type-k", "-ctv", "--cache-type-v", "-tb", \
                                            "--threads-batch", "--numa", "--prio", "--poll", "-ot", "--override-tensor", \
                                            "-to", "--timeout", "--threads-http", "--keep", "-lv", "--verbosity", \
                                            "--models-max", "-ncmoe", "--n-cpu-moe", "-fit", "--fit", "-lm", "--load-mode"
@@ -267,7 +285,12 @@ help_text:
         db "       --host ADDRESS         127.0.0.1 = only this computer; 0.0.0.0 = the network too", 10
         db "       --port N               (8137)", 10
         db "       --api-key KEY          programs must send this key", 10
-        db "       --no-open              do not open the browser", 10, 10
+        db "       --no-open              do not open the browser", 10
+        db "  -np, --parallel N           replies at the same time (4 if the memory is enough); each has a part of -c,", 10
+        db "       --kv-unified           or each can have all of it", 10
+        db "       --prompt-share N       tokens of new prompts in a batch while others write (a quarter of -b)", 10
+        db "  -cram, --cache-ram N        MB for conversations that are put aside (an eighth of the memory; 0 = none)", 10
+        db "       --slot-save-path DIR   lets programs save conversations there", 10, 10
         db "In the chat: /new starts over, /exit ends, Ctrl+C stops a reply.", 10
 help_end:
 

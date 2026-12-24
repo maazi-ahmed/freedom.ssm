@@ -133,7 +133,7 @@ engine_layout:                          ; rdi = address of the memory (0 to meas
         jne     .many
         cmp     dword [all_logits], 0
         jne     .many
-        mov     ecx, 1
+        mov     ecx, [logit_cols]
 .many:
         imul    rdi, rcx
         CARVE   rbx+BF.ptr
@@ -290,6 +290,8 @@ engine_layout:                          ; rdi = address of the memory (0 to meas
         cmova   eax, ecx
 .ring:
         mov     [r15+LY.ring], eax
+        cmp     dword [r15+LY.same], 0
+        jne     .same
         cmp     dword [r15+LY.dev], 0
         je      .cells_here
         cmp     dword [opt_gpu_check], 0
@@ -305,9 +307,12 @@ engine_layout:                          ; rdi = address of the memory (0 to meas
         imul    rcx, rax
         mov     rdi, rcx
         CARVE   r15+LY.vcache
+.pool:
         mov     ecx, [r15+LY.block]
         test    ecx, ecx
         jz      .cached
+        cmp     dword [r15+LY.ratio], 0
+        cmovne  ecx, [r15+LY.ratio]
         cmp     dword [r15+LY.follows], 0
         jne     .cached
         mov     eax, [n_ctx]            ; and the keys of whole blocks
@@ -317,8 +322,42 @@ engine_layout:                          ; rdi = address of the memory (0 to meas
         mov     ecx, [idx_size]
         imul    rax, rcx
         lea     rdi, [rax*4]
+        cmp     dword [r15+LY.same], 0
+        je      .pool_size
+        call    .round
+.pool_size:
         CARVE   r15+LY.pool
         jmp     .cached
+.same:                                  ; keys that are values, too (of one head), and behind them cells made of
+        cmp     [r15+LY.maker], r15     ;   several tokens each
+        jne     .no_cells
+        mov     ecx, [r15+LY.ratio]     ; (the keys for the index belong to the same layer)
+        test    ecx, ecx
+        jz      .no_cells
+        mov     eax, [n_ctx]
+        xor     edx, edx
+        div     ecx
+        add     eax, [r15+LY.ring]
+.no_cells:
+        mov     ecx, [r15+LY.kcell]
+        mov     edi, eax
+        imul    rdi, rcx
+        call    .round
+        CARVE   r15+LY.kcache
+        mov     rax, [r15+LY.kcache]
+        mov     [r15+LY.vcache], rax
+        cmp     [r15+LY.maker], r15
+        je      .pool
+        jmp     .cached
+.round:                                 ; the distance between two such caches is a multiple of the cells
+        mov     ecx, [r15+LY.kcell]
+        shl     ecx, 6
+        lea     rax, [rdi+rcx-1]
+        xor     edx, edx
+        div     rcx
+        imul    rax, rcx
+        mov     rdi, rax
+        ret
 .both:                                  ; a text is read at once and then forgotten,
         cmp     dword [rc_shared], 0
         jne     .ring
@@ -384,6 +423,7 @@ engine_layout:                          ; rdi = address of the memory (0 to meas
         mov     rax, r12
         sub     rax, rbx
         mov     [kv_total], rax
+        mov     [kv_base], rbx
         mov     rax, r12
         sub     rax, r13
         RESTORE rbx, rbp, r12, r13, r14, r15

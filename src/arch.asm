@@ -89,6 +89,7 @@ loop_layers     resd 1                  ;   this many of them,
 loop_bare       resd 1                  ;   without a norm in between
 rc_situ         resd 4                  ; the numbers of ACT_SITU
 rc_clamp_act    resd 1                  ; ACT_CLAMPED or ACT_CLAMPED_IN: how the limits below work
+rc_limit_same   resd 1                  ; 1 = the second of these is like the first when the file does not say it
 rc_limit_exp    resd LAYERS_MAX         ; limits for gate and up of the experts of a layer, 0 = none
 rc_limit_ffn    resd LAYERS_MAX         ;   and of its other networks
 rc_xielu        resd 4 * LAYERS_MAX
@@ -254,6 +255,9 @@ arch_table:
   ARCH "mellum",        F_SWA | F_MNORM | F_KNORM | F_KGATE, ACT_SILU,  GATE_SOFTMAX, su_mellum
   ARCH "pangu-embedded", 0,                             ACT_SILU,  GATE_SOFTMAX, 0
   ARCH "deepseek2",     F_ADJ | F_KEXPERT,              ACT_SILU,  GATE_SOFTMAX, su_deepseek2
+  ARCH "xing4_0",       F_ADJ | F_KEXPERT,              ACT_SILU,  GATE_SOFTMAX, su_xing4
+  ARCH "deepseek4",     F_ADJ | F_KEXPERT,              ACT_SILU,  GATE_SOFTPLUS, su_deepseek4
+  ARCH "deepseek41",    F_ADJ | F_KEXPERT,              ACT_SILU,  GATE_SOFTPLUS, su_deepseek41
   ARCH "mistral4",      F_ADJ | F_KEXPERT,              ACT_SILU,  GATE_SOFTMAX, su_mla
   ARCH "minicpm3",      0,                              ACT_SILU,  GATE_SOFTMAX, su_minicpm3
   ARCH "deepseek32",    F_ADJ | F_KEXPERT,              ACT_SILU,  GATE_SIGMOID, su_deepseek32
@@ -295,6 +299,9 @@ arch_table:
   ARCH "nemotron_h",    F_NOROPE | F_KNORM | F_KSCALE,  ACT_RELU2, GATE_SIGMOID, su_nemotron_h
   ARCH "nemotron_h_moe", F_NOROPE | F_KNORM | F_KSCALE, ACT_RELU2, GATE_SIGMOID, su_nemotron_h
   ARCH "nemochonk",     F_NOROPE | F_KEXPERT,           ACT_RELU2_SOFT, GATE_SIGMOID, su_nemochonk
+  ARCH "glm5-next",     F_NOROPE | F_KEXPERT,           ACT_SILU,  GATE_SIGMOID, su_glm5next
+  ARCH "kimi-k3",       F_NOROPE | F_KEXPERT,           ACT_SITU,  GATE_SIGMOID, su_kimi_k3
+  ARCH "kimi-k31",      F_NOROPE | F_KEXPERT,           ACT_SITU,  GATE_SIGMOID, su_kimi_k31
   ARCH "raon1",         F_NOROPE | F_KEXPERT,           ACT_SITU,  GATE_SIGMOID, su_raon1
   ARCH "lfm2",          F_SWA,                          ACT_SILU,  GATE_SOFTMAX, su_lfm2
   ARCH "lfm2moe",       F_MNORM | F_KGATE,              ACT_SILU,  GATE_SOFTMAX, su_lfm2
@@ -1266,6 +1273,11 @@ activation_limits:
         LSTR    rdi, esi, ".swiglu_clamp_shexp"
         call    kv_arch
         mov     r13, rax
+        test    rax, rax
+        jnz     .both
+        cmp     dword [rc_limit_same], 0
+        cmovne  r13, r12
+.both:
         xor     r14d, r14d
 .layer:
         mov     rdi, r12

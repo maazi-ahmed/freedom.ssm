@@ -78,6 +78,7 @@ type_tab:
         TYPEROW T_IQ3_S,   CL_B,   110, 256, "IQ3_S"
         TYPEROW T_IQ2_S,   CL_K,   82,  256, "IQ2_S"
         TYPEROW T_IQ4_XS,  CL_B,   136, 256, "IQ4_XS"
+        TYPEROW T_I32,     CL_NONE, 4,  1,   "I32"
         TYPEROW T_IQ1_M,   CL_K,   56,  256, "IQ1_M"
         TYPEROW T_BF16,    CL_F,   2,   1,   "BF16"
         TYPEROW T_TQ1_0,   CL_B,   54,  256, "TQ1_0"

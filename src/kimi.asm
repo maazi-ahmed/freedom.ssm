@@ -1,5 +1,5 @@
 ; ======================================================================
-; kimi.asm - Kimi Linear, Ling 3 and Raon 1: delta nets (recur.asm) that
+; kimi.asm - Kimi Linear, Ling 3, Raon 1 and GLM 5.3: delta nets (recur.asm) that
 ;            forget every channel at a speed of its own, and now and then a
 ;            layer of attention through small vectors (mla.asm)
 ; ======================================================================
@@ -9,6 +9,7 @@ section .mbss
 kda_size        resd 1                  ; floats of a head,
 kda_heads       resd 1                  ;   and how many there are
 kda_floor       resd 1                  ; 0, or the lowest logarithm of what stays of a state
+kda_eps         resd 1                  ; for the length of queries and keys, 0 = as for all norms
 kda_minus       resd 1                  ; 1 = the speeds of the heads count from the other side
 
 section CODE
@@ -25,6 +26,63 @@ su_bailingmoe3:
         mov     dword [rc_clamp_act], ACT_CLAMPED
         call    activation_limits
         jmp     su_kimi_linear
+
+su_glm5next:                            ; four streams, and an index of blocks (sparse.asm)
+        call    sinkhorn_settings
+        mov     eax, [hy_small]
+        mov     [hy_read_add], eax
+        mov     dword [rc_limit_same], 1
+        mov     dword [rc_clamp_act], ACT_CLAMPED_IN
+        call    activation_limits
+        call    kda_floor_settings
+        SETF    kda_eps, f_1e_6
+        call    weights_settings
+        KEY_FLT ".attention.layer_norm_epsilon", idx_eps, f_zero
+        mov     dword [idx_runs], REF(B_P, 128)
+        KEY_ENTRY ".attention.indexer.types", dsa_types_kv
+        call    su_kimi_linear
+        SETFN   rc_shape, .shape
+        ret
+.shape:
+        mov     dword [r15+LY.block], 0
+        call    shape_kda
+        cmp     dword [r15+LY.caches], 0
+        je      small_rope.ret
+        cmp     qword [r15+S_K_B+SL.w], 0
+        je      not_supported
+        call    index_place
+        call    blocks_shape
+index_shared:                           ; a layer may look where a layer before it looked
+        cmp     dword [r15+LY.block], 0
+        je      small_rope.ret
+        mov     rdi, [dsa_types_kv]
+        mov     esi, r14d
+        mov     edx, 1
+        call    hp_layer
+        test    eax, eax
+        jnz     small_rope.ret
+        lea     rax, [layers]
+.before:
+        cmp     rax, r15
+        jae     not_supported
+        cmp     dword [rax+LY.block], 0
+        lea     rax, [rax+LY_size]
+        je      .before
+        mov     dword [r15+LY.follows], 1
+        mov     qword [r15+LY.state_bytes], 0
+        ret
+
+kda_floor_settings:                     ; for speeds that are less than 0 in the file
+        KEY_FLT ".kda.gate_lower_bound", kda_floor, f_minus_inf
+        cmp     dword [kda_floor], 0
+        je      not_supported
+        mov     dword [kda_minus], 1
+        cmp     dword [kda_floor], __float32__(-__Infinity__)
+        jne     .ret
+        mov     dword [kda_floor], 0
+        mov     dword [kda_minus], 0
+.ret:
+        ret
 
 su_raon1:                               ; four streams (hyper.asm)
         mov     edi, HY_HELMERT
@@ -266,6 +324,10 @@ attn_kda:                               ; esi = input, edx = result
         call    e_norm
         cvtsi2ss xmm1, ebx
         movss   xmm0, [rax+OP.f]
+        cmp     dword [kda_eps], 0
+        je      .eps
+        movss   xmm0, [kda_eps]
+.eps:
         divss   xmm0, xmm1
         movss   [rax+OP.f], xmm0
         movss   xmm0, [f_one]

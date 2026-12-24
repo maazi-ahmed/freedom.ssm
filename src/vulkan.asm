@@ -34,9 +34,11 @@ struc GD                                ; a device
   .fence        resq 1
   .cmd          resq 1                  ; for copies
   .lap          resq 1                  ; GM they go through
+  .back         resq 1                  ; GM for what comes back
   .heap         resq 1                  ; bytes of its memory
   .taken        resq 1                  ; bytes that we have taken of it
   .largest      resq 1                  ; the largest piece it gives
+  .heap_n       resd 1                  ; which one that is
   .family       resd 1
   .local        resd 1                  ; type of its own memory,
   .shared       resd 1                  ;   of memory that both write,
@@ -76,7 +78,7 @@ imp_vk%1        resq 1
         %1      CreateCommandPool, DestroyCommandPool, AllocateCommandBuffers, BeginCommandBuffer, EndCommandBuffer
         %1      CmdBindPipeline, CmdPushConstants, CmdDispatch, CmdCopyBuffer, CmdPipelineBarrier
         %1      CreateFence, DestroyFence, ResetFences, WaitForFences, QueueSubmit, DeviceWaitIdle, DestroyPipelineLayout
-        %1      CreateQueryPool, CmdResetQueryPool, CmdWriteTimestamp, GetQueryPoolResults
+        %1      GetPhysicalDeviceMemoryProperties2, CreateQueryPool, CmdResetQueryPool, CmdWriteTimestamp, GetQueryPoolResults
 %endmacro
         VKALL   VKNAMES
 vk_instance     resq 1
@@ -310,7 +312,9 @@ gpu_look:                               ; rdi = what Vulkan calls it: one more G
         test    dword [rdi+rax+8], 1
         jz      .next_heap
         cmp     r8, [rdi+rax]
-        cmovb   r8, [rdi+rax]
+        jae     .next_heap
+        mov     r8, [rdi+rax]
+        mov     [rbx+GD.heap_n], ecx
 .next_heap:
         inc     ecx
         jmp     .heap
@@ -692,6 +696,80 @@ gpu_filled:                             ; rdi = GD, rsi = GM, rdx = from which b
         call    gpu_submit
         RESTORE rbx, rbp, r12, r13
 .ret:
+        ret
+
+gpu_fetch:                              ; rdi = GD, rsi = GM, rdx = from which byte on, rcx = bytes (at most GPU_LAPS)
+        mov     rax, [rsi+GM.map]       ;   -> rax = where we can read them
+        test    rax, rax
+        jz      .copy
+        add     rax, rdx
+        ret
+.copy:
+        SAVE    rbx, rbp, r12, r13
+        mov     rbx, rdi
+        mov     r12, rsi
+        mov     r13, rdx
+        mov     rbp, rcx
+        cmp     qword [rbx+GD.back], 0
+        jne     .there
+        mov     edi, GM_size
+        call    plat_alloc
+        mov     [rbx+GD.back], rax
+        mov     rdi, rbx
+        mov     esi, GPU_LAPS
+        mov     edx, GPU_READ
+        mov     rcx, rax
+        call    gpu_alloc
+        test    eax, eax
+        jz      gpu_place.none
+.there:
+        mov     rdi, rbx
+        mov     rsi, [rbx+GD.cmd]
+        call    gpu_begin
+        lea     rdx, [vk_info]
+        mov     [rdx], r13
+        mov     qword [rdx+8], 0
+        mov     [rdx+16], rbp
+        mov     rax, [rbx+GD.back]
+        VK      CmdCopyBuffer, qword [rbx+GD.cmd], qword [r12+GM.buffer], qword [rax+GM.buffer], 1, rdx
+        VK      EndCommandBuffer, qword [rbx+GD.cmd]
+        call    gpu_check
+        mov     rdi, rbx
+        mov     rsi, [rbx+GD.cmd]
+        call    gpu_submit
+        mov     rax, [rbx+GD.back]
+        mov     rax, [rax+GM.map]
+        RESTORE rbx, rbp, r12, r13
+        ret
+
+gpu_free:                               ; rdi = GD -> rax = bytes of its memory that nobody uses
+        SAVE    rbx
+        mov     rbx, rdi
+        mov     eax, 1000059006
+        call    vk_new
+        lea     rax, [vk_more]
+        mov     [rdx+8], rax
+        mov     dword [rax], 1000237000         ; (not every driver knows this one, then it leaves zeros there)
+        VK      GetPhysicalDeviceMemoryProperties2, qword [rbx+GD.phys], rdx
+        mov     ecx, [rbx+GD.heap_n]
+        lea     rdx, [vk_more+16]
+        mov     rax, [rdx+rcx*8]
+        test    rax, rax
+        jz      .guess
+        sub     rax, [rdx+rcx*8+16*8]
+        jns     .ret
+        xor     eax, eax
+        jmp     .ret
+.guess:
+        mov     rax, [rbx+GD.heap]
+        mov     rcx, rax
+        shr     rcx, 3
+        sub     rax, rcx
+        sub     rax, [rbx+GD.taken]
+        jns     .ret
+        xor     eax, eax
+.ret:
+        RESTORE rbx
         ret
 
 ; ---- programs ----------------------------------------------------------------

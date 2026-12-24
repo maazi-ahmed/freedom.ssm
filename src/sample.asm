@@ -59,6 +59,7 @@ bias_n          resd 1                  ; tokens that get something added to the
                 resd 1
 bias_id         resd BIAS_MAX
 bias_add        resd BIAS_MAX
+bias_vars_end:
 section .mbss
         alignb  8
 cd_score        resq 1                  ; the candidates, the best one first: scores,
@@ -554,7 +555,7 @@ last_tokens:
         cmovb   ecx, eax
         mov     eax, [n_past]
         sub     eax, ecx
-        lea     rsi, [cache_ids]
+        mov     rsi, [cache_ids]
         lea     rsi, [rsi+rax*4]
         ret
 

@@ -49,7 +49,10 @@ model_open:
         DIE     "this file holds only a vocabulary"
 .model:
         call    model_sizes
+        call    seats_before
         call    engine_init
+        call    regions_begin
+        call    seats_after
         call    sample_alloc
         call    sp_defaults
         call    sp_begin
@@ -78,6 +81,7 @@ model_close:
         je      .ret
         mov     dword [model_open_now], 0
         call    gpu_close
+        call    keep_clear
         lea     rdi, [tpl_arena]
         call    ar_free
         call    mem_release
@@ -94,7 +98,11 @@ model_sizes:
         mov     dword [ctx_auto], 0
         mov     eax, [opt_ctx]
         test    eax, eax
-        jg      .least
+        jle     .auto
+        mov     edi, eax
+        call    seats_context
+        jmp     .least
+.auto:
         mov     dword [ctx_auto], 1
         mov     eax, CTX_WHOLE
         cmp     dword [rc_both], BOTH_NONE
@@ -118,6 +126,10 @@ model_sizes:
         cmp     dword [rc_both], BOTH_NONE
         jne     .batch_high
         mov     ecx, [opt_batch]
+        test    ecx, ecx
+        jns     .batch_said
+        mov     ecx, 64
+.batch_said:
         cmp     ecx, 1
         jge     .batch_low
         mov     ecx, 1

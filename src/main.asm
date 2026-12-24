@@ -67,6 +67,7 @@
         SOURCE  "variants.asm"
         SOURCE  "qwen4.asm"
         SOURCE  "inkling.asm"
+        SOURCE  "kimi3.asm"
         SOURCE  "gemma.asm"
         SOURCE  "encoder.asm"
         SOURCE  "mla.asm"
@@ -74,6 +75,9 @@
         SOURCE  "kimi.asm"
         SOURCE  "nemochonk.asm"
         SOURCE  "hyper.asm"
+        SOURCE  "deepseek4.asm"
+        SOURCE  "engram.asm"
+        SOURCE  "deepseek41.asm"
         SOURCE  "steer.asm"
         SOURCE  "gemma3n.asm"
         SOURCE  "mamba.asm"
@@ -95,6 +99,12 @@
         SOURCE  "spirv.asm"
         SOURCE  "shaders.asm"
         SOURCE  "offload.asm"
+        SOURCE  "devices.asm"
+        SOURCE  "meters.asm"
+        SOURCE  "infill.asm"
+        SOURCE  "keep.asm"
+        SOURCE  "batch.asm"
+        SOURCE  "seats.asm"
         SOURCE  "command.asm"
 
 TOKENS_MAX      equ CTX_MAX
@@ -126,6 +136,8 @@ start:
         call    plat_init
         call    plat_args
         call    read_options
+        lea     rax, [cache_room]
+        mov     [cache_ids], rax
         cmp     dword [opt_help], 0
         jne     .help
         cmp     dword [opt_version], 0
@@ -156,6 +168,7 @@ start:
 show_model:                             ; a line about it, not mixed with the replies
         call    log_on
         call    model_describe
+        call    gpu_say
         jmp     log_off
 
 ; ---- running the model -----------------------------------------------
@@ -523,12 +536,22 @@ test_logits:
 .read:
         cmp     dword [opt_embed], 0
         jne     embed_test
+        cmp     dword [opt_seats_test], 0
+        jne     batch_test
         xor     r12d, r12d              ; tokens done
         xor     r13d, r13d              ; append after the first batch
 .batch:
         mov     esi, ebx
         sub     esi, r12d
         jz      .end
+        cmp     dword [opt_keep_test], 0
+        je      .go_on
+        push    rsi
+        push    rsi
+        call    keep_test
+        pop     rsi
+        pop     rsi
+.go_on:
         cmp     esi, [n_batch]
         cmova   esi, [n_batch]
         lea     rdi, [tokens]

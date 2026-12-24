@@ -496,7 +496,7 @@ ple_part:                               ; B_X += what the table says about the l
         jmp     e_add
 
 c_ple:                                  ; every stream (m) of a = the vector i, times a gate: how well the stream of a
-        AT      r12, to                 ;   fits to that of b
+        AT      r12, to                 ;   fits to that of b;  j = 1: 0 is a small number more than 0
         AT      r13, from
         mov     eax, [r15+OP.i]
         call    ref_at
@@ -518,7 +518,11 @@ c_ple:                                  ; every stream (m) of a = the vector i, 
         mov     [rsp], eax
         xorpd   xmm1, xmm1
         ucomisd xmm0, xmm1
+        jne     .fits
+        cmp     dword [r15+OP.j], 0
         je      .zero
+        mov     dword [rsp], 0
+.fits:
         mulsd   xmm0, xmm0
         sqrtsd  xmm0, xmm0
         maxsd   xmm0, [d_micro]
@@ -562,7 +566,7 @@ c_ngrams:                               ; a = the rows of the table p for the la
         add     eax, ebx
         push    rbx
         sub     rsp, PLE_HEADS * 4
-        lea     rsi, [cache_ids]
+        mov     rsi, [cache_ids]
         lea     rsi, [rsi+rax*4]        ; this token,
         mov     r9d, eax                ;   and how many are before it
         lea     r10, [ple_mult]

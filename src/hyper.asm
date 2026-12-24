@@ -25,6 +25,7 @@ hy_rounds       resd 1                  ; HY_SINKHORN: so many turns
 hy_raw          resd 1                  ; numbers of the small matrix,
 hy_factors      resd 1                  ;   and factors for them
 hy_eps          resd 1                  ; for the length of all streams
+hy_small        resd 1                  ; HY_SINKHORN: is added to every share, and to every sum
 hy_read_add     resd 1                  ; is added to how much is read,
 hy_write_add    resd 1                  ;   to how much is written,
 hy_times        resd 1                  ;   after a multiplication by this
@@ -112,6 +113,26 @@ hyper_settings:                         ; edi = HY_*;  the numbers above that de
         SETFN   rc_layer, hyper_layer
         SETFN   rc_head, hyper_mean
         ret
+
+sinkhorn_settings:                      ; for a family with HY_SINKHORN and four streams
+        mov     edi, HY_SINKHORN
+        call    hyper_settings
+        cmp     dword [hc_streams], 4
+        jne     not_supported
+        KEY_FLT ".hyper_connection.epsilon", hy_small
+        KEY_INT ".hyper_connection.sinkhorn_iterations", hy_rounds
+        mov     eax, [hy_rounds]
+        dec     eax
+        cmp     eax, 1000
+        ja      not_supported
+        mov     eax, [rc_eps]
+        mov     [hy_eps], eax
+        ret
+
+su_xing4:
+        call    sinkhorn_settings
+        mov     dword [hy_turned], 1
+        jmp     su_mla
 
 ; ---- a layer ----------------------------------------------------------------------
 
@@ -347,7 +368,7 @@ c_hyper:
         mov     ecx, ebp
 .small:
         movss   xmm0, [rdi]
-        addss   xmm0, [hy_eps]
+        addss   xmm0, [hy_small]
         movss   [rdi], xmm0
         add     rdi, 4
         dec     ecx
@@ -394,7 +415,7 @@ c_hyper:
         mov     rsi, r14
         mov     edi, ebp
 .line:
-        movss   xmm0, [hy_eps]
+        movss   xmm0, [hy_small]
         mov     rax, rsi
         mov     ecx, ebp
 .add:
