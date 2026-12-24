@@ -280,7 +280,12 @@ help_text:
         db "       --host ADDRESS         127.0.0.1 = only this computer; 0.0.0.0 = the network too", 10
         db "       --port N               (8137)", 10
         db "       --api-key KEY          programs must send this key", 10
-        db "       --no-open              do not open the browser", 10, 10
+        db "       --no-open              do not open the browser", 10
+        db "  -np, --parallel N           replies at the same time (4 if the memory is enough); each has a part of -c,", 10
+        db "       --kv-unified           or each can have all of it", 10
+        db "       --prompt-share N       tokens of new prompts in a batch while others write (a quarter of -b)", 10
+        db "  -cram, --cache-ram N        MB for conversations that are put aside (an eighth of the memory; 0 = none)", 10
+        db "       --slot-save-path DIR   lets programs save conversations there", 10, 10
         db "In the chat: /new starts over, /exit ends, Ctrl+C stops a reply.", 10
 help_end:
 
