@@ -716,6 +716,7 @@ gpu_coop_j:
         mov     [r8+16*4], r9d
         mov     r10d, [rdi+GD.cn]
         mov     [r8+17*4], r10d
+        mov     [r8+29*4], r10d
         mov     ecx, [rdi+GD.ck]
         mov     [r8+18*4], ecx
         mov     dword [r8+20*4], GPU_TILE_ROW

@@ -44,7 +44,7 @@ G_%1            equ GOPS
         GOP     LOOP, BREAKIF, ENDLOOP, IF, ELSE, ENDIF
         GOP     JSET, JREP, JEND, JWHEN, JELSE, JFI, USE, RET
         GOP     LDH, STH, MAD, LOADI, LD4, LDF4
-        GOP     HSST, CLOADA, CLOADB, CZERO, CMUL, CTAKE, CSTAGE
+        GOP     HSST, CLOADA, CLOADB, CZERO, CMUL, CTAKE, CSTAGE, CFACTOR, CSCALE
 
 %macro gmov 2+
         dw      G_MOV, %1, %2
@@ -163,7 +163,13 @@ G_%1            equ GOPS
 %macro gctake 1                         ; J(21) = 2: what was summed with 16 bits since the last time goes to the sum with 32
         dw      G_CTAKE, %1
 %endmacro
-%macro gcstage 2+                       ; sum number J(k), row after row, to the memory of the group from this place on
+%macro gcfactor 1+                      ; a matrix like a sum, from this place in the memory of the group, row after row
+        dw      G_CFACTOR, %1
+%endmacro
+%macro gcscale 1                        ; sum number J(k) *= it, number by number
+        dw      G_CSCALE, %1
+%endmacro
+%macro gcstage 2+                       ; sum number J(k) to the memory of the group from this place on; J(29) from row to row
         dw      G_CSTAGE, %1, %2
 %endmacro
 %macro gbarrier 0

@@ -1592,8 +1592,8 @@ act_situ_g:                             ; f tanh(x/f) sigmoid(x), g tanh(y/g) (g
         GEND
 
 ; ---- attention -------------------------------------------------------------------
-; A group for every head and block of J(3) columns.  It goes through the cells of the cache in pieces of J(2) = AT_CELLS:
-; scores, softmax with the largest score so far, and what the values add.  J(4) = words of values that an
+; A group for every head and block of J(3) columns.  It goes through the cells of the cache in pieces of AT_CELLS:
+; scores (J(2) = 1: from vectors of 4 numbers), softmax with the largest score so far, and what the values add.  J(4) = words of values that an
 ; invocation takes care of.  J(5) = 1: scores are held below a number.  J(6) = 1: the caches hold floats of 32 bits.
 ; J(7) = 1: every head has a score for nothing at all; 2: the window is a block that begins at a multiple of it
 AT_CELLS        equ 512
@@ -1658,6 +1658,9 @@ AT_ROWS         equ 4                   ; cells that an invocation looks at toge
         GREG    %$ago
         GREG    %$kw
         GREG    %$base_r
+        GREG    %$qv, 64
+        GREG    %$kv, 8
+        GREG    %$kw4, 4
         gmul    %$c0, GROUP_Y, J(3)
         gdiv    %$t, GROUP_X, an_share
         gshr    %$hw, an_hk, I(1)
@@ -1722,6 +1725,47 @@ AT_ROWS         equ 4                   ; cells that an invocation looks at toge
         gadd    %$u, %$t, J(kr)
         gmad    R(%$r, kr, 1), %$u, %$kw, %$kb
         jend
+        jwhen   J(2), EQ, I(1)          ; 8 floats at a time
+        gvar    %$k, I(0)
+        gloop
+        gcmp    GE, %$u, %$k, an_hk
+        gbreakif %$u
+        jrep    kc, J(3)
+        gadd    %$u, R(%$qb, kc, 1), %$k
+        gldf4   R(%$qv, kc, 8), PTR(0), %$u, I(16)
+        gadd    %$u, %$u, I(4)
+        jset    kx, J(kc), I(8), I(4)
+        gldf4   R(%$qv, kx, 1), PTR(0), %$u, I(16)
+        jend
+        jrep    kr, I(AT_ROWS)
+        jwhen   J(6), EQ, I(1)
+        gadd    %$u, R(%$r, kr, 1), %$k
+        gldf4   %$kv, PTR(1), %$u, I(16)
+        gadd    %$u, %$u, I(4)
+        gldf4   %$kv+4, PTR(1), %$u, I(16)
+        jelse
+        gshr    %$u, %$k, I(1)
+        gadd    %$u, %$u, R(%$r, kr, 1)
+        gld4    %$kw4, PTR(1), %$u, I(16)
+        jrep    kw, I(4)
+        gun     HALF, R(%$kv, kw, 2), R(%$kw4, kw, 1)
+        jset    kx, J(kw), I(2), I(1)
+        gun     HALFHI, R(%$kv, kx, 1), R(%$kw4, kw, 1)
+        jend
+        jfi
+        jrep    kc, J(3)
+        gfloat  %$d, 0.0
+        jrep    kw, I(8)
+        jset    kx, J(kc), I(8), J(kw)
+        gmad    %$d, R(%$kv, kw, 1), R(%$qv, kx, 1), %$d
+        jend
+        jset    ks, J(kr), J(3), J(kc)
+        gadd    R(%$s, ks, 1), R(%$s, ks, 1), %$d
+        jend
+        jend
+        gadd    %$k, %$k, I(8)
+        gendloop
+        jelse
         gvar    %$k, I(0)
         gloop
         gcmp    GE, %$u, %$k, %$hw
@@ -1747,6 +1791,7 @@ AT_ROWS         equ 4                   ; cells that an invocation looks at toge
         jend
         gadd    %$k, %$k, I(1)
         gendloop
+        jfi
         gun     ASF, %$d, an_scale
         jrep    kr, I(AT_ROWS)
         gadd    %$u, %$t, J(kr)
@@ -1930,6 +1975,358 @@ AT_ROWS         equ 4                   ; cells that an invocation looks at toge
         gendif
         jend
         gendif
+        jend
+        GEND
+
+; The same with the matrix units of a device, for many columns.  A group for a head and 64 columns takes FA_CELLS cells
+; after the other: scores = keys * queries, a softmax with the largest score so far, results += weights * values, 64 floats
+; of a head at a time.  J(3) = how often there are 64 in a key, J(4) = in a value; J(5) - J(7) as before; J(10) = J(22) / 2.
+; Memory of the group: scores (cell, column), then for every column J(17) times the factor for what was there before
+FA_CELLS        equ 32
+FA_MORE         equ FA_CELLS*64
+fa_t            equ 40                  ; which 64 floats
+        GPROG   sh_attn_tiles, 6, 14
+        GREG    %$c0
+        GREG    %$col
+        GREG    %$pos
+        GREG    %$m
+        GREG    %$mn
+        GREG    %$l
+        GREG    %$last
+        GREG    %$kb
+        GREG    %$vb
+        GREG    %$qb
+        GREG    %$kw                     ; words of a key, of a value
+        GREG    %$vw
+        GREG    %$big
+        GREG    %$zero
+        GREG    %$base
+        GREG    %$t
+        GREG    %$u
+        GREG    %$v
+        GREG    %$w
+        GREG    %$d
+        GREG    %$ok
+        GREG    %$see
+        GREG    %$ago
+        GREG    %$k
+        GREG    %$s
+        GREG    %$x, 8
+        GREG    %$y, 4
+        GREG    %$cell
+        GREG    %$half
+        GREG    %$scale
+; 32 floats of a cell: %1 = the cache, %2 = where the head begins, %3 = words of a cell, %4 = floats of a cell.  The number
+; w of them goes to array %5, at cell + w * TILE or cell * TILE + w (%6 = 1)
+%macro FA_LOAD 6
+        gadd    %$t, %$base, %$cell
+        gsub    %$u, an_cells, I(1)
+        gbin    MIN, %$t, %$t, %$u
+        gmad    %$w, %$t, %3, %2
+        jrep    41, I(4)
+        jset    42, J(fa_t), I(64), I(0)
+        jset    43, J(41), I(8), J(42)
+        gshl    %$t, %$half, I(5)
+        gadd    %$t, %$t, J(43)          ; the first of eight floats
+        gcmp    LT, %$see, %$t, %4
+        gsel    %$u, %$see, %$t, I(0)
+        jwhen   J(6), EQ, I(1)
+        gadd    %$u, %$u, %$w
+        gldf4   %$x, %1, %$u, I(16)
+        gadd    %$u, %$u, I(4)
+        gldf4   %$x+4, %1, %$u, I(16)
+        jelse
+        gshr    %$u, %$u, I(1)
+        gadd    %$u, %$u, %$w
+        gld4    %$y, %1, %$u, I(16)
+        jrep    44, I(4)
+        gun     HALF, R(%$x, 44, 2), R(%$y, 44, 1)
+        jset    45, J(44), I(2), I(1)
+        gun     HALFHI, R(%$x, 45, 1), R(%$y, 44, 1)
+        jend
+        jfi
+        gsub    %$t, %$t, J(42)
+        jrep    44, I(8)
+        gsel    %$v, %$see, R(%$x, 44, 1), %$zero
+        gadd    %$u, %$t, J(44)
+  %if %6
+        gmad    %$u, %$cell, J(20), %$u
+  %else
+        gmad    %$u, %$u, J(20), %$cell
+  %endif
+        ghsst   %5, %$u, %$v
+        jend
+        jend
+%endmacro
+        gmul    %$c0, GROUP_Y, J(0)
+        gdiv    %$t, GROUP_X, an_share
+        gmul    %$t, %$t, an_ring
+        gshr    %$kw, an_hk, I(1)
+        gshr    %$vw, an_hv, I(1)
+        gshl    %$kw, %$kw, J(6)
+        gshl    %$vw, %$vw, J(6)
+        gmul    %$kb, %$t, %$kw
+        gmul    %$vb, %$t, %$vw
+        gld     %$u, PTR(4), I(0)
+        gld     %$t, PTR(4), I(1)
+        gadd    %$last, %$u, %$t
+        gsub    %$last, %$last, I(1)
+        gfloat  %$big, -1.0e30
+        gfloat  %$zero, 0.0
+        gun     ASF, %$scale, an_scale
+        gshr    %$cell, IN_X, I(1)
+        gand    %$half, IN_X, I(1)
+        gadd    %$t, %$c0, IN_X
+        gsub    %$v, an_cols, I(1)
+        gbin    MIN, %$col, %$t, %$v
+        gmul    %$v, %$col, an_q
+        gmad    %$qb, GROUP_X, an_hk, %$v
+        gadd    %$t, %$col, an_first
+        gadd    %$pos, %$u, %$t
+        jwhen   J(7), EQ, I(1)
+        gldf    %$t, PTR(5), GROUP_X
+        gvar    %$m, %$t
+        gfloat  %$t, 1.0
+        gvar    %$l, %$t
+        jelse
+        gvar    %$m, %$big
+        gvar    %$l, %$zero
+        jfi
+        jset    41, J(4), J(19), I(0)
+        jrep    40, J(41)
+        gczero  J(40)
+        jend
+        gvar    %$base, I(0)
+        gloop
+        gcmp    GE, %$t, %$base, an_cells
+        gbreakif %$t
+        ; scores: the sums behind those of the results
+        jset    29, I(64), I(1), I(0)
+        jset    46, J(4), J(19), I(0)
+        jset    47, J(10), J(23), I(0)
+        jrep    48, J(47)
+        jset    49, J(48), I(1), J(46)
+        gczero  J(49)
+        jend
+        jrep    fa_t, J(3)
+        FA_LOAD PTR(1), %$kb, %$kw, an_hk, I(0), 1
+        jset    42, J(fa_t), I(64), I(0)
+        gmul    %$w, IN_X, J(20)
+        jrep    41, I(16)
+        jset    43, J(41), I(4), J(42)
+        gmov    %$t, J(43)
+        gcmp    LT, %$see, %$t, an_hk
+        gsel    %$u, %$see, %$t, I(0)
+        gadd    %$u, %$u, %$qb
+        gldf4   %$x, PTR(0), %$u, I(16)
+        jset    43, J(41), I(4), I(0)
+        jrep    44, I(4)
+        gadd    %$u, %$w, J(43)
+        gadd    %$u, %$u, J(44)
+        ghsst   I(1), %$u, R(%$x, 44, 1)
+        jend
+        jend
+        gbarrier
+        gvar    %$k, I(0)
+        gloop
+        gcmp    GE, %$ok, %$k, I(64)
+        gbreakif %$ok
+        jrep    47, J(10)
+        jset    48, J(47), J(16), I(0)
+        jset    48, J(48), J(20), I(0)
+        gadd    %$t, %$k, J(48)
+        gcloada J(47), %$t
+        jend
+        jrep    49, J(23)
+        gmad    %$t, SUB_N, J(23), J(49)
+        gmul    %$t, %$t, J(17)
+        gmad    %$t, %$t, J(20), %$k
+        gcloadb %$t
+        jrep    47, J(10)
+        jset    48, J(49), J(10), J(47)
+        jset    48, J(48), I(1), J(46)
+        gcmul   J(48), J(47)
+        gctake  J(48)
+        jend
+        jend
+        gadd    %$k, %$k, J(18)
+        gendloop
+        gbarrier
+        jend
+        jrep    49, J(23)
+        gmad    %$t, SUB_N, J(23), J(49)
+        gmul    %$t, %$t, J(17)
+        jrep    47, J(10)
+        jset    48, J(49), J(10), J(47)
+        jset    48, J(48), I(1), J(46)
+        jset    45, J(47), J(16), I(0)
+        jset    45, J(45), I(64), I(0)
+        gadd    %$u, %$t, J(45)
+        gcstage J(48), %$u
+        jend
+        jend
+        gbarrier
+        ; the largest one of my column
+        gvar    %$mn, %$m
+        gvar    %$k, I(0)
+        gloop
+        gcmp    GE, %$ok, %$k, I(FA_CELLS)
+        gbreakif %$ok
+        gmad    %$w, %$k, I(64), IN_X
+        gsld    %$s, %$w
+        gmul    %$s, %$s, %$scale
+        jwhen   J(5), EQ, I(1)
+        gun     ASF, %$v, an_cap
+        gdiv    %$s, %$s, %$v
+        gun     TANH, %$s, %$s
+        gmul    %$s, %$s, %$v
+        jfi
+        gadd    %$u, %$base, %$k
+        gcmp    LT, %$ok, %$u, an_cells
+        gadd    %$v, %$last, an_ring     ; how many tokens ago was this cell written?
+        gsub    %$v, %$v, %$u
+        gmod    %$ago, %$v, an_ring
+        gcmp    LE, %$see, %$ago, %$last
+        gand    %$ok, %$ok, %$see
+        gsub    %$ago, %$last, %$ago
+        gcmp    LE, %$see, %$ago, %$pos
+        gand    %$see, %$see, %$ok
+        jwhen   J(7), EQ, I(2)
+        gdiv    %$u, %$pos, an_window
+        gmul    %$u, %$u, an_window
+        gcmp    GE, %$v, %$ago, %$u
+        jelse
+        gadd    %$u, %$ago, an_window
+        gcmp    GT, %$v, %$u, %$pos
+        gcmp    EQ, %$u, an_window, I(0)
+        gor     %$v, %$v, %$u
+        jfi
+        gand    %$see, %$see, %$v
+        gsel    %$s, %$see, %$s, %$big
+        gsst    %$w, %$s
+        gbin    MAX, %$mn, %$mn, %$s
+        gadd    %$k, %$k, I(1)
+        gendloop
+        ; the weights, and what those before count now
+        gsub    %$d, %$m, %$mn
+        gun     EXP, %$d, %$d
+        gmul    %$l, %$l, %$d
+        gmov    %$m, %$mn
+        gmul    %$t, IN_X, J(17)
+        gadd    %$t, %$t, I(FA_MORE)
+        jrep    44, J(17)
+        gadd    %$u, %$t, J(44)
+        gsst    %$u, %$d
+        jend
+        gfloat  %$d, -1.0e29
+        gmov    %$k, I(0)
+        gloop
+        gcmp    GE, %$ok, %$k, I(FA_CELLS)
+        gbreakif %$ok
+        gmad    %$w, %$k, I(64), IN_X
+        gsld    %$s, %$w
+        gcmp    GT, %$see, %$s, %$d
+        gsub    %$s, %$s, %$mn
+        gun     EXP, %$s, %$s
+        gsel    %$s, %$see, %$s, %$zero
+        gadd    %$l, %$l, %$s
+        gmad    %$w, IN_X, J(20), %$k
+        ghsst   I(0), %$w, %$s
+        gadd    %$k, %$k, I(1)
+        gendloop
+        jrep    fa_t, J(4)
+        FA_LOAD PTR(2), %$vb, %$vw, an_hv, I(1), 0
+        gbarrier
+        jwhen   J(fa_t), EQ, I(0)
+        jrep    47, J(22)
+        jset    48, J(47), J(16), I(0)
+        jset    48, J(48), J(17), I(FA_MORE)
+        gcfactor J(48)
+        jrep    49, J(4)
+        jrep    45, J(23)
+        jset    48, J(49), J(23), J(45)
+        jset    48, J(48), J(22), J(47)
+        gcscale J(48)
+        jend
+        jend
+        jend
+        jfi
+        gmov    %$k, I(0)
+        gloop
+        gcmp    GE, %$ok, %$k, I(FA_CELLS)
+        gbreakif %$ok
+        jrep    47, J(22)
+        jset    48, J(47), J(16), I(0)
+        jset    48, J(48), J(20), I(0)
+        gadd    %$t, %$k, J(48)
+        gcloada J(47), %$t
+        jend
+        jrep    49, J(23)
+        gmad    %$t, SUB_N, J(23), J(49)
+        gmul    %$t, %$t, J(17)
+        gmad    %$t, %$t, J(20), %$k
+        gcloadb %$t
+        jrep    47, J(22)
+        jset    48, J(fa_t), J(23), J(49)
+        jset    48, J(48), J(22), J(47)
+        gcmul   J(48), J(47)
+        jend
+        jend
+        gadd    %$k, %$k, J(18)
+        gendloop
+        jrep    40+9, J(19)
+        jset    48, J(fa_t), J(19), J(49)
+        gctake  J(48)
+        jend
+        gbarrier
+        jend
+        gadd    %$base, %$base, I(FA_CELLS)
+        gendloop
+        ; done: my column says what its results are divided by
+        gmul    %$t, IN_X, J(17)
+        gadd    %$t, %$t, I(FA_MORE)
+        gsst    %$t, %$l
+        gbarrier
+        jset    29, J(17), I(1), I(0)
+        jrep    fa_t, J(4)
+        jrep    49, J(23)
+        jrep    47, J(22)
+        jset    48, J(fa_t), J(23), J(49)
+        jset    48, J(48), J(22), J(47)
+        gmul    %$t, SUB_N, J(25)
+        gcstage J(48), %$t
+        gbarrier
+        jrep    46, J(26)
+        jset    48, J(46), J(27), I(0)
+        gadd    %$u, SUB_IN, J(48)
+        gadd    %$v, %$t, %$u
+        gsld    %$x, %$v
+        gdiv    %$x+1, %$u, J(17)
+        gmul    %$x+2, %$x+1, J(17)
+        gsub    %$x+2, %$u, %$x+2
+        jset    48, J(47), J(16), I(0)
+        gadd    %$x+1, %$x+1, J(48)      ; its column of the 64,
+        gmad    %$x+3, SUB_N, J(23), J(49)
+        gmad    %$x+2, %$x+3, J(17), %$x+2
+        jset    48, J(fa_t), I(64), I(0)
+        gadd    %$x+2, %$x+2, J(48)      ;   and its place in the head
+        gmul    %$u, %$x+1, J(17)
+        gadd    %$u, %$u, I(FA_MORE)
+        gsld    %$u, %$u
+        gdiv    %$x, %$x, %$u
+        gadd    %$x+1, %$x+1, %$c0
+        gcmp    LT, %$ok, %$x+1, an_cols
+        gcmp    LT, %$see, %$x+2, an_hv
+        gand    %$ok, %$ok, %$see
+        gif     %$ok
+        gmad    %$v, GROUP_X, an_hv, %$x+2
+        gmad    %$v, %$x+1, an_out, %$v
+        gst     PTR(3), %$v, %$x
+        gendif
+        jend
+        gbarrier
+        jend
+        jend
         jend
         GEND
 

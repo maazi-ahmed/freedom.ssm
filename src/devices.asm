@@ -1414,14 +1414,56 @@ gpu_settle:
         call    gpu_coop_j
         lea     rax, [part_tiles]
         mov     [jt_subs+8], rax
+        lea     rax, [sh_attn]
+        cmp     [r15+GO.program], rax
+        je      .coop_attn
         call    .pipe_go
+.coop_set:
         mov     [r15+GO.pipe+16], rax
+        jmp     .ret
+.coop_attn:                             ; that is a program of its own, and wants more
+        lea     r8, [jit_j]
+        cmp     dword [r8+21*4], 3      ; sums with 32 bits
+        je      .coop_not
+        test    dword [r8+22*4], 1
+        jnz     .coop_not
+        cmp     dword [r8+18*4], FA_CELLS
+        ja      .coop_not
+        mov     eax, [r8+22*4]
+        shr     eax, 1
+        mov     [r8+10*4], eax
+        imul    eax, [r8+23*4]          ; sums of a subgroup: scores and results
+        mov     ecx, [r8+4*4]
+        imul    ecx, [r8+19*4]
+        add     eax, ecx
+        cmp     eax, JT_SUMS
+        ja      .coop_not
+        mov     eax, [r8+17*4]
+        shl     eax, 6
+        add     eax, FA_MORE
+        mov     [r8+4], eax
+        lea     eax, [rax*4+2*2*64*GPU_TILE_ROW]
+        cmp     eax, [r12+GD.shareable]
+        ja      .coop_not
+        mov     rdi, r12
+        lea     rsi, [sh_attn_tiles]
+        xor     edx, edx
+        call    gpu_pipe
+        jmp     .coop_set
+.coop_not:
+        mov     dword [r15+GO.tiles], 0
         jmp     .ret
 .pipe:
         lea     rdi, [jit_j]
         mov     ecx, 8
         rep     movsd
         mov     dword [jit_j+28*4], 0
+        cmp     dword [r12+GD.vendor], 0x8086
+        jne     .pipe_go
+        lea     rax, [sh_attn]
+        cmp     [r15+GO.program], rax
+        jne     .pipe_go
+        mov     dword [jit_j+8], 0      ; (Intel has too few registers for that)
 .pipe_go:
         mov     rdi, r12
         mov     rsi, [r15+GO.program]

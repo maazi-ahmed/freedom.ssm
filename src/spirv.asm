@@ -54,8 +54,10 @@ jt_first_ptr    resd 1
 jit_j           resd 64                 ; J(0) ...
 jt_left         resd 16                 ; the matrices that were loaded last,
 jt_right        resd 1
-jt_psum         resd 32                 ;   the sums with 16 bits (J(21) = 2), and the others
-jt_csum         resd 32
+JT_SUMS         equ 64
+jt_psum         resd JT_SUMS            ;   the sums with 16 bits (J(21) = 2), and the others
+jt_csum         resd JT_SUMS
+jt_factor       resd 1                  ; the matrix that gcfactor loaded
 
 section CODE
 
@@ -114,7 +116,7 @@ spv_make:
         mov     ecx, JT_REGS
         rep     stosq
         lea     rdi, [jt_psum]
-        mov     ecx, 32
+        mov     ecx, JT_SUMS
         rep     stosq
         mov     ebx, ID_FREE
         call    jt_begin
@@ -1156,7 +1158,7 @@ jt_CLOADB:
         mov     [jt_right], eax
         ret
 jt_coop_sum:                            ; rdi = jt_csum or jt_psum, ecx = which one -> eax = the variable
-        cmp     ecx, 32
+        cmp     ecx, JT_SUMS
         jae     jt_bad
         lea     rdi, [rdi+rcx*4]
         mov     eax, [rdi]
@@ -1214,6 +1216,34 @@ jt_CMUL:
         O       4459, r8d, eax, r9d, r10d, ecx
         O       62, r11d, eax
         ret
+jt_CFACTOR:                             ; a matrix of sums from the memory of the group, row after row
+        call    jt_value
+        mov     r9d, eax
+        call    jt_stage
+        call    jt_group
+        mov     r9d, eax
+        mov     eax, [jit_j+17*4]
+        call    jt_constant
+        mov     r8d, eax
+        xor     eax, eax
+        call    jt_constant
+        NEW     r11d
+        O       4457, ID_CMSUM, r11d, r10d, eax, r8d, 0x30, r9d
+        mov     [jt_factor], r11d
+        ret
+jt_CSCALE:                              ; every number of a sum times the one there
+        call    jt_number
+        mov     ecx, eax
+        lea     rdi, [jt_csum]
+        call    jt_coop_sum
+        mov     r11d, eax
+        NEW     r8d
+        O       61, ID_CMSUM, r8d, r11d
+        mov     r9d, [jt_factor]
+        NEW     eax
+        O       133, ID_CMSUM, eax, r8d, r9d
+        O       62, r11d, eax
+        ret
 jt_CTAKE:
         call    jt_number
         cmp     dword [jit_j+21*4], 2
@@ -1260,7 +1290,7 @@ jt_CSTAGE:
         call    jt_stage
         call    jt_group
         mov     r9d, eax
-        mov     eax, [jit_j+17*4]
+        mov     eax, [jit_j+29*4]
         call    jt_constant
         mov     r8d, eax
         xor     eax, eax
@@ -1603,7 +1633,7 @@ jt_table:
         JT      0, LOOP, BREAKIF, ENDLOOP, IF, ELSE, ENDIF
         JT      0, JSET, JREP, JEND, JWHEN, JELSE, JFI, USE, RET
         JT      0, LDH, STH, MAD, LOADI, LD4, LDF4
-        JT      0, HSST, CLOADA, CLOADB, CZERO, CMUL, CTAKE, CSTAGE
+        JT      0, HSST, CLOADA, CLOADB, CZERO, CMUL, CTAKE, CSTAGE, CFACTOR, CSCALE
 jt_words:                               ; how many operands each has
         db      0, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3
         db      3, 3, 3, 3, 3, 3, 3, 3, 2, 2, 2, 2, 2, 2, 2, 2
@@ -1613,7 +1643,7 @@ jt_words:                               ; how many operands each has
         db      0, 1, 0, 1, 0, 0
         db      4, 2, 0, 3, 0, 0, 1, 0
         db      3, 3, 4, 1, 4, 4
-        db      3, 2, 1, 1, 2, 1, 2
+        db      3, 2, 1, 1, 2, 1, 2, 1, 1
   %if $-jt_words != GOPS
     %error jt_words has gaps
   %endif

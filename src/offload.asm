@@ -555,25 +555,59 @@ g2_attn:
         lea     eax, [rcx+AT_CELLS]
         mov     [rbx+GO.j1+4], eax
         mov     dword [rbx+GO.j1+12], 1
-        mov     edx, 4
+        mov     edx, 8
         cmp     dword [rbx+GO.j1+16], 1
         jbe     .columns
-        mov     edx, 2
+        mov     edx, 4
 .columns:
         mov     [rbx+GO.j2+12], edx
         mov     [rbx+GO.div+12], edx
-        mov     [rbx+GO.many], edx
+        mov     dword [rbx+GO.many], 2
         imul    eax, edx
         mov     [rbx+GO.j2+4], eax
         mov     dword [rbx+GO.div+8], 1
+        mov     eax, [r15+OP.from]      ; can queries and keys be read four at a time?
+        call    ref_stride
+        or      eax, [r12+LY.hkp]
+        or      eax, [r15+OP.from]
+        test    eax, 7
+        setz    al
+        movzx   eax, al
+        mov     [rbx+GO.j1+8], eax
+        mov     [rbx+GO.j2+8], eax
+        ; tiles of 64 columns: these are needed for it, and values the same way
+        mov     dword [rbx+GO.tiles], 0
+        test    eax, eax
+        jz      .no_tiles
+        test    dword [r12+LY.hvp], 7
+        jnz     .no_tiles
+        mov     eax, 16
+        cmp     dword [opt_tiles], 0
+        cmovne  eax, [opt_tiles]
+        mov     [rbx+GO.tiles], eax
+        mov     dword [rbx+GO.j3], 64
+        mov     dword [rbx+GO.j3+8], 1
+        mov     eax, [r12+LY.hkp]
+        add     eax, 63
+        shr     eax, 6
+        mov     [rbx+GO.j3+12], eax
+        mov     eax, [r12+LY.hvp]
+        add     eax, 63
+        shr     eax, 6
+        mov     [rbx+GO.j3+16], eax
+        mov     dword [rbx+GO.div+16], 1
+        mov     dword [rbx+GO.div+20], 64
+.no_tiles:
         xor     eax, eax
         cmp     [rc_softcap], eax
         setne   al
         mov     [rbx+GO.j1+20], eax
         mov     [rbx+GO.j2+20], eax
+        mov     [rbx+GO.j3+20], eax
         mov     eax, [kc_exact]
         mov     [rbx+GO.j1+24], eax
         mov     [rbx+GO.j2+24], eax
+        mov     [rbx+GO.j3+24], eax
         xor     eax, eax
         cmp     dword [r12+LY.window], 0
         je      .no_chunks
@@ -589,6 +623,7 @@ g2_attn:
 .no_sinks:
         mov     [rbx+GO.j1+28], eax
         mov     [rbx+GO.j2+28], eax
+        mov     [rbx+GO.j3+28], eax
         mov     eax, [r12+LY.heads]
         mov     [rbx+GO.x], eax
         mov     dword [rbx+GO.yk], FX_COLS
