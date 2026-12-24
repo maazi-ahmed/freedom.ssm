@@ -759,12 +759,17 @@ g2_matrix:
         mov     ecx, 16
 .group:
         mov     [rbx+GO.j1], ecx
-        shl     ecx, 2
+        mov     eax, 4                  ; rows
+        cmp     dword [r12+TN.ne1], 4 * 65535
+        jbe     .rows
+        add     eax, eax                ; (some devices take no more groups than that)
+.rows:
+        imul    ecx, eax
         mov     [rbx+GO.j1+4], ecx
-        mov     dword [rbx+GO.j1+8], 4
+        mov     [rbx+GO.j1+8], eax
         mov     dword [rbx+GO.j1+12], 1
         mov     dword [rbx+GO.j1+16], 1
-        mov     dword [rbx+GO.div], 4
+        mov     [rbx+GO.div], eax
         ; many: each goes through whole rows, for several columns
         mov     dword [rbx+GO.many], 4
         mov     dword [rbx+GO.j2], 64

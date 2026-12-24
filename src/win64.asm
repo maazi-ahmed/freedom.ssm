@@ -25,7 +25,7 @@ DLLIMPORT kernel32, "KERNEL32.dll", \
         GetCommandLineW, WideCharToMultiByte, MultiByteToWideChar, \
         QueryPerformanceCounter, QueryPerformanceFrequency, \
         CreateThread, SwitchToThread, GetLogicalProcessorInformation, \
-        AddVectoredExceptionHandler, SetConsoleCtrlHandler, GetLastError, \
+        AddVectoredExceptionHandler, SetUnhandledExceptionFilter, SetConsoleCtrlHandler, GetLastError, \
         GetSystemTimeAsFileTime, GetLocalTime, ExitThread, LoadLibraryW, GetProcAddress
 DLLIMPORT synch, "api-ms-win-core-synch-l1-2-0.dll", \
         WaitOnAddress, WakeByAddressAll
@@ -102,6 +102,8 @@ plat_init:
         mov     ecx, 1
         lea     rdx, [crash_handler]
         WCALL   AddVectoredExceptionHandler
+        lea     rcx, [crash_last]
+        WCALL   SetUnhandledExceptionFilter
         lea     rcx, [ctrl_handler]
         mov     edx, 1
         WCALL   SetConsoleCtrlHandler
@@ -143,11 +145,22 @@ crash_handler:                          ; Windows calls it: rcx = EXCEPTION_POIN
         cmp     dword [rax], 0xC0000000
         jb      .not_ours
         cmp     dword [rax], 0xE06D7363 ; thrown inside a graphics driver, which catches it
-        jne     .fatal
+        je      .not_ours
+        cmp     dword [rax], 0xC0000006
+        je      crash_fatal
+        lea     rdx, [image_base]       ; what fails elsewhere may be caught there, by a driver or the system
+        mov     r8d, [rdx+60]
+        mov     r8d, [rdx+r8+80]        ; bytes of our image
+        mov     r9, [rax+16]
+        sub     r9, rdx
+        cmp     r9, r8
+        jb      crash_fatal
 .not_ours:
         xor     eax, eax                ; keep searching
         ret
-.fatal:
+crash_last:                             ; the same, when nobody has caught it
+        mov     rax, [rcx]
+crash_fatal:
         mov     r12, rax
         mov     r13, [rcx+8]            ; CONTEXT
         cld
