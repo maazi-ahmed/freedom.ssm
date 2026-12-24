@@ -119,9 +119,9 @@
         SOURCE  "tape.asm"
         SOURCE  "draft.asm"
         SOURCE  "command.asm"
+        SOURCE  "bench.asm"
 
 TOKENS_MAX      equ CTX_MAX
-TIMES_MAX       equ 4096
 
 section .bss
         alignb  8
@@ -134,10 +134,6 @@ count_prompt    resd 1
 count_reply     resd 1
 count_thoughts  resd 1                  ; how many of them were thoughts
 one_token       resd 1
-bench_read      resd 1                  ; tokens read until then
-bench_since     resq 1                  ; when the last batch was done
-bench_n         resd 1
-bench_times     resd TIMES_MAX          ; microseconds per token, sorted
 line_buf        resb 65536
 tokens          resd TOKENS_MAX
 
@@ -613,164 +609,6 @@ test_logits:
 .end:
         xor     edi, edi
         jmp     plat_exit
-
-; --bench: reads --read tokens (128), then writes -n (32)
-bench:
-        call    log_on
-        mov     edi, [n_threads]
-        call    out_dec
-        PRINT   " threads, "
-        cmp     dword [cpu_level], 2
-        jne     .old
-        PRINT   "AVX2 code", 10
-        jmp     .named
-.old:
-        PRINT   "SSSE3 code", 10
-.named:
-        call    log_off
-        mov     ecx, [opt_read]
-        cmp     ecx, [n_ctx]
-        jbe     .read_ok
-        mov     ecx, [n_ctx]
-        mov     [opt_read], ecx
-.read_ok:
-        cmp     dword [choice+SMP.max], 0
-        jge     .write_ok
-        mov     dword [choice+SMP.max], 32
-.write_ok:
-        cmp     dword [choice+SMP.max], TIMES_MAX
-        jbe     .times_ok
-        mov     dword [choice+SMP.max], TIMES_MAX
-.times_ok:
-        lea     rdi, [tokens]
-        mov     eax, 1000
-        mov     ecx, TOKENS_MAX
-.fill:
-        mov     [rdi], eax
-        add     rdi, 4
-        add     eax, 37
-        cmp     eax, [hp_vocab]
-        jb      .fill_next
-        mov     eax, 37
-        cmp     eax, [hp_vocab]
-        jb      .fill_next
-        xor     eax, eax
-.fill_next:
-        dec     ecx
-        jnz     .fill
-        mov     ebx, [opt_read]
-        call    seq_ids
-        ; once to bring the model into memory
-        lea     rdi, [tokens]
-        mov     esi, 1
-        mov     edx, 1
-        call    eval_tokens
-        mov     dword [n_past], 0
-        lea     rax, [bench_batch]
-        mov     [eval_tell], rax
-        call    plat_time_us
-        mov     [bench_since], rax
-        mov     rbx, rax
-        lea     rdi, [tokens]
-        mov     esi, [opt_read]
-        mov     [count_prompt], esi
-        mov     edx, 1
-        call    eval_tokens
-        call    plat_time_us
-        sub     rax, rbx
-        mov     [time_prompt], rax
-        mov     qword [eval_tell], 0
-  %ifdef PROFILE
-        call    prof_show
-  %endif
-        call    log_on
-        PRINT   "[per token read:    "
-        call    bench_show
-        call    times_show
-        xor     r12d, r12d
-        xor     r13d, r13d              ; all together
-.write:
-        cmp     r12d, [choice+SMP.max]
-        jae     .written
-        call    plat_time_us
-        mov     rbx, rax
-        lea     rdi, [tokens]
-        mov     esi, 1
-        mov     edx, 1
-        call    eval_tokens
-        call    plat_time_us
-        sub     rax, rbx
-        add     r13, rax
-        call    bench_add
-        inc     r12d
-        jmp     .write
-.written:
-        mov     [count_reply], r12d
-        mov     [time_reply], r13
-        call    log_on
-        PRINT   "[per token written: "
-        call    bench_show
-        call    times_show
-        call    show_speed
-        xor     edi, edi
-        jmp     plat_exit
-
-bench_batch:                            ; after every batch: edi = tokens read
-        SAVE    rbx
-        mov     ebx, edi
-        call    plat_time_us
-        mov     rcx, rax
-        xchg    rcx, [bench_since]
-        sub     rax, rcx
-        mov     ecx, ebx
-        xchg    ecx, [bench_read]
-        sub     ebx, ecx
-        xor     edx, edx
-        div     rbx
-        call    bench_add
-        RESTORE rbx
-        ret
-
-bench_add:                              ; eax = microseconds, goes to its place among the earlier ones
-        lea     rdx, [bench_times]
-        mov     ecx, [bench_n]
-        cmp     ecx, TIMES_MAX
-        jae     .ret
-        inc     dword [bench_n]
-.sort:
-        test    ecx, ecx
-        jz      .place
-        mov     esi, [rdx+rcx*4-4]
-        cmp     esi, eax
-        jbe     .place
-        mov     [rdx+rcx*4], esi
-        dec     ecx
-        jmp     .sort
-.place:
-        mov     [rdx+rcx*4], eax
-.ret:
-        ret
-
-bench_show:                             ; "median 28.1 ms, best 26.9 ms]"; forgets the times
-        PRINT   "median "
-        mov     eax, [bench_n]
-        shr     eax, 1
-        lea     rdx, [bench_times]
-        mov     edi, [rdx+rax*4]
-        call    .ms
-        PRINT   " ms, best "
-        mov     edi, [bench_times]
-        call    .ms
-        PRINT   " ms]", 10
-        xor     eax, eax
-        mov     [bench_n], eax
-        mov     [bench_times], eax
-        jmp     log_off
-.ms:
-        cvtsi2sd xmm0, rdi
-        divsd   xmm0, [d_1e3]
-        mov     edi, 1
-        jmp     out_fix
 
 section .rdata
         align   8, db 0

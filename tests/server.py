@@ -4,6 +4,7 @@ played by this script, so nothing of it uses the internet.
     python server.py [PROGRAM]
 """
 import hashlib
+import csv
 import http.client
 import http.server
 import json
@@ -324,8 +325,27 @@ def terminal():
             os.environ['TZ'] = before
         time.tzset()
 
-    code, out, err = run(folder, 'bench', 'a', '--read', 64, '-n', 8)
-    check('bench', code == 0 and '64 tokens read' in err and '8 written' in err, (code, out, err))
+    code, out, err = run(folder, 'bench', 'a', '-p', '16,64', '-n', 8, '-t', '1,2', '-r', 2)
+    rows = [[c.strip() for c in line.split('|')[1:-1]] for line in out.splitlines() if line.startswith('|')]
+    check('bench: a table', code == 0 and len(rows) == 8 and rows[0][7] == 'test' and len({len(x) for x in rows}) == 1
+          and [(x[5], x[7]) for x in rows[2:]] == [('1', 'pp16'), ('1', 'pp64'), ('1', 'tg8'), ('2', 'pp16'), ('2', 'pp64'), ('2', 'tg8')]
+          and all(float(x[8].split()[0]) > 0 for x in rows[2:]) and 'build: freedom' in out, (code, out, err))
+    code, out, err = run(folder, 'bench', 'a', '-p', 32, '-n', 4, '-b', '8,32', '-r', 1, '-o', 'json')
+    got = json.loads(out) if code == 0 else []
+    check('bench: json', [(x['n_batch'], x['n_prompt'], x['n_gen']) for x in got] == [(8, 32, 0), (8, 0, 4), (32, 32, 0), (32, 0, 4)]
+          and all(x['avg_ts'] > 0 and x['avg_ns'] > 0 for x in got), (code, out, err))
+    code, out, err = run(folder, 'bench', 'a', '-p', 32, '-n', 0, '-r', 3, '--output', 'csv')
+    lines = list(csv.reader(out.splitlines()))
+    check('bench: csv', code == 0 and len(lines) == 2 and len(lines[0]) == len(lines[1]) and lines[1][lines[0].index('n_prompt')] == '32'
+          and float(lines[1][lines[0].index('stddev_ts')]) >= 0, (code, out, err))
+    code, out, err = run(folder, 'bench', 'a', '-p', '8,9000', '-n', 0, '-r', 1, '-o', 'jsonl', '-c', 64)
+    check('bench: jsonl, and a test that does not fit', code == 0 and len(out.splitlines()) == 1 and json.loads(out)['n_prompt'] == 8
+          and 'does not fit' in err, (code, out, err))
+    for args in (('-p', '8,x'), ('-r', 0), ('-o', 'xml')):
+        code, out, err = run(folder, 'bench', 'a', *args)
+        check(f'bench: {args[0]} {args[1]} is refused', code == 1 and err.startswith('error'), (code, out, err))
+    code, out, err = run(folder, 'run', 'a', '-p', 'w300', '-n', '4,5')
+    check('several values only for bench', code == 1 and 'only for freedom bench' in err, (code, out, err))
     code, out, err = run(folder, 'run', 'a', '-p', 'w300 ' * 3000, *base)
     check('longer than the context', code == 1 and 'context' in err, (code, out, err))
     for name, data in {'empty': b'', 'text': b'hello', 'cut': models.model(1)[:9000], 'cut2': models.model(1)[:-5000]}.items():

@@ -169,6 +169,12 @@ Tokens per second on an Intel i7-8665U (a laptop with 4 cores) with 4 threads, b
 
 llama.cpp was built with MSVC, for the processor only. Writing is limited by the speed of the memory, because every token needs all weights of the model once, so no program can be much faster there.
 
+**Measuring:** `freedom bench MODEL` shows how fast the model reads a prompt (pp) and writes (tg), with the tests and the table of `llama-bench`: `-p`, `-n`, `-ngl`, `-t` and `-b` take several values with commas between them, `-r` says how often each test runs (5), and `-o` gives `csv`, `json` or `jsonl` in place of markdown.
+
+```
+freedom bench MODEL -p 128,512 -n 64 -ngl 0,99 -r 3
+```
+
 ## Build
 
 Install NASM (`winget install NASM.NASM`, `apt install nasm`, `brew install nasm`), then run `build.bat` on Windows or `./build.sh` on Linux and macOS. The result is in the folder `bin`.
