@@ -29,6 +29,7 @@ ID_%1           equ ID_AT
         ID      IV3, IU32, PUSH, PPUSH, PUSHP, PUSHU, SHARR, PSHARR, PSHF, GLSL
         ID      VPUSH, GID, LID, WID, SGID, SGN, SGIN, SHARED, MAIN, FIRST
         ID      U16, HALVES, HBLOCK, PHBLOCK, PHALF, V4U, V4F, PV4U, PV4F
+        ID      F16, HARR, PHARR, PHF, HSHA, HSHB, CMA, CMB, CMPART, CMSUM, PCMPART, PCMSUM, CNPART, CNSUM
 ID_FREE         equ ID_AT
 
 section .bss
@@ -51,6 +52,10 @@ jt_params       resd 48                 ; numbers of the addresses, then of the 
 jt_builtin      resd 16
 jt_first_ptr    resd 1
 jit_j           resd 64                 ; J(0) ...
+jt_left         resd 16                 ; the matrices that were loaded last,
+jt_right        resd 1
+jt_psum         resd 32                 ;   the sums with 16 bits (J(21) = 2), and the others
+jt_csum         resd 32
 
 section CODE
 
@@ -107,6 +112,9 @@ spv_make:
         mov     [jt_consts], eax
         lea     rdi, [jt_reg]
         mov     ecx, JT_REGS
+        rep     stosq
+        lea     rdi, [jt_psum]
+        mov     ecx, 32
         rep     stosq
         mov     ebx, ID_FREE
         call    jt_begin
@@ -189,13 +197,26 @@ jt_begin:
         HD      17, 63                  ;   GroupNonUniformArithmetic,
         HD      17, 5347                ;   PhysicalStorageBufferAddresses,
         HD      17, 4433                ;   StorageBuffer16BitAccess
+        mov     r8d, 1                  ; the model of memory
+        cmp     dword [jit_j+28*4], 0
+        je      .no_matrices
+        HD      17, 9                   ; Float16,
+        HD      17, 5345                ;   VulkanMemoryModel,
+        HD      17, 6022                ;   CooperativeMatrixKHR
+        HD      10, 'SPV_', 'KHR_', 'coop', 'erat', 'ive_', 'matr', 'ix'
+        mov     r8d, 3
+.no_matrices:
         HD      11, ID_GLSL, 'GLSL', '.std', '.450', 0
-        HD      14, 5348, 1
+        HD      14, 5348, r8d
         mov     eax, (13 << 16) | 15
         cmp     dword [jit_j+4], 0
         jne     .shared
         sub     eax, 1 << 16
 .shared:
+        cmp     dword [jit_j+28*4], 0
+        je      .no_halves
+        add     eax, 2 << 16
+.no_halves:
         mov     [rdi], eax
         mov     dword [rdi+4], 5
         mov     dword [rdi+8], ID_MAIN
@@ -214,6 +235,12 @@ jt_begin:
         mov     dword [rdi], ID_SHARED
         add     rdi, 4
 .entry_done:
+        cmp     dword [jit_j+28*4], 0
+        je      .entry_end
+        mov     dword [rdi], ID_HSHA
+        mov     dword [rdi+4], ID_HSHB
+        add     rdi, 8
+.entry_end:
         mov     eax, [jit_j]
         HD      16, ID_MAIN, 17, eax, 1, 1
         HD      71, ID_WORDS, 6, 4
@@ -310,6 +337,10 @@ jt_begin:
         T       32, ID_PSHF, 4, ID_F32
         T       59, ID_PSHARR, ID_SHARED, 4
 .no_shared:
+        cmp     dword [jit_j+28*4], 0
+        je      .no_coop
+        call    jt_coop
+.no_coop:
         ; what comes with the dispatch
         xor     r10d, r10d
 .param:
@@ -375,6 +406,60 @@ jt_begin:
         NEW     eax
         O       61, ID_U32, eax, ID_SGIN
         mov     [rdi+9*4], eax
+        ret
+
+; the types for matrices of a subgroup
+jt_coop:
+        SAVE    rbp, r15
+        mov     eax, [jit_j+20*4]
+        shl     eax, 6
+        xor     edx, edx
+        call    jt_constant
+        T       22, ID_F16, 16
+        T       28, ID_HARR, ID_F16, eax
+        T       32, ID_PHARR, 4, ID_HARR
+        T       32, ID_PHF, 4, ID_F16
+        T       59, ID_PHARR, ID_HSHA, 4
+        T       59, ID_PHARR, ID_HSHB, 4
+        xor     eax, eax                ; (which numbers become constants)
+        call    jt_constant
+        mov     eax, 1
+        call    jt_constant
+        mov     r11d, eax
+        mov     eax, 2
+        call    jt_constant
+        mov     ebp, eax
+        mov     eax, 3
+        call    jt_constant
+        mov     r15d, eax               ; in the subgroup
+        mov     eax, [jit_j+16*4]
+        call    jt_constant
+        mov     r8d, eax
+        mov     eax, [jit_j+17*4]
+        call    jt_constant
+        mov     r9d, eax
+        mov     eax, [jit_j+18*4]
+        call    jt_constant
+        mov     r10d, eax
+        xor     eax, eax
+        call    jt_constant
+        T       4456, ID_CMA, ID_F16, r15d, r8d, r10d, eax
+        T       4456, ID_CMB, ID_F16, r15d, r10d, r9d, r11d
+        mov     edx, [jit_j+21*4]
+        cmp     edx, 2
+        jne     .one
+        T       4456, ID_CMPART, ID_F16, r15d, r8d, r9d, ebp
+        T       32, ID_PCMPART, 7, ID_CMPART
+        T       46, ID_CMPART, ID_CNPART
+.one:
+        mov     eax, ID_F32
+        mov     ecx, ID_F16
+        cmp     edx, 3
+        cmove   eax, ecx
+        T       4456, ID_CMSUM, eax, r15d, r8d, r9d, ebp
+        T       32, ID_PCMSUM, 7, ID_CMSUM
+        T       46, ID_CMSUM, ID_CNSUM
+        RESTORE rbp, r15
         ret
 
 ; eax = value, edx = JT_U32 or JT_F32 -> eax = number of the constant.  Keeps the others
@@ -980,12 +1065,209 @@ jt_SLD:
         mov     rdi, rax
         call    jt_value
         mov     r9d, eax
+        cmp     dword [jit_j+28*4], 0
+        jne     .seen
         NEW     r10d
         O       65, ID_PSHF, r10d, ID_SHARED, r9d
         NEW     eax
         O       61, ID_F32, eax, r10d
         mov     edx, JT_F32
         jmp     jt_put
+.seen:                                  ; (this model of memory wants to be told what others have written)
+        call    jt_stage
+        call    jt_group
+        mov     r9d, eax
+        cmp     dword [jit_j+21*4], 3
+        je      .half
+        NEW     eax
+        O       61, ID_F32, eax, r10d, 0x30, r9d
+        mov     edx, JT_F32
+        jmp     jt_put
+.half:
+        NEW     r11d
+        O       61, ID_F16, r11d, r10d, 0x30, r9d
+        NEW     eax
+        O       115, ID_F32, eax, r11d
+        mov     edx, JT_F32
+        jmp     jt_put
+jt_group:                               ; -> eax = number of the constant for "in the group"
+        mov     eax, 2
+        xor     edx, edx
+        jmp     jt_constant
+jt_HSST:
+        call    jt_number
+        add     eax, ID_HSHA
+        push    rax
+        call    jt_value
+        mov     r9d, eax
+        pop     rax
+        NEW     r10d
+        O       65, ID_PHF, r10d, eax, r9d
+        push    r10
+        call    jt_value
+        mov     r9d, eax
+        call    jt_group
+        pop     r10
+        NEW     r11d
+        O       115, ID_F16, r11d, r9d
+        O       62, r10d, r11d, 0x28, eax
+        ret
+
+; matrices of a subgroup
+jt_coop_load:                           ; r8d = array, esi = type, edi = 0: its rows lie one after the other, 1: its columns
+        push    rdi                     ;   -> eax
+        push    rsi
+        push    r8
+        call    jt_value
+        mov     r9d, eax
+        pop     r8
+        NEW     r10d
+        O       65, ID_PHF, r10d, r8d, r9d
+        call    jt_group
+        mov     r11d, eax
+        mov     eax, [jit_j+20*4]
+        call    jt_constant
+        mov     r9d, eax
+        pop     rsi
+        pop     rax
+        call    jt_constant
+        mov     r8d, eax
+        NEW     eax
+        O       4457, esi, eax, r10d, r8d, r9d, 0x30, r11d
+        ret
+jt_CLOADA:
+        call    jt_number
+        cmp     eax, 16
+        jae     jt_bad
+        push    rax
+        mov     r8d, ID_HSHA
+        mov     esi, ID_CMA
+        xor     edi, edi
+        call    jt_coop_load
+        pop     rcx
+        lea     rdx, [jt_left]
+        mov     [rdx+rcx*4], eax
+        ret
+jt_CLOADB:
+        mov     r8d, ID_HSHB
+        mov     esi, ID_CMB
+        mov     edi, 1
+        call    jt_coop_load
+        mov     [jt_right], eax
+        ret
+jt_coop_sum:                            ; rdi = jt_csum or jt_psum, ecx = which one -> eax = the variable
+        cmp     ecx, 32
+        jae     jt_bad
+        lea     rdi, [rdi+rcx*4]
+        mov     eax, [rdi]
+        test    eax, eax
+        jnz     .ret
+        mov     esi, ID_PCMSUM
+        lea     rax, [jt_csum]
+        mov     edx, ID_PCMPART
+        cmp     rdi, rax
+        cmovb   esi, edx
+        NEW     eax
+        mov     [rdi], eax
+        mov     r9, [jt_vars]
+        mov     dword [r9], (4 << 16) | 59
+        mov     [r9+4], esi
+        mov     [r9+8], eax
+        mov     dword [r9+12], 7
+        add     qword [jt_vars], 16
+.ret:
+        ret
+jt_CZERO:
+        call    jt_number
+        mov     ecx, eax
+        push    rcx
+        lea     rdi, [jt_csum]
+        call    jt_coop_sum
+        O       62, eax, ID_CNSUM
+        pop     rcx
+        cmp     dword [jit_j+21*4], 2
+        jne     .ret
+        lea     rdi, [jt_psum]
+        call    jt_coop_sum
+        O       62, eax, ID_CNPART
+.ret:
+        ret
+jt_CMUL:
+        call    jt_number
+        mov     ecx, eax
+        lea     rdi, [jt_csum]
+        lea     rax, [jt_psum]
+        mov     r8d, ID_CMSUM
+        mov     edx, ID_CMPART
+        cmp     dword [jit_j+21*4], 2
+        cmove   rdi, rax
+        cmove   r8d, edx
+        call    jt_coop_sum
+        mov     r11d, eax
+        call    jt_number
+        lea     rcx, [jt_left]
+        mov     r9d, [rcx+rax*4]
+        mov     r10d, [jt_right]
+        NEW     ecx
+        O       61, r8d, ecx, r11d
+        NEW     eax
+        O       4459, r8d, eax, r9d, r10d, ecx
+        O       62, r11d, eax
+        ret
+jt_CTAKE:
+        call    jt_number
+        cmp     dword [jit_j+21*4], 2
+        jne     .ret
+        mov     ecx, eax
+        push    rcx
+        lea     rdi, [jt_csum]
+        call    jt_coop_sum
+        mov     r11d, eax
+        pop     rcx
+        lea     rdi, [jt_psum]
+        call    jt_coop_sum
+        NEW     r8d
+        O       61, ID_CMPART, r8d, eax
+        O       62, eax, ID_CNPART
+        NEW     r9d
+        O       115, ID_CMSUM, r9d, r8d
+        NEW     r8d
+        O       61, ID_CMSUM, r8d, r11d
+        NEW     eax
+        O       129, ID_CMSUM, eax, r8d, r9d
+        O       62, r11d, eax
+.ret:
+        ret
+jt_stage:                               ; r9d = place -> r10d = where sums stay: with 16 bits they go over the left factors
+        NEW     r10d
+        cmp     dword [jit_j+21*4], 3
+        je      .halves
+        O       65, ID_PSHF, r10d, ID_SHARED, r9d
+        ret
+.halves:
+        O       65, ID_PHF, r10d, ID_HSHA, r9d
+        ret
+jt_CSTAGE:
+        call    jt_number
+        mov     ecx, eax
+        lea     rdi, [jt_csum]
+        call    jt_coop_sum
+        NEW     r11d
+        O       61, ID_CMSUM, r11d, eax
+        push    r11
+        call    jt_value
+        mov     r9d, eax
+        call    jt_stage
+        call    jt_group
+        mov     r9d, eax
+        mov     eax, [jit_j+17*4]
+        call    jt_constant
+        mov     r8d, eax
+        xor     eax, eax
+        call    jt_constant
+        pop     r11
+        O       4458, r10d, r11d, eax, r8d, 0x28, r9d
+        ret
 jt_SST:
         call    jt_value
         mov     r9d, eax
@@ -1321,6 +1603,7 @@ jt_table:
         JT      0, LOOP, BREAKIF, ENDLOOP, IF, ELSE, ENDIF
         JT      0, JSET, JREP, JEND, JWHEN, JELSE, JFI, USE, RET
         JT      0, LDH, STH, MAD, LOADI, LD4, LDF4
+        JT      0, HSST, CLOADA, CLOADB, CZERO, CMUL, CTAKE, CSTAGE
 jt_words:                               ; how many operands each has
         db      0, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3
         db      3, 3, 3, 3, 3, 3, 3, 3, 2, 2, 2, 2, 2, 2, 2, 2
@@ -1330,6 +1613,7 @@ jt_words:                               ; how many operands each has
         db      0, 1, 0, 1, 0, 0
         db      4, 2, 0, 3, 0, 0, 1, 0
         db      3, 3, 4, 1, 4, 4
+        db      3, 2, 1, 1, 2, 1, 2
   %if $-jt_words != GOPS
     %error jt_words has gaps
   %endif

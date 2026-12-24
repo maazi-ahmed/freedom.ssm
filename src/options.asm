@@ -105,6 +105,7 @@ option_table:
         OPT     OK_FLAG,  opt_gpu_check,   "--gpu-check"
         OPT     OK_FLAG,  opt_gpu_list,    "--gpu-list"
         OPT     OK_FLAG,  opt_gpu_apart,   "--gpu-apart"
+        OPT     OK_FLAG,  opt_no_coop,     "--no-coopmat"
         OPT     OK_FLAG,  opt_gpu_times,   "--gpu-times"
         OPT     OK_TEXT,  opt_dev,         "-dev", "--device"
         OPT     OK_TEXT,  opt_cpu,         "--cpu"

@@ -66,6 +66,11 @@ kx              equ 36                  ; a number of x
         GREG    %$mb, 8
         GREG    %$na, 8
         GREG    %$nb, 8
+        GREG    %$at                    ; J(4) = 2: where the weights of an item go,
+        GREG    %$it                    ;   and the first item of a round
+        jwhen   J(4), EQ, I(2)
+        guse    I(1)
+        jelse
         jwhen   J(4), EQ, I(1)
         gmul    %$r0, GROUP_X, J(2)
         jelse
@@ -163,7 +168,144 @@ kx              equ 36                  ; a number of x
         gendif
         jfi
         gendif
+        jfi
         GEND
+
+; J(4) = 2: many rows and columns, with the matrix units of a device.  A group makes 64 x 64 results: of 64 numbers after
+; the other each of its 64 invocations writes down those of a row and those of a column, then every subgroup multiplies
+; matrices of J(16) x J(18) and J(18) x J(17).  It has J(19) results: J(22) below each other, J(23) side by side.
+; J(7) items are 64 weights, each has J(3); J(25) = numbers of a result, J(26) of them for each invocation,
+; J(27) in a subgroup
+part_tiles:
+        gmul    %$r0, GROUP_X, J(0)
+        gmul    %$c0, SELF_Y, J(0)
+        gmul    %$zx, SELF_Z, mu_zx
+        gmul    %$zo, SELF_Z, mu_zo
+        jwhen   J(5), EQ, I(2)
+        gmul    %$zw, SELF_Z, mu_zw
+        jelse
+        gmov    %$zw, I(0)
+        jfi
+        gadd    %$t, %$r0, IN_X
+        gsub    %$u, mu_rows, I(1)
+        gbin    MIN, %$t, %$t, %$u
+        gmad    %$wb, %$t, mu_row, %$zw
+        gadd    %$t, %$c0, IN_X
+        gsub    %$u, mu_cols, I(1)
+        gbin    MIN, %$t, %$t, %$u
+        gmad    %$xb, %$t, mu_x, %$zx
+        jrep    40, J(19)
+        gczero  J(40)
+        jend
+        gvar    %$it, I(0)
+        gloop
+        gcmp    GE, %$ok, %$it, mu_items
+        gbreakif %$ok
+        jrep    45, J(7)
+        gadd    %$i, %$it, J(45)
+        gmul    %$at, IN_X, J(20)
+        jset    46, J(45), J(3), I(0)
+        gadd    %$at, %$at, J(46)
+        gcmp    LT, %$ok, %$i, mu_items
+        gif     %$ok
+        guse    I(0)
+        gelse
+        gfloat  %$v, 0.0
+        jrep    46, J(3)
+        gadd    %$u, %$at, J(46)
+        ghsst   I(0), %$u, %$v
+        jend
+        gendif
+        jend
+        gmul    %$t, %$it, J(3)
+        gmul    %$u, mu_items, J(3)
+        gsub    %$u, %$u, I(4)
+        gmul    %$at, IN_X, J(20)
+        jrep    45, I(16)
+        jset    46, J(45), I(4), I(0)
+        gadd    %$v, %$t, J(46)
+        gbin    MIN, %$v, %$v, %$u
+        gadd    %$v, %$v, %$xb
+        gldf4   %$x, PTR(1), %$v, J(6)
+        jrep    47, I(4)
+        jset    48, J(46), I(1), J(47)
+        gadd    %$v, %$at, J(48)
+        ghsst   I(1), %$v, R(%$x, 47, 1)
+        jend
+        jend
+        gbarrier
+        gvar    %$k, I(0)                ; (as a loop: drivers take long for much code)
+        gloop
+        gcmp    GE, %$ok, %$k, I(64)
+        gbreakif %$ok
+        jrep    47, J(22)
+        jset    48, J(47), J(16), I(0)
+        jset    48, J(48), J(20), I(0)
+        gadd    %$t, %$k, J(48)
+        gcloada J(47), %$t
+        jend
+        jrep    49, J(23)
+        gmad    %$t, SUB_N, J(23), J(49)
+        gmul    %$t, %$t, J(17)
+        gadd    %$u, %$c0, %$t
+        gcmp    LT, %$ok, %$u, mu_cols
+        gif     %$ok
+        gmad    %$t, %$t, J(20), %$k
+        gcloadb %$t
+        jrep    47, J(22)
+        jset    48, J(49), J(22), J(47)
+        gcmul   J(48), J(47)
+        jend
+        gendif
+        jend
+        gadd    %$k, %$k, J(18)
+        gendloop
+        jrep    40, J(19)
+        gctake  J(40)
+        jend
+        gbarrier
+        gadd    %$it, %$it, J(7)
+        gendloop
+        jrep    49, J(23)
+        jrep    47, J(22)
+        jset    48, J(49), J(22), J(47)
+        gmul    %$t, SUB_N, J(25)
+        gcstage J(48), %$t
+        gbarrier
+        jrep    46, J(26)
+        jset    48, J(46), J(27), I(0)
+        gadd    %$u, SUB_IN, J(48)       ; which one of the matrix
+        gadd    %$v, %$t, %$u
+        gsld    %$x, %$v
+        gdiv    %$x+1, %$u, J(17)
+        gmul    %$x+2, %$x+1, J(17)
+        gsub    %$x+2, %$u, %$x+2
+        jset    48, J(47), J(16), I(0)
+        gadd    %$x+1, %$x+1, J(48)
+        gadd    %$x+1, %$x+1, %$r0       ; its row,
+        gmad    %$x+3, SUB_N, J(23), J(49)
+        gmad    %$x+2, %$x+3, J(17), %$x+2
+        gadd    %$x+2, %$x+2, %$c0       ;   its column
+        gcmp    LT, %$ok, %$x+1, mu_rows
+        gcmp    LT, %$x+4, %$x+2, mu_cols
+        gand    %$ok, %$ok, %$x+4
+        gif     %$ok
+        gmad    %$v, %$x+2, mu_out, %$x+1
+        gadd    %$v, %$v, %$zo
+        gst     PTR(2), %$v, %$x
+        gendif
+        jend
+        gbarrier
+        jend
+        jend
+        gret
+
+%macro TILE_ROW 0                       ; four weights of an item with four, %$q
+        jrep    kw, I(4)
+        gadd    %$v, %$at, J(kw)
+        ghsst   I(0), %$v, R(%$q, kw, 1)
+        jend
+%endmacro
 
 ; Every part: %$i = the item, %$wb = first words of the rows, %$xb = first floats of the columns; adds to %$s.
 
@@ -174,14 +316,19 @@ kx              equ 36                  ; a number of x
 
 part_f32:                               ; an item is 4 weights
         gshl    %$t, %$i, I(2)
+        jwhen   J(4), NE, I(2)
         jrep    kc, J(3)
         gadd    %$u, R(%$xb, kc, 1), %$t
         jset    kx, J(kc), I(4), I(0)
         gldf4   R(%$x, kx, 1), PTR(1), %$u, J(6)
         jend
+        jfi
         jrep    kr, J(2)
         gadd    %$u, R(%$wb, kr, 1), %$t
         gldf4   %$q, PTR(0), %$u, I(4)
+        jwhen   J(4), EQ, I(2)
+        TILE_ROW
+        jelse
         jrep    kc, J(3)
         gfloat  %$v, 0.0
         jrep    kw, I(4)
@@ -190,17 +337,20 @@ part_f32:                               ; an item is 4 weights
         jend
         ADD_SUM %$v
         jend
+        jfi
         jend
         gret
 
 %macro PART_HALVES 1                    ; F16 (0) and BF16 (1): an item is 4 weights
         gshl    %$t, %$i, I(2)
         gshl    %$n, %$i, I(1)
+        jwhen   J(4), NE, I(2)
         jrep    kc, J(3)
         gadd    %$u, R(%$xb, kc, 1), %$t
         jset    kx, J(kc), I(4), I(0)
         gldf4   R(%$x, kx, 1), PTR(1), %$u, J(6)
         jend
+        jfi
         jrep    kr, J(2)
         gadd    %$u, R(%$wb, kr, 1), %$n
         jrep    kw, I(2)
@@ -218,6 +368,9 @@ part_f32:                               ; an item is 4 weights
         gun     HALFHI, R(%$q, kx, 1), %$v
   %endif
         jend
+        jwhen   J(4), EQ, I(2)
+        TILE_ROW
+        jelse
         jrep    kc, J(3)
         gfloat  %$v, 0.0
         jrep    kw, I(4)
@@ -226,6 +379,7 @@ part_f32:                               ; an item is 4 weights
         jend
         ADD_SUM %$v
         jend
+        jfi
         jend
         gret
 %endmacro
@@ -238,6 +392,7 @@ part_bf16:
 ; %$x[c*8 + 0..7], and their sums %$sx[c*2 + 0..1]
 kj              equ 39
 %macro LOAD_X8 0
+        jwhen   J(4), NE, I(2)
         gmad    %$u, %$k, I(4), %$t
         jset    38, J(kj), I(4), I(0)
         gadd    %$u, %$u, J(38)
@@ -249,8 +404,10 @@ kj              equ 39
         jset    kx, J(kx), I(1), I(4)
         gldf4   R(%$x, kx, 1), PTR(1), %$v, J(6)
         jend
+        jfi
 %endmacro
 %macro SUM_X8 0
+        jwhen   J(4), NE, I(2)
         jrep    kc, J(3)
         jrep    kw, I(2)
         jset    kx, J(kc), I(2), J(kw)
@@ -264,10 +421,30 @@ kj              equ 39
         gmov    R(%$sx, kx, 1), %$v
         jend
         jend
+        jfi
 %endmacro
 
 ; the sums of row kr: %$q[0..7] = weights as floats, value = %$d * q - %$m for the first four, %$e and %$n for the others
 %macro ADD_X8 1                         ; 1 = there is something to subtract
+        jwhen   J(4), EQ, I(2)
+        gadd    %$u, %$k, J(kj)
+        gmad    %$u, %$u, I(4), %$at
+        jrep    kw, I(4)
+        gmul    %$v, R(%$q, kw, 1), R(%$d, kr, 1)
+  %if %1
+        gsub    %$v, %$v, R(%$m, kr, 1)
+  %endif
+        gadd    %$y, %$u, J(kw)
+        ghsst   I(0), %$y, %$v
+        jset    38, J(kw), I(1), I(4)
+        gmul    %$v, R(%$q, 38, 1), R(%$e, kr, 1)
+  %if %1
+        gsub    %$v, %$v, R(%$n, kr, 1)
+  %endif
+        gadd    %$y, %$y, I(32)
+        ghsst   I(0), %$y, %$v
+        jend
+        jelse
         jrep    kc, J(3)
         gfloat  %$y, 0.0
         gfloat  %$y+1, 0.0
@@ -289,6 +466,7 @@ kj              equ 39
   %endif
         ADD_SUM %$y
         jend
+        jfi
 %endmacro
 
 ; Q4_K, Q5_K: blocks of 256 weights begin with two floats of 16 bits and 8 + 8 numbers of 6 bits.  An item is a

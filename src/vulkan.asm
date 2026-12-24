@@ -9,6 +9,8 @@
 GPU_MOST        equ 16
 GPU_PIPES       equ 512
 GPU_TICK        equ 424                 ; where it stands in the limits of a device
+GPU_GROUP_MEMORY equ 216                ;   and memory of a group
+GPU_TILE_ROW    equ 72                  ; floats from one row or column of a tile to the next (64 would hit the same banks)
 GPU_LAPS        equ 64 << 20            ; bytes that go over at once
 
 %ifndef MACOS
@@ -54,6 +56,13 @@ struc GD                                ; a device
   .tick         resd 1                  ; nanoseconds of a tick of its clock (a float)
   .usable       resd 1                  ; 0 = something is missing that our programs need
   .count        resd 1                  ; pipelines
+  .shareable    resd 1                  ; bytes of memory that a group can have
+  .coop         resd 1                  ; matrices that a subgroup multiplies: 0 = none, else J(21)
+  .cm           resd 1                  ; their sizes: rows, columns, and how many numbers are summed
+  .cn           resd 1
+  .ck           resd 1
+  .coop_sub     resd 1                  ; the subgroup for them,
+  .coop_pin     resd 1                  ;   1 = it has to be asked for
   .uuid         resq 2
   .name         resb 256
   .pipes        resq 2 * GPU_PIPES      ; what each was made from, the pipeline
@@ -85,6 +94,9 @@ imp_vk%1        resq 1
         %1      GetPhysicalDeviceMemoryProperties2, CreateQueryPool, CmdResetQueryPool, CmdWriteTimestamp, GetQueryPoolResults
 %endmacro
         VKALL   VKNAMES
+imp_vkCoop      resq 1                  ; vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR
+vk_coops        resb 64*56              ; what it says
+vk_extend       resq 2                  ; names of extensions
 vk_instance     resq 1
 vk_phys         resq GPU_MOST
 vk_count        resd 1
@@ -119,6 +131,10 @@ vk_one:         dd 1.0
 vk_names:
         VKALL   VKSTRINGS
         db      0
+vk_find:        db "vkGetInstanceProcAddr", 0
+vk_coop_name:   db "vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR", 0
+vk_ext_coop:    db "VK_KHR_cooperative_matrix", 0
+vk_ext_size:    db "VK_EXT_subgroup_size_control", 0
 section CODE
 
 %ifdef VULKAN
@@ -257,6 +273,20 @@ gpu_open:
         VK      CreateInstance, rdx, 0, rcx
         test    eax, eax
         jnz     .none
+        lea     rdx, [vk_find]          ; functions that only some have
+%ifdef LINUX
+        LIBC    dlsym, rbx, rdx
+%else
+        mov     rcx, rbx
+        WCALL   GetProcAddress
+%endif
+        test    rax, rax
+        jz      .plain
+        mov     [imp_vkCoop], rax
+        lea     rdx, [vk_coop_name]
+        VK      Coop, qword [vk_instance], rdx
+        mov     [imp_vkCoop], rax
+.plain:
         mov     dword [vk_count], GPU_MOST
         lea     rcx, [vk_count]
         lea     rdx, [vk_phys]
@@ -323,6 +353,8 @@ gpu_look:                               ; rdi = what Vulkan calls it: one more G
         mov     [rbx+GD.kind], eax
         mov     eax, [rdx+296+GPU_TICK]
         mov     [rbx+GD.tick], eax
+        mov     eax, [rdx+296+GPU_GROUP_MEMORY]
+        mov     [rbx+GD.shareable], eax
         lea     rsi, [rdx+20]
         lea     rdi, [rbx+GD.name]
         mov     ecx, 255
@@ -496,9 +528,219 @@ gpu_look:                               ; rdi = what Vulkan calls it: one more G
         jge     .counted
         mov     dword [rbx+GD.usable], 0
 .counted:
+        call    gpu_look_coop
         inc     dword [gpu_n]
 .ret:
         RESTORE rbx, rbp, r12
+        ret
+
+; Can its subgroups multiply matrices, and which ones?  rbx = GD, r12 = device; changes rbp
+gpu_look_coop:
+        mov     dword [rbx+GD.coop], 0
+        cmp     dword [opt_no_coop], 0
+        jne     .ret
+        cmp     qword [imp_vkCoop], 0
+        je      .ret
+        mov     eax, 1000059000
+        call    vk_new
+        lea     rcx, [vk_more]
+        mov     [rdx+8], rcx
+        mov     dword [rcx], 51
+        lea     rax, [rcx+512]
+        mov     [rcx+8], rax
+        mov     dword [rax], 1000506000
+        lea     rcx, [rax+64]
+        mov     [rax+8], rcx
+        mov     dword [rcx], 1000225002
+        VK      GetPhysicalDeviceFeatures2, r12, rdx
+        lea     rdx, [vk_more]
+        mov     eax, [rdx+44]                   ; floats of 16 bits,
+        and     eax, [rdx+180]                  ;   the model of memory,
+        and     eax, [rdx+512+16]               ;   the matrices,
+        and     eax, [rdx+512+64+20]            ;   full subgroups
+        jz      .ret
+        mov     ebp, [rdx+512+64+16]            ; (their size can be chosen)
+        mov     eax, 1000059001
+        call    vk_new
+        lea     rcx, [vk_more]
+        mov     [rdx+8], rcx
+        mov     dword [rcx], 1000225000
+        VK      GetPhysicalDeviceProperties2, r12, rdx
+        mov     eax, [rbx+GD.subgroup]
+        mov     [rbx+GD.coop_sub], eax
+        mov     dword [rbx+GD.coop_pin], 0
+        cmp     dword [rbx+GD.vendor], 0x8086   ; Intel has them with 16 only (or 8)
+        jne     .size
+        test    ebp, ebp
+        jz      .ret
+        lea     rdx, [vk_more]
+        mov     eax, 16
+        cmp     eax, [rdx+16]
+        jb      .ret
+        cmp     eax, [rdx+20]
+        ja      .ret
+        mov     [rbx+GD.coop_sub], eax
+        mov     dword [rbx+GD.coop_pin], 1
+.size:
+        lea     rdi, [vk_coops]
+        mov     ecx, 64*56/8
+        xor     eax, eax
+        rep     stosq
+        lea     rdi, [vk_coops]
+        xor     ecx, ecx
+.kind:
+        mov     dword [rdi+rcx], 1000506001
+        add     ecx, 56
+        cmp     ecx, 64*56
+        jb      .kind
+        mov     dword [vk_word], 64
+        lea     rcx, [vk_word]
+        VK      Coop, r12, rcx, rdi
+        test    eax, eax
+        js      .ret
+        lea     rdi, [vk_coops]
+        mov     ebp, [vk_word]
+        ; the best are floats of 16 bits with sums of 32; else with sums of 16 that go to matrices with 32
+.one:
+        dec     ebp
+        js      .ret
+        cmp     dword [rdi+48], 3               ; for a subgroup
+        jne     .next
+        cmp     dword [rdi+44], 0
+        jne     .next
+        mov     eax, [rdi+28]                   ; both factors with 16 bits
+        or      eax, [rdi+32]
+        jnz     .next
+        mov     eax, [rdi+36]
+        cmp     eax, [rdi+40]
+        jne     .next
+        cmp     eax, 1
+        ja      .next
+        mov     r8d, 1
+        je      .kind_known
+        mov     r8d, 3
+        lea     rsi, [vk_coops]                 ; are there sums of that size with 32 bits?
+        mov     ecx, [vk_word]
+.wide:
+        cmp     dword [rsi+48], 3
+        jne     .next_wide
+        cmp     dword [rsi+40], 1
+        jne     .next_wide
+        mov     eax, [rsi+16]
+        cmp     eax, [rdi+16]
+        jne     .next_wide
+        mov     eax, [rsi+20]
+        cmp     eax, [rdi+20]
+        jne     .next_wide
+        mov     r8d, 2
+.next_wide:
+        add     rsi, 56
+        dec     ecx
+        jnz     .wide
+.kind_known:
+        ; 64 x 64 results have to be divided among 64 invocations
+        mov     r9d, [rdi+16]
+        mov     r10d, [rdi+20]
+        mov     r11d, [rdi+24]
+        mov     eax, 64
+        xor     edx, edx
+        div     r9d
+        test    edx, edx
+        jnz     .next
+        mov     esi, eax                        ; matrices below each other
+        mov     eax, 64
+        div     r10d
+        test    edx, edx
+        jnz     .next
+        mov     eax, 64
+        div     r11d
+        test    edx, edx
+        jnz     .next
+        mov     eax, [rbx+GD.coop_sub]          ; results of a subgroup
+        shl     eax, 6
+        mov     ecx, r9d
+        imul    ecx, r10d
+        div     ecx
+        test    edx, edx
+        jnz     .next
+        cmp     eax, 32
+        ja      .next
+        div     esi
+        test    edx, edx
+        jnz     .next
+        test    eax, eax
+        jz      .next
+        mov     eax, ecx                        ; of an invocation
+        div     dword [rbx+GD.coop_sub]
+        test    edx, edx
+        jnz     .next
+        test    eax, eax
+        jz      .next
+        mov     eax, 64
+        div     dword [rbx+GD.coop_sub]
+        test    edx, edx
+        jnz     .next
+        imul    eax, ecx                        ; memory
+        lea     eax, [rax*4+2*2*64*GPU_TILE_ROW]
+        cmp     eax, [rbx+GD.shareable]
+        ja      .next
+        cmp     dword [rbx+GD.coop], 0
+        je      .take
+        cmp     r8d, [rbx+GD.coop]              ; better than what we have?
+        ja      .next
+        jb      .take
+        mov     eax, [rbx+GD.cm]
+        imul    eax, [rbx+GD.cn]
+        imul    eax, [rbx+GD.ck]
+        imul    ecx, r11d
+        cmp     ecx, eax
+        jbe     .next
+.take:
+        mov     [rbx+GD.coop], r8d
+        mov     [rbx+GD.cm], r9d
+        mov     [rbx+GD.cn], r10d
+        mov     [rbx+GD.ck], r11d
+.next:
+        add     rdi, 56
+        jmp     .one
+.ret:
+        ret
+
+; The numbers J for programs that multiply matrices with subgroups (jit_j[0..7] are set).  rdi = GD
+gpu_coop_j:
+        lea     r8, [jit_j]
+        mov     dword [r8+28*4], 1
+        mov     eax, [rdi+GD.coop]
+        mov     [r8+21*4], eax
+        mov     r9d, [rdi+GD.cm]
+        mov     [r8+16*4], r9d
+        mov     r10d, [rdi+GD.cn]
+        mov     [r8+17*4], r10d
+        mov     ecx, [rdi+GD.ck]
+        mov     [r8+18*4], ecx
+        mov     dword [r8+20*4], GPU_TILE_ROW
+        mov     eax, 64
+        xor     edx, edx
+        div     r9d
+        mov     [r8+22*4], eax
+        mov     r11d, eax
+        imul    r9d, r10d
+        mov     [r8+25*4], r9d
+        mov     ecx, [rdi+GD.coop_sub]
+        mov     [r8+27*4], ecx
+        mov     eax, r9d
+        div     ecx
+        mov     [r8+26*4], eax
+        mov     eax, 64
+        div     ecx
+        imul    eax, r9d
+        mov     [r8+4], eax
+        mov     eax, ecx
+        shl     eax, 6
+        div     r9d
+        mov     [r8+19*4], eax
+        div     r11d
+        mov     [r8+23*4], eax
         ret
 
 %macro VKTRY 0-1 .failed                ; the result of the last call must be 0
@@ -526,6 +768,28 @@ gpu_start:
         mov     dword [rax], 51
         mov     dword [rax+168], 1
         mov     dword [rdx+20], 1
+        cmp     dword [rbx+GD.coop], 0
+        je      .no_coop
+        mov     dword [rax+44], 1
+        mov     dword [rax+180], 1
+        lea     r8, [rcx+512]
+        mov     [rax+8], r8
+        mov     dword [r8], 1000506000
+        mov     dword [r8+16], 1
+        lea     r9, [r8+64]
+        mov     [r8+8], r9
+        mov     dword [r9], 1000225002
+        mov     eax, [rbx+GD.coop_pin]
+        mov     [r9+16], eax
+        mov     dword [r9+20], 1
+        lea     r8, [vk_extend]
+        lea     rax, [vk_ext_coop]
+        mov     [r8], rax
+        lea     rax, [vk_ext_size]
+        mov     [r8+8], rax
+        mov     dword [rdx+48], 2
+        mov     [rdx+56], r8
+.no_coop:
         lea     rax, [rdx+72]
         mov     [rdx+24], rax
         mov     dword [rax], 2
@@ -918,6 +1182,17 @@ gpu_pipe:
         call    vk_new
         mov     dword [rdx+24], 18
         mov     dword [rdx+44], 0x20
+        cmp     dword [jit_j+28*4], 0
+        je      .any_size
+        mov     dword [rdx+40], 2               ; full subgroups
+        cmp     dword [rbx+GD.coop_pin], 0
+        je      .any_size
+        lea     rax, [rdx+256]
+        mov     [rdx+32], rax
+        mov     dword [rax], 1000225001
+        mov     ecx, [rbx+GD.coop_sub]
+        mov     [rax+16], ecx
+.any_size:
         mov     [rdx+48], r12
         lea     rax, [rdx+128]
         mov     dword [rax], 'main'

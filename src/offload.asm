@@ -34,12 +34,14 @@ endstruc
 struc GO                                ; a program that is run
   .program      resq 1
   .part         resq 1
-  .pipe         resq 2                  ; for few columns, and for many
+  .pipe         resq 3                  ; for few columns, for many, and for tiles
   .j1           resd 8
   .j2           resd 8
-  .div          resd 4                  ; x and y of the first one: what an invocation or group does at once, then
-                                        ;   of the second
+  .j3           resd 8
+  .div          resd 6                  ; x and y of the first one: what an invocation or group does at once, then
+                                        ;   of the others
   .many         resd 1                  ; from so many columns on the second one is used, 0 = there is none
+  .tiles        resd 1                  ; the same for the third one, when the device multiplies matrices
   .x            resd 1
   .y            resd 1
   .z            resd 1
@@ -97,6 +99,7 @@ opt_ngl         resq 1                  ; layers for graphics processors: a numb
 opt_dev         resq 1                  ; which ones
 opt_gpu_check   resd 1
 opt_gpu_list    resd 1
+opt_no_coop     resd 1                  ; matrix units of the devices are not used
 opt_gpu_apart   resd 1                  ; for tests: memory of the devices is only reached with copies
 opt_gpu_times   resd 1
 
@@ -774,6 +777,22 @@ g2_matrix:
 .loose:
         mov     [rbx+GO.j1+24], ecx
         mov     [rbx+GO.j2+24], ecx
+        ; still more: tiles of 64 x 64
+        mov     [rbx+GO.j3+24], ecx
+        mov     dword [rbx+GO.tiles], 16
+        mov     eax, 64
+        mov     [rbx+GO.j3], eax
+        mov     [rbx+GO.div+16], eax
+        mov     [rbx+GO.div+20], eax
+        mov     dword [rbx+GO.j3+8], 1
+        mov     dword [rbx+GO.j3+16], 2
+        mov     ecx, [r14+GQ.shift]
+        mov     edx, eax
+        shr     edx, cl
+        mov     [rbx+GO.j3+28], edx
+        mov     edx, 1
+        shl     edx, cl
+        mov     [rbx+GO.j3+12], edx
         mov     eax, [r12+TN.ne1]
         mov     [rbx+GO.x], eax
         mov     dword [rbx+GO.yk], FX_COLS
@@ -915,6 +934,7 @@ g2_heads_matrix:
         mov     eax, 2
         mov     [rbx+GO.j1+20], eax
         mov     [rbx+GO.j2+20], eax
+        mov     [rbx+GO.j3+20], eax
         mov     eax, [r15+OP.m]
         mov     [rbx+GO.z], eax
         lea     rdx, [rbx+GO.push+4*8]
@@ -930,6 +950,7 @@ g2_heads_matrix:
         jz      .ret
         mov     dword [rbx+GO.j1+24], 4
         mov     dword [rbx+GO.j2+24], 4
+        mov     dword [rbx+GO.j3+24], 4
 .ret:
         RESTORE rbx
         ret
@@ -1312,6 +1333,7 @@ g2_moe:
         mov     [rbx+GO.j2+20], eax
         mov     [rbx+GO.j2+12], eax
         mov     [rbx+GO.div+12], eax
+        mov     dword [rbx+GO.tiles], 0
         mov     eax, [r15+OP.m]
         mov     [rbx+GO.z], eax
         mov     dword [rbx+3*GY_size+GO.sym+GY.kind], SY_CHOICE

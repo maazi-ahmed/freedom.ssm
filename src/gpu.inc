@@ -44,6 +44,7 @@ G_%1            equ GOPS
         GOP     LOOP, BREAKIF, ENDLOOP, IF, ELSE, ENDIF
         GOP     JSET, JREP, JEND, JWHEN, JELSE, JFI, USE, RET
         GOP     LDH, STH, MAD, LOADI, LD4, LDF4
+        GOP     HSST, CLOADA, CLOADB, CZERO, CMUL, CTAKE, CSTAGE
 
 %macro gmov 2+
         dw      G_MOV, %1, %2
@@ -140,6 +141,30 @@ G_%1            equ GOPS
 %endmacro
 %macro gsst 2+
         dw      G_SST, %1, %2
+%endmacro
+; matrices that the invocations of a subgroup multiply together (J(28) = 1).  Two arrays of the group with floats of 16
+; bits hold tiles of 64 x J(20): the left factors lie row after row in the first, the right ones column after column in the
+; second.  A matrix has J(16) rows, J(17) columns, and J(18) numbers are summed
+%macro ghsst 3+                         ; array I(0) or I(1), place, float
+        dw      G_HSST, %1, %2, %3
+%endmacro
+%macro gcloada 2+                       ; left factor number J(k), its place in the first array
+        dw      G_CLOADA, %1, %2
+%endmacro
+%macro gcloadb 1+                       ; the right factor
+        dw      G_CLOADB, %1
+%endmacro
+%macro gczero 1                         ; sum number J(k) = 0
+        dw      G_CZERO, %1
+%endmacro
+%macro gcmul 2                          ; sum number J(k) += left factor J(r) * right factor
+        dw      G_CMUL, %1, %2
+%endmacro
+%macro gctake 1                         ; J(21) = 2: what was summed with 16 bits since the last time goes to the sum with 32
+        dw      G_CTAKE, %1
+%endmacro
+%macro gcstage 2+                       ; sum number J(k), row after row, to the memory of the group from this place on
+        dw      G_CSTAGE, %1, %2
 %endmacro
 %macro gbarrier 0
         dw      G_BARRIER

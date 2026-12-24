@@ -1389,13 +1389,32 @@ gpu_settle:
         lea     rsi, [r15+GO.j2]
         call    .pipe
         mov     [r15+GO.pipe+8], rax
+        cmp     dword [r15+GO.tiles], 0
+        je      .ret
+        cmp     dword [r12+GD.coop], 0
+        jne     .coop
+        mov     dword [r15+GO.tiles], 0
 .ret:
         RESTORE rbx, rbp, r12, r13
         ret
+.coop:
+        lea     rsi, [r15+GO.j3]
+        lea     rdi, [jit_j]
+        mov     ecx, 8
+        rep     movsd
+        mov     rdi, r12
+        call    gpu_coop_j
+        lea     rax, [part_tiles]
+        mov     [jt_subs+8], rax
+        call    .pipe_go
+        mov     [r15+GO.pipe+16], rax
+        jmp     .ret
 .pipe:
         lea     rdi, [jit_j]
         mov     ecx, 8
         rep     movsd
+        mov     dword [jit_j+28*4], 0
+.pipe_go:
         mov     rdi, r12
         mov     rsi, [r15+GO.program]
         mov     rdx, [r15+GO.part]
@@ -2661,6 +2680,12 @@ piece_program:                          ; r12 = GO: for all columns, or for ever
         cmp     eax, [r12+GO.many]
         jb      .chosen
         inc     r10d
+        mov     ecx, [r12+GO.tiles]
+        dec     ecx
+        js      .chosen
+        cmp     eax, ecx
+        jbe     .chosen
+        inc     r10d
 .chosen:
         mov     [gr_which], r10d
         mov     rax, [r12+r10*8+GO.pipe]
@@ -2918,7 +2943,12 @@ times_show:                             ; at the end
         mov     edi, [rbx+TK.which]
         test    edi, edi
         jz      .few
+        cmp     edi, 2
+        je      .tiles
         PRINT   " many"
+        jmp     .few
+.tiles:
+        PRINT   " tiles"
 .few:
         PRINT   ", "
         mov     edi, [rbx+TK.rows]
