@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import socket
+import socketserver
 import subprocess
 import sys
 import tempfile
@@ -117,6 +118,10 @@ class Hub(http.server.BaseHTTPRequestHandler):
 
 class Quiet(http.server.ThreadingHTTPServer):
     daemon_threads = True
+
+    def server_bind(self):                  # without the search for the name of this computer: that takes long on a Mac
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
     def handle_error(self, request, client_address):
         pass
@@ -297,6 +302,25 @@ def terminal():
     code2, out2, err2 = run(folder, 'run', 'strict', '-p', 'w301\nw300', *base)
     check('instructions for a template without them', code == 0 and out == out2, (code, out, err, out2, err2))
     (folder / 'strict.gguf').unlink()
+
+    # the date in a template: it is the one here, wherever this is
+    (folder / 'date.jinja').write_text("{{ strftime_now('%d %m %Y %H:%M %A') }}")
+    (folder / 'date.json').write_text('[{"messages":[]}]')
+    before = os.environ.get('TZ')
+    for zone in [None] if os.name == 'nt' else [None, 'UTC', 'America/St_Johns', 'Asia/Kathmandu', 'Pacific/Kiritimati']:
+        if zone:
+            os.environ['TZ'] = zone
+            time.tzset()
+        now = lambda: time.strftime('%d %m %Y %H:%M %A')
+        times = [now()]
+        code, out, err = run(folder, '--render', folder / 'date.json', '--chat-template-file', folder / 'date.jinja')
+        times.append(now())
+        check(f'the date, time zone {zone}', code == 0 and out.rstrip('\0') in times, (code, out, err, times))
+    if os.name != 'nt':
+        os.environ.pop('TZ')
+        if before:
+            os.environ['TZ'] = before
+        time.tzset()
 
     code, out, err = run(folder, 'bench', 'a', '--read', 64, '-n', 8)
     check('bench', code == 0 and '64 tokens read' in err and '8 written' in err, (code, out, err))
@@ -885,7 +909,8 @@ def apis():
             else:
                 others[n] = s.post('/v1/chat/completions', **begun[n // 3])[1]['choices']
         side_by_side(both, range(36), 12)
-        check('counting disturbs nobody', all(others[n] == (200 if n % 3 else alone[n // 3]) for n in range(36)), (alone, others))
+        wrong = [(n, others[n], n % 3 or alone[n // 3]) for n in range(36) if others[n] != (200 if n % 3 else alone[n // 3])]
+        check('counting disturbs nobody', not wrong, wrong)
     finally:
         check('the program did not end', s.end(), s.log[-900:])
 

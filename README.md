@@ -2,7 +2,7 @@
 
 Runs language models on your own computer, like [llama.cpp](https://github.com/ggml-org/llama.cpp), but written from scratch in x86-64 assembly.
 
-It is one file of less than 500 KB for Windows or Linux. There is no C compiler, no linker and no library behind it: [NASM](https://www.nasm.us) turns the source into the finished program, and even the headers of the file are written by hand. The chat page, the server, the downloads from Hugging Face and the calculation of the models are all inside.
+It is one file of half a megabyte for Windows, Linux or macOS. There is no C compiler, no linker and no library behind it: [NASM](https://www.nasm.us) turns the source into the finished program, and even the headers of the file are written by hand. The chat page, the server, the downloads from Hugging Face and the calculation of the models are all inside.
 
 ![The chat page](docs/chat.png)
 
@@ -17,6 +17,16 @@ curl -L -o freedom https://github.com/maazi-ahmed/freedom.ssm/releases/latest/do
 chmod +x freedom
 ./freedom
 ```
+
+**macOS:**
+
+```
+curl -L -o freedom https://github.com/maazi-ahmed/freedom.ssm/releases/latest/download/freedom-macos-x64
+chmod +x freedom
+./freedom
+```
+
+On a Mac with an Apple processor it runs with Rosetta 2, which macOS installs when it is asked: `softwareupdate --install-rosetta`.
 
 The chat page opens in your browser. Choose a model: it is downloaded from Hugging Face, and then you can talk to it.
 
@@ -79,7 +89,7 @@ The thoughts of models that think are in `reasoning_content`, apart from the ans
 
 **Weights:** all types that llama.cpp has: Q2_K to Q6_K, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, IQ1_S to IQ4_XS, MXFP4 (gpt-oss), NVFP4, TQ1_0, TQ2_0, Q1_0, Q2_0, PTQ1_0, F8_E4M3, F16, BF16, F32, and PQ2_0, which only its makers have. Large models in several files (`...-00001-of-00003.gguf`) are read as they are.
 
-**Computers:** 64-bit Windows 10 or newer (tested on Windows 11), and Linux, on Intel and AMD processors. The program for Linux needs nothing but the kernel, so it runs on every distribution; only downloads need the program `curl`. It chooses between two versions of its inner loops: AVX2 (since about 2013), and SSSE3 for older processors. It calculates on the processor, not on the graphics card. The model has to fit into memory: a model of 4 billion weights needs about 3 GB, one of 8 billion about 5 GB.
+**Computers:** 64-bit Windows 10 or newer (tested on Windows 11), Linux, and macOS 10.15 or newer (tested on macOS 15), on Intel and AMD processors; and on Apple processors, with Rosetta 2. The program for Linux needs nothing but the kernel, so it runs on every distribution. On Linux and macOS downloads need the program `curl`; macOS has it. It chooses between two versions of its inner loops: AVX2 (since about 2013), and SSSE3 for older processors. It calculates on the processor, not on the graphics card. The model has to fit into memory: a model of 4 billion weights needs about 3 GB, one of 8 billion about 5 GB.
 
 ## Does it calculate the same as llama.cpp?
 
@@ -110,14 +120,16 @@ llama.cpp was built with MSVC, for the processor only. Writing is limited by the
 
 ## Build
 
-Install NASM (`winget install NASM.NASM`, `apt install nasm`), then run `build.bat` on Windows or `./build.sh` on Linux. The result is in the folder `bin`.
+Install NASM (`winget install NASM.NASM`, `apt install nasm`, `brew install nasm`), then run `build.bat` on Windows or `./build.sh` on Linux and macOS. The result is in the folder `bin`.
 
 ## How it is made
 
 | File in `src/` | |
 |---|---|
 | `pe64.inc`, `win64.asm` | the headers of the `.exe`, and everything the program asks from Windows |
-| `elf64.inc`, `unix.asm` | the same for Linux; it calls the kernel directly |
+| `elf64.inc`, `linux.asm` | the same for Linux; it calls the kernel directly |
+| `macho64.inc`, `macos.asm` | the same for macOS, which wants to be asked through its system library |
+| `unix.asm` | what these two have in common |
 | `parts.inc` | gives the code of each file a section of its own, so that NASM needs seconds and not minutes |
 | `gguf.asm`, `load.asm` | opens a model file and checks it |
 | `vocab.asm`, `split.asm` | text to tokens and back; the rules for where words begin |
@@ -155,7 +167,7 @@ They need Python with numpy, and make their own small models. The others compare
 
 ## What is missing
 
-- macOS: in work. ARM processors: not yet, the source is for x86-64.
+- ARM processors: the source is for x86-64. Macs run it all the same, other computers with such a processor do not.
 - Graphics cards, pictures and sound.
 - Models for embeddings.
 - Several replies at the same time.

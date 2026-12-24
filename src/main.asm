@@ -4,6 +4,7 @@
 ;
 ;   nasm -f bin -O2 -I src/ src/main.asm -o bin/freedom.exe         for Windows
 ;   nasm -f bin -O2 -I src/ -DLINUX src/main.asm -o bin/freedom      for Linux
+;   nasm -f bin -O2 -I src/ -DMACOS src/main.asm -o bin/freedom      for macOS
 ; ======================================================================
 
         bits    64
@@ -18,6 +19,11 @@
 %include "parts.inc"
 %ifdef LINUX
 %include "elf64.inc"
+        SOURCE  "linux.asm"
+        SOURCE  "unix.asm"
+%elifdef MACOS
+%include "macho64.inc"
+        SOURCE  "macos.asm"
         SOURCE  "unix.asm"
 %else
 %include "pe64.inc"

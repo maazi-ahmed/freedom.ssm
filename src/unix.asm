@@ -1,6 +1,8 @@
 ; ======================================================================
-; unix.asm - everything the program asks from the operating system, on
-;            Linux.  There is no library between them: it calls the kernel.
+; unix.asm - everything the program asks from the operating system, as far
+;            as Linux and macOS do it in the same way.  In front of it
+;            stands linux.asm or macos.asm with SYS, which calls the
+;            system, its numbers, and the functions that are different.
 ;            Only https is left to another program, curl.
 ; ======================================================================
 
@@ -8,82 +10,12 @@
 %define HOME_ENV "HOME"                 ; which variable names the folder of the user
 %define NET_HINT " (the program curl is needed for that)"
 
-; SYS name    calls the kernel.  Arguments rdi rsi rdx r10 r8 r9 -> rax, negative: it did not work.
-;             Changes rcx and r11, too
-%macro SYS 1
-        mov     eax, SYS_%1
-        syscall
-%endmacro
-
-SYS_read        equ 0
-SYS_write       equ 1
-SYS_open        equ 2
-SYS_close       equ 3
-SYS_stat        equ 4
-SYS_fstat       equ 5
-SYS_poll        equ 7
-SYS_mmap        equ 9
-SYS_mprotect    equ 10
-SYS_munmap      equ 11
-SYS_sigaction   equ 13
-SYS_sigprocmask equ 14
-SYS_sigreturn   equ 15
-SYS_sched_yield equ 24
-SYS_madvise     equ 28
-SYS_dup2        equ 33
-SYS_nanosleep   equ 35
-SYS_socket      equ 41
-SYS_sendto      equ 44
-SYS_recvfrom    equ 45
-SYS_shutdown    equ 48
-SYS_bind        equ 49
-SYS_listen      equ 50
-SYS_setsockopt  equ 54
-SYS_clone       equ 56
-SYS_vfork       equ 58
-SYS_execve      equ 59
-SYS_exit        equ 60
-SYS_wait4       equ 61
-SYS_kill        equ 62
-SYS_rename      equ 82
-SYS_mkdir       equ 83
-SYS_rmdir       equ 84
-SYS_unlink      equ 87
-SYS_readlink    equ 89
-SYS_sysinfo     equ 99
-SYS_statfs      equ 137
-SYS_futex       equ 202
-SYS_getaffinity equ 204
-SYS_getdents    equ 217
-SYS_gettime     equ 228
-SYS_exit_group  equ 231
-SYS_fstatat     equ 262
-SYS_accept4     equ 288
-SYS_pipe2       equ 293
-
-O_WRITE         equ 1                   ; 0 = only read
-O_CREATE        equ 0x40
-O_EMPTY         equ 0x200
-O_APPEND        equ 0x400
-O_FOLDER        equ 0x10000
-O_CLOEXEC       equ 0x80000             ; programs that are started from here do not get the file
-
-struc ST                                ; what the kernel tells about a file
-                resb 24
-  .mode         resd 1
-                resb 20
-  .size         resq 1
-                resb 88
-endstruc
 S_FOLDER        equ 0x4000              ; in ST.mode
 S_FILE          equ 0x8000
 S_KIND          equ 0xF000
 
-STACK_BYTES     equ 2 << 20             ; for every thread
-
 section .bss
         alignb  8
-start_stack     resq 1                  ; the stack as the kernel gave it: arguments and environment
 listen_sock     resd 1
 stop_flag       resd 1                  ; set by Ctrl+C while a reply is being written
 busy_flag       resd 1                  ; 1 while a reply is being written
@@ -96,10 +28,6 @@ in_buf          resb 65536
 section CODE
 
 ; ---- start and end ---------------------------------------------------
-
-unix_start:                             ; the kernel begins here
-        mov     [start_stack], rsp
-        jmp     start
 
 plat_init:
         SAVE    rbx
@@ -134,23 +62,8 @@ plat_init:
         RESTORE rbx
         ret
 section .rdata
-.signals:       db 11, 7, 4, 8, 0
+.signals:       db 11, SIG_DISK, 4, 8, 0
 section CODE
-
-on_signal:                              ; edi = number, rsi = function for it
-        push    0                       ; nothing else is held back meanwhile
-        lea     rax, [.restore]
-        push    rax
-        push    0x14000004              ; calls go on after it, three arguments
-        push    rsi
-        mov     rsi, rsp
-        xor     edx, edx
-        mov     r10d, 8
-        SYS     sigaction
-        add     rsp, 32
-        ret
-.restore:
-        SYS     sigreturn
 
 plat_exit:                              ; edi = exit code
         mov     ebx, edi
@@ -174,9 +87,9 @@ on_crash:                               ; edi = number, rsi = what happened, rdx
         cld
         mov     ebx, edi
         mov     r12, rsi
-        mov     r13, rdx
+        CRASH_REGS r13
         call    log_on
-        cmp     ebx, 7
+        cmp     ebx, SIG_DISK
         jne     .other
         PRINT   10, "error: the model file can no longer be read from the disk", 10
         jmp     .end
@@ -185,15 +98,15 @@ on_crash:                               ; edi = number, rsi = what happened, rdx
         mov     edi, ebx
         call    out_dec
         PRINT   " at image+"
-        mov     rdi, [r13+168]
+        mov     rdi, [r13+128]
         lea     rax, [image_base]
         sub     rdi, rax
         call    out_hex
         PRINT   ", address "
-        mov     rdi, [r12+16]
+        mov     rdi, [r12+CRASH_PLACE]
         call    out_hex
-        PRINT   10, "r8-r15 rdi rsi rbp rbx rdx rax rcx rsp:"
-        lea     r14, [r13+40]
+        PRINT   10, CRASH_NAMES
+        mov     r14, r13
         mov     r15d, 16
 .reg:
         PRINT   " "
@@ -207,25 +120,6 @@ on_crash:                               ; edi = number, rsi = what happened, rdx
         call    out_flush
         mov     edi, 3
         SYS     exit_group
-
-plat_args:
-        mov     rsi, [start_stack]
-        mov     ecx, [rsi]
-        cmp     ecx, 255
-        jbe     .count
-        mov     ecx, 255
-.count:
-        mov     [argc], ecx
-        add     rsi, 8
-        lea     rdi, [argv]
-        rep     movsq
-        ret
-
-environment:                            ; -> rax = pointers to its texts, the last one is 0
-        mov     rax, [start_stack]
-        mov     rcx, [rax]
-        lea     rax, [rax+rcx*8+16]
-        ret
 
 plat_env:                               ; rdi = name, rsi = room, edx = bytes there are -> eax = bytes of the value, 0 = none
         call    environment
@@ -265,10 +159,7 @@ plat_env:                               ; rdi = name, rsi = room, edx = bytes th
 plat_program_dir:                       ; rdi = room for 3072 bytes -> the folder of the program, with / at its end; eax = bytes
         SAVE    rbx
         mov     rbx, rdi
-        mov     rsi, rdi
-        lea     rdi, [.self]
-        mov     edx, 3071
-        SYS     readlink
+        call    own_path
         test    rax, rax
         jns     .cut
         xor     eax, eax
@@ -283,10 +174,6 @@ plat_program_dir:                       ; rdi = room for 3072 bytes -> the folde
         mov     byte [rbx+rax], 0
         RESTORE rbx
         ret
-section .rdata
-.self:          db "/proc/self/exe", 0
-section CODE
-
 ; ---- memory ------------------------------------------------------------
 
 plat_alloc:                             ; rdi = bytes -> rax = zeroed memory, or the program ends
@@ -312,7 +199,7 @@ plat_alloc:                             ; rdi = bytes -> rax = zeroed memory, or
 map_memory:                             ; rsi = bytes, whole pages -> rax = new memory, SF set: there is none; rsi kept
         xor     edi, edi
         mov     edx, 3                  ; read and write
-        mov     r10d, 0x22              ; of our own, no file
+        mov     r10d, MAP_OWN
         mov     r8, -1
         xor     r9d, r9d
         SYS     mmap
@@ -323,15 +210,6 @@ plat_free:                              ; rdi = what plat_alloc gave
         sub     rdi, 4096
         mov     rsi, [rdi]
         SYS     munmap
-        ret
-
-plat_memory:                            ; -> rax = bytes of memory this computer has
-        sub     rsp, 128
-        mov     rdi, rsp
-        SYS     sysinfo
-        mov     eax, [rsp+104]          ; the unit
-        imul    rax, [rsp+32]
-        add     rsp, 128
         ret
 
 plat_prefetch:                          ; rdi = address, rsi = bytes: read them from the disk early
@@ -388,70 +266,6 @@ plat_unmap:                             ; rdi = what plat_map_file gave, rsi = s
         SYS     munmap
         ret
 
-; Calls a function for everything in a folder.  rdi = path of the folder, rsi = function, rdx = its last argument.
-; The function gets rdi = name (ends in 0), esi = 1 for a folder, rdx = bytes, rcx = that argument.
-; -> eax = 0: there is no such folder
-DIR_ROOM        equ 8192
-plat_dir:
-        SAVE    rbx, rbp, r12, r13, r14, r15
-        sub     rsp, DIR_ROOM + ST_size
-        mov     r12, rsi
-        mov     r13, rdx
-        mov     esi, O_FOLDER | O_CLOEXEC
-        SYS     open
-        mov     ebx, eax
-        xor     eax, eax
-        test    ebx, ebx
-        js      .ret
-.read:
-        mov     edi, ebx
-        mov     rsi, rsp
-        mov     edx, DIR_ROOM
-        SYS     getdents
-        test    eax, eax
-        jle     .end
-        mov     r14, rsp
-        lea     r15, [rsp+rax]
-.entry:
-        lea     rbp, [r14+19]           ; its name
-        cmp     word [rbp], '.'         ; the folder itself, and the one it is in
-        je      .skip
-        cmp     word [rbp], '..'
-        jne     .ask
-        cmp     byte [rbp+2], 0
-        je      .skip
-.ask:
-        mov     edi, ebx
-        mov     rsi, rbp
-        lea     rdx, [rsp+DIR_ROOM]
-        xor     r10d, r10d
-        SYS     fstatat
-        test    eax, eax
-        js      .skip
-        mov     rdi, rbp
-        mov     eax, [rsp+DIR_ROOM+ST.mode]
-        and     eax, S_KIND
-        xor     esi, esi
-        cmp     eax, S_FOLDER
-        sete    sil
-        mov     rdx, [rsp+DIR_ROOM+ST.size]
-        mov     rcx, r13
-        call    r12
-.skip:
-        movzx   eax, word [r14+16]
-        add     r14, rax
-        cmp     r14, r15
-        jb      .entry
-        jmp     .read
-.end:
-        mov     edi, ebx
-        SYS     close
-        mov     eax, 1
-.ret:
-        add     rsp, DIR_ROOM + ST_size
-        RESTORE rbx, rbp, r12, r13, r14, r15
-        ret
-
 plat_make_dir:                          ; rdi = path of a folder; nothing happens when it is there already
         mov     esi, 0o777
         SYS     mkdir
@@ -490,19 +304,6 @@ plat_file_size:                         ; rdi = path -> rax = bytes, -1: there i
         add     rsp, ST_size
         ret
 
-plat_disk_free:                         ; rdi = path of a folder -> rax = bytes that are free there
-        sub     rsp, 128
-        mov     rsi, rsp
-        SYS     statfs
-        test    eax, eax
-        mov     rax, -1
-        js      .ret
-        mov     rax, [rsp+8]
-        imul    rax, [rsp+32]
-.ret:
-        add     rsp, 128
-        ret
-
 plat_open_write:                        ; rdi = path, esi = 1: go on at its end -> rax = the file, -1: that did not work
         mov     eax, O_WRITE | O_CREATE | O_CLOEXEC | O_APPEND
         test    esi, esi
@@ -531,9 +332,9 @@ plat_write_file:                        ; rdi = file, rsi = data, rdx = bytes ->
         cmp     r13, rdx
         cmovb   rdx, r13
         SYS     write
-        cmp     rax, -4                 ; a signal came
+        cmp     rax, -E_INTERRUPTED
         je      .more
-        cmp     rax, -11                ; not now
+        cmp     rax, -E_NOT_NOW
         je      .wait
         test    rax, rax
         jle     .fail
@@ -621,7 +422,7 @@ plat_read_line:                         ; rdi = buffer, esi = room -> eax = byte
 ; ---- time, processors, threads ---------------------------------------
 
 plat_time_us:                           ; -> rax = microseconds
-        mov     edi, 1                  ; a clock nobody sets
+        mov     edi, CLOCK_STEADY
 clock_us:                               ; edi = which clock -> rax = microseconds
         sub     rsp, 16
         mov     rsi, rsp
@@ -643,221 +444,6 @@ plat_unix_time:                         ; -> rax = seconds since 1970
         div     rcx
         ret
 
-; The time zone is a matter of files with rules; the program date knows them.
-plat_local_time:                        ; rdi = room for 7 dwords: year, month, day, hour, minute, second, day of the week
-        SAVE    rbx, r12, r13
-        sub     rsp, 128
-        mov     rbx, rdi
-        lea     rax, [.date]
-        mov     [rsp], rax
-        lea     rax, [.form]
-        mov     [rsp+8], rax
-        mov     qword [rsp+16], 0
-        mov     rdi, rsp
-        mov     esi, -1
-        call    start_reading           ; -> eax = its number, edx = what it writes
-        mov     r12d, eax
-        mov     r13d, edx
-        test    eax, eax
-        jle     .none
-        mov     edi, r13d
-        lea     rsi, [rsp+32]
-        mov     edx, 95
-        SYS     read
-        push    rax
-        mov     edi, r13d
-        SYS     close
-        mov     edi, r12d
-        call    wait_end
-        pop     rax
-        cmp     eax, 20
-        jl      .none
-        mov     byte [rsp+32+rax], 0
-        lea     rsi, [rsp+32]
-        xor     ecx, ecx
-.number:
-        xor     edx, edx
-.digit:
-        movzx   eax, byte [rsi]
-        inc     rsi
-        sub     eax, '0'
-        cmp     eax, 9
-        ja      .number_end
-        imul    edx, edx, 10
-        add     edx, eax
-        jmp     .digit
-.number_end:
-        mov     [rbx+rcx*4], edx
-        inc     ecx
-        cmp     ecx, 7
-        jb      .number
-        jmp     .ret
-.none:                                  ; that of Greenwich
-        call    plat_unix_time
-        xor     edx, edx
-        mov     ecx, 60
-        div     rcx
-        mov     [rbx+20], edx
-        xor     edx, edx
-        div     rcx
-        mov     [rbx+16], edx
-        xor     edx, edx
-        mov     ecx, 24
-        div     rcx
-        mov     [rbx+12], edx
-        mov     r8, rax                 ; days since 1970, a Thursday
-        add     rax, 4
-        xor     edx, edx
-        mov     ecx, 7
-        div     rcx
-        mov     [rbx+24], edx
-        ; years of 400: a year begins in March here, so that the odd day is its last
-        lea     rax, [r8+719468]
-        xor     edx, edx
-        mov     ecx, 146097
-        div     rcx
-        mov     r9, rax                 ; times 400 years
-        mov     r8, rdx                 ; day of them
-        mov     rax, r8
-        xor     edx, edx
-        mov     ecx, 1460
-        div     rcx
-        mov     r10, r8
-        sub     r10, rax
-        mov     rax, r8
-        xor     edx, edx
-        mov     ecx, 36524
-        div     rcx
-        add     r10, rax
-        mov     rax, r8
-        xor     edx, edx
-        mov     ecx, 146096
-        div     rcx
-        sub     r10, rax
-        mov     rax, r10
-        xor     edx, edx
-        mov     ecx, 365
-        div     rcx
-        mov     r10, rax                ; year of them
-        imul    r11, rax, 365
-        mov     rax, r10
-        shr     rax, 2
-        add     r11, rax
-        mov     rax, r10
-        xor     edx, edx
-        mov     ecx, 100
-        div     rcx
-        sub     r11, rax
-        sub     r8, r11                 ; day of the year
-        imul    r9, r9, 400
-        add     r9, r10
-        lea     rax, [r8+r8*4+2]
-        xor     edx, edx
-        mov     ecx, 153
-        div     rcx
-        mov     r10, rax                ; month, 0 = March
-        imul    rax, rax, 153
-        add     rax, 2
-        xor     edx, edx
-        mov     ecx, 5
-        div     rcx
-        sub     r8, rax
-        inc     r8
-        mov     [rbx+8], r8d
-        lea     eax, [r10+3]
-        cmp     eax, 12
-        jbe     .month
-        sub     eax, 12
-        inc     r9
-.month:
-        mov     [rbx+4], eax
-        mov     [rbx], r9d
-.ret:
-        add     rsp, 128
-        RESTORE rbx, r12, r13
-        ret
-section .rdata
-.date:          db "date", 0
-.form:          db "+%Y %m %d %H %M %S %w", 0
-section CODE
-
-; Counts the first ones of those that share a core
-plat_cores:                             ; -> eax = processor cores (not hardware threads)
-        SAVE    rbx, r12, r13
-        sub     rsp, 128 + 128
-        xor     edi, edi
-        mov     esi, 128
-        mov     rdx, rsp
-        SYS     getaffinity
-        xor     r12d, r12d
-        test    eax, eax
-        jle     .one
-        lea     r13d, [rax*8]
-        xor     ebx, ebx
-.next:
-        bt      [rsp], rbx              ; may we use it?
-        jnc     .step
-        lea     rsi, [.path]
-        lea     rdi, [rsp+128]
-        mov     ecx, .number - .path
-        rep     movsb
-        mov     eax, ebx
-        call    decimal
-        lea     rsi, [.rest]
-        mov     ecx, .rest_end - .rest
-        rep     movsb
-        lea     rdi, [rsp+128]
-        mov     esi, O_CLOEXEC
-        SYS     open
-        test    eax, eax
-        js      .count
-        push    rax
-        mov     edi, eax
-        lea     rsi, [rsp+8+128]
-        mov     edx, 100
-        SYS     read
-        xchg    rax, [rsp]
-        mov     edi, eax
-        SYS     close
-        pop     rax
-        test    eax, eax
-        jle     .count
-        mov     byte [rsp+128+rax], 0
-        lea     rsi, [rsp+128]
-        xor     edx, edx
-.digit:
-        movzx   eax, byte [rsi]
-        inc     rsi
-        sub     eax, '0'
-        cmp     eax, 9
-        ja      .first
-        imul    edx, edx, 10
-        add     edx, eax
-        jmp     .digit
-.first:
-        cmp     edx, ebx
-        jne     .step
-.count:
-        inc     r12d
-.step:
-        inc     ebx
-        cmp     ebx, r13d
-        jb      .next
-.one:
-        mov     eax, 1
-        cmp     r12d, eax
-        cmovb   r12d, eax
-        mov     eax, r12d
-        add     rsp, 128 + 128
-        RESTORE rbx, r12, r13
-        ret
-section .rdata
-.path:          db "/sys/devices/system/cpu/cpu"
-.number:
-.rest:          db "/topology/thread_siblings_list", 0
-.rest_end:
-section CODE
-
 decimal:                                ; eax = number, written to rdi; rdi = its end
         xor     ecx, ecx
         mov     r8d, 10
@@ -875,64 +461,6 @@ decimal:                                ; eax = number, written to rdi; rdi = it
         dec     ecx
         jnz     .write
         ret
-
-; The highest 32 bytes of the stack of a thread: its function, the argument, and the stack itself
-plat_thread:                            ; rdi = function (gets its argument in rcx), rsi = argument
-        SAVE    rbx, r12, r13
-        mov     r12, rdi
-        mov     r13, rsi
-        mov     esi, STACK_BYTES
-        call    map_memory
-        js      .none
-        mov     rbx, rax
-        mov     rdi, rax                ; the lowest page of it cannot be used: a stack too deep is noticed
-        mov     esi, 4096
-        xor     edx, edx
-        SYS     mprotect
-        lea     rsi, [rbx+STACK_BYTES-32]
-        mov     [rsi], r12
-        mov     [rsi+8], r13
-        mov     [rsi+16], rbx
-        mov     edi, 0x000D0F00         ; memory, files, signals and the place in memory are shared; r8 = fs
-        xor     edx, edx
-        xor     r10d, r10d
-        lea     r8, [rsi+16]
-        SYS     clone
-        test    rax, rax
-        jz      .begin
-        js      .no_thread
-        mov     eax, 1
-.ret:
-        RESTORE rbx, r12, r13
-        ret
-.no_thread:
-        mov     rdi, rbx
-        mov     esi, STACK_BYTES
-        SYS     munmap
-.none:
-        xor     eax, eax                ; eax = 0 when there is no thread
-        jmp     .ret
-.begin:                                 ; the new thread
-        pop     rax
-        pop     rcx
-        xor     ebp, ebp
-        call    rax
-
-plat_thread_end:                        ; ends the calling thread
-        lea     rsi, [.all]             ; no signal may come while there is no stack
-        xor     edi, edi
-        xor     edx, edx
-        mov     r10d, 8
-        SYS     sigprocmask
-        mov     rdi, [fs:0]
-        mov     esi, STACK_BYTES
-        SYS     munmap
-        xor     edi, edi
-        SYS     exit
-section .rdata
-        align   8, db 0
-.all:           dq -1
-section CODE
 
 plat_yield:
         SYS     sched_yield
@@ -952,19 +480,6 @@ plat_sleep:                             ; edi = milliseconds
         add     rsp, 16
         ret
 
-plat_wait:                              ; rdi = address of a dword: sleep while it is esi
-        mov     edx, esi
-        mov     esi, 128                ; wait, only for threads of this program
-        xor     r10d, r10d
-        SYS     futex
-        ret
-
-plat_wake_all:                          ; rdi = that address
-        mov     esi, 129
-        mov     edx, 0x7FFFFFFF
-        SYS     futex
-        ret
-
 ; ---- network -----------------------------------------------------------
 
 SOCK_TIME       equ 30                  ; give up on a silent one after 30 seconds
@@ -974,16 +489,16 @@ plat_listen:                            ; edi = port, esi = IPv4 address, its fi
         mov     ebx, edi
         mov     r12d, esi
         mov     edi, 2                  ; IPv4
-        mov     esi, 1 | O_CLOEXEC      ; stream
+        mov     esi, SOCK_STREAM
         xor     edx, edx
         SYS     socket
         test    eax, eax
         js      .fail
         mov     [listen_sock], eax
-        push    1                       ; the port is free as soon as the program has ended
+        push    1
         mov     edi, eax
-        mov     esi, 1
-        mov     edx, 2
+        mov     esi, SOCK_OPTIONS
+        mov     edx, SOCK_REUSE
         mov     r10, rsp
         mov     r8d, 4
         SYS     setsockopt
@@ -993,7 +508,7 @@ plat_listen:                            ; edi = port, esi = IPv4 address, its fi
         shl     rax, 32
         xchg    bl, bh
         shl     ebx, 16
-        or      ebx, 2
+        or      ebx, SOCK_FAMILY
         or      rax, rbx
         push    rax
         mov     edi, [listen_sock]
@@ -1022,10 +537,7 @@ plat_listen:                            ; edi = port, esi = IPv4 address, its fi
 plat_accept:                            ; waits for a connection -> rax = socket, -1 = none
         SAVE    rbx
         mov     edi, [listen_sock]
-        xor     esi, esi
-        xor     edx, edx
-        mov     r10d, O_CLOEXEC
-        SYS     accept4
+        call    accept_one
         test    eax, eax
         js      .none
         mov     ebx, eax
@@ -1040,14 +552,14 @@ plat_accept:                            ; waits for a connection -> rax = socket
         push    0
         push    SOCK_TIME
         mov     edi, ebx
-        mov     esi, 1
-        mov     edx, 20
+        mov     esi, SOCK_OPTIONS
+        mov     edx, SOCK_RECV_TIME
         mov     r10, rsp
         mov     r8d, 16
         SYS     setsockopt
         mov     edi, ebx
-        mov     esi, 1
-        mov     edx, 21
+        mov     esi, SOCK_OPTIONS
+        mov     edx, SOCK_SEND_TIME
         mov     r10, rsp
         mov     r8d, 16
         SYS     setsockopt
@@ -1080,7 +592,7 @@ plat_send:                              ; rdi = socket, rsi = data, edx = bytes 
         mov     edi, ebx
         mov     rsi, r12
         mov     edx, r13d
-        mov     r10d, 0x4000            ; no signal when it is gone
+        mov     r10d, SEND_QUIET
         xor     r8d, r8d
         xor     r9d, r9d
         SYS     sendto
@@ -1144,103 +656,6 @@ plat_hangup:                            ; rdi = socket
 
 ; ---- other programs ------------------------------------------------------
 
-; Starts one.  rdi = pointers to its name and arguments, the last one 0; esi = the file it reads, edx = the
-; one it writes, -1 = none; what it complains about comes to our stderr -> eax = its number, 0 or less: it is not there
-spawn:
-        SAVE    rbx, rbp, r12, r13, r14, r15
-        sub     rsp, 4096 + 16
-        mov     r12, rdi
-        mov     r13d, esi
-        mov     r14d, edx
-        lea     rdi, [.null]
-        mov     esi, 2 | O_CLOEXEC
-        SYS     open
-        mov     r15d, eax
-        test    r13d, r13d
-        cmovs   r13d, eax
-        test    r14d, r14d
-        cmovs   r14d, eax
-        call    environment
-        mov     rbx, rax
-        mov     dword [rsp+4096], 0
-        SYS     vfork                   ; the new process shares the memory until it has become the other program
-        test    eax, eax
-        jnz     .parent
-        mov     edi, r13d
-        xor     esi, esi
-        SYS     dup2
-        mov     edi, r14d
-        mov     esi, 1
-        SYS     dup2
-        lea     rdi, [.path]            ; the folders of programs
-        mov     rbp, rbx
-.variable:
-        mov     rsi, [rbp]
-        add     rbp, 8
-        test    rsi, rsi
-        jz      .usual
-        cmp     dword [rsi], 'PATH'
-        jne     .variable
-        cmp     byte [rsi+4], '='
-        jne     .variable
-        add     rsi, 5
-        jmp     .folder
-.usual:
-        lea     rsi, [.path]
-.folder:
-        mov     rdi, rsp
-        lea     rdx, [rsp+3800]
-.letter:
-        lodsb
-        test    al, al
-        jz      .slash
-        cmp     al, ':'
-        je      .slash
-        cmp     rdi, rdx
-        jae     .letter
-        stosb
-        jmp     .letter
-.slash:
-        mov     r15d, eax               ; 0 = this was the last one
-        mov     al, '/'
-        stosb
-        mov     rcx, [r12]
-.name:
-        mov     al, [rcx]
-        inc     rcx
-        stosb
-        test    al, al
-        jnz     .name
-        mov     r13, rsi
-        mov     rdi, rsp
-        mov     rsi, r12
-        mov     rdx, rbx
-        SYS     execve                  ; comes back only when it is not there
-        mov     rsi, r13
-        test    r15b, r15b
-        jnz     .folder
-        mov     dword [rsp+4096], 1
-        mov     edi, 127
-        SYS     exit
-.parent:
-        mov     ebx, eax
-        mov     edi, r15d
-        SYS     close
-        cmp     dword [rsp+4096], 0
-        je      .ret
-        mov     edi, ebx
-        call    wait_end
-        xor     ebx, ebx
-.ret:
-        mov     eax, ebx
-        add     rsp, 4096 + 16
-        RESTORE rbx, rbp, r12, r13, r14, r15
-        ret
-section .rdata
-.null:          db "/dev/null", 0
-.path:          db "/usr/local/bin:/usr/bin:/bin", 0
-section CODE
-
 wait_end:                               ; edi = number of a program: wait until it has ended -> eax = 0: all went well
         push    0
         mov     rsi, rsp
@@ -1258,10 +673,8 @@ start_reading:
         mov     r13d, esi
         push    0
         mov     rdi, rsp
-        mov     esi, O_CLOEXEC
-        SYS     pipe2
+        call    new_pipe
         pop     rbx                     ; low half: to read, high half: to write
-        test    eax, eax
         js      .ret
         mov     rdi, r12
         mov     esi, r13d
@@ -1281,36 +694,6 @@ start_reading:
         xor     eax, eax
 .ret:
         RESTORE rbx, r12, r13
-        ret
-
-plat_open_url:                          ; rdi = address: shows it in the user's browser
-        SAVE    rbx
-        sub     rsp, 32
-        mov     rbx, rdi
-        LSTR    rdi, ecx, "DISPLAY", 0  ; without windows there is no browser to open
-        mov     rsi, rsp
-        mov     edx, 32
-        call    plat_env
-        test    eax, eax
-        jnz     .show
-        LSTR    rdi, ecx, "WAYLAND_DISPLAY", 0
-        mov     rsi, rsp
-        mov     edx, 32
-        call    plat_env
-        test    eax, eax
-        jz      .ret
-.show:
-        LSTR    rdi, ecx, "xdg-open", 0
-        mov     [rsp], rdi
-        mov     [rsp+8], rbx
-        mov     qword [rsp+16], 0
-        mov     rdi, rsp
-        mov     esi, -1
-        mov     edx, -1
-        call    spawn
-.ret:
-        add     rsp, 32
-        RESTORE rbx
         ret
 
 ; ---- downloads ---------------------------------------------------------
@@ -1383,10 +766,8 @@ plat_http:
         mov     r13, rdi                ; bytes of them
         push    0
         mov     rdi, rsp
-        mov     esi, O_CLOEXEC
-        SYS     pipe2
+        call    new_pipe
         pop     r14
-        test    eax, eax
         js      .done
         lea     rdi, [rbx+HT.args]
         lea     rax, [.curl]
@@ -1423,7 +804,7 @@ plat_http:
         lea     rsi, [rbx+HT.data]
         mov     edx, 65536
         SYS     read
-        cmp     rax, -4
+        cmp     rax, -E_INTERRUPTED
         je      .read
         test    rax, rax
         jle     .over
