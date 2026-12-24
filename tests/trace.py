@@ -5,12 +5,15 @@ Sums that are formed in another order have no counterpart either.
   nasm -f bin -O1 -DTRACE -I src/ src/main.asm -o bin/trace.exe
   gcc -O2 tests/dump_eval.c -I LLAMA/include -I LLAMA/ggml/include -o TOOLS/dump_eval.exe TOOLS/libllama.dll ...
   python tests/trace.py TOOLS MODEL.gguf TOKEN... [--rough-gelu]
+
+TRACE_BIN = another folder for the program and its map (then also -DTRACE_MAP=FOLDER/trace.map).
 """
 import os, re, subprocess, sys
 
 tools, model, tokens = sys.argv[1], sys.argv[2], sys.argv[3:]
 extra = [t for t in tokens if t.startswith('--')]
 tokens = [t for t in tokens if not t.startswith('--')]
+folder = os.environ.get('TRACE_BIN', 'bin')
 
 ref = subprocess.run([tools + '/dump_eval.exe', model, *tokens], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 theirs = []
@@ -20,11 +23,11 @@ for line in ref.stdout.decode().splitlines():
         theirs.append((m[1].strip(), m[2], [float(x) for x in m[6].split()]))
 
 with open(model + '.id', 'w') as f: f.write(' '.join(tokens))
-own = subprocess.run([os.path.abspath('bin/trace.exe'), '-m', model, '--ids', model + '.id', '--dump', model + '.own',
+own = subprocess.run([os.path.abspath(folder + '/trace.exe'), '-m', model, '--ids', model + '.id', '--dump', model + '.own',
                       '--kv', 'f32', '-b', '1', '-t', '1', '-c', '256', *extra],
                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 names = {}
-for line in open('bin/trace.map'):
+for line in open(folder + '/trace.map'):
     m = re.match(r'\s*([0-9A-F]+)\s+([0-9A-F]+)\s+(\S+)', line)
     if m and '.' not in m[3]: names.setdefault(int(m[2], 16), m[3])
 buffers = '- X T S Q W A G R E L P C H MG MD'.split()

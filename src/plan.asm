@@ -494,7 +494,10 @@ b_crop:                                 ; from here on only one token matters, d
 ; ---- execution -------------------------------------------------------------
 
 %ifdef TRACE    ; for tests/trace.py: every operation of the first column and what came out (with -t 1)
-        [map symbols bin/trace.map]
+%ifndef TRACE_MAP
+%define TRACE_MAP bin/trace.map
+%endif
+        [map symbols TRACE_MAP]
 trace_op:
         test    ebx, ebx
         jnz     .ret
