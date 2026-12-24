@@ -1,0 +1,340 @@
+"""Compares freedom.ssm with llama.cpp for every architecture, on tiny random models.
+
+    python tests/archs.py --tools DIR [--exe bin/freedom.exe] [--work DIR] [names...]
+
+DIR holds the two helpers built from tests/tiny.c and tests/ref_logits.c (see there), and
+the llama.cpp libraries they need are found through PATH.  For each architecture a model
+file is made with random weights and every optional tensor that llama.cpp knows, and more
+of them without some of those tensors or with quantised weights.  Both programs then
+calculate the scores for the same random tokens, and the two results must agree.
+"""
+import argparse, concurrent.futures, hashlib, os, re, struct, subprocess, sys
+from array import array
+
+U32, F32, BOOL, STR, ARR, U64 = 4, 6, 7, 8, 9, 10
+SIZES = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
+CODES = {U32: 'I', F32: 'f', BOOL: '?', U64: 'Q'}
+KINDS = {bool: BOOL, int: U32, float: F32}
+
+
+# ---- GGUF files --------------------------------------------------------------------
+
+def text(s):
+    s = s.encode()
+    return struct.pack('<Q', len(s)) + s
+
+
+def pack_value(v):
+    if isinstance(v, bool): return struct.pack('<I?', BOOL, v)
+    if isinstance(v, int): return struct.pack('<II', U32, v)
+    if isinstance(v, float): return struct.pack('<If', F32, v)
+    if isinstance(v, str): return struct.pack('<I', STR) + text(v)
+    if isinstance(v, bytes): return v                       # as it was read
+    kind, items = v if isinstance(v, tuple) else (None, v)
+    if isinstance(items[0], str):
+        return struct.pack('<IIQ', ARR, STR, len(items)) + b''.join(map(text, items))
+    kind = kind or KINDS[type(items[0])]
+    return struct.pack('<IIQ', ARR, kind, len(items)) + struct.pack(f'<{len(items)}{CODES[kind]}', *items)
+
+
+def write_gguf(path, meta, tensors):
+    """tensors: list of (name, dims, type, bytes)"""
+    out = [b'GGUF', struct.pack('<IQQ', 3, len(tensors), len(meta))]
+    for k, v in meta.items(): out += [text(k), pack_value(v)]
+    at = 0
+    for name, dims, kind, data in tensors:
+        out += [text(name), struct.pack('<I', len(dims)), struct.pack(f'<{len(dims)}Q', *dims),
+                struct.pack('<IQ', kind, at)]
+        at += (len(data) + 31) // 32 * 32
+    head = b''.join(out)
+    with open(path, 'wb') as f:
+        f.write(head + b'\0' * (-len(head) % 32))
+        for _, _, _, data in tensors: f.write(data + b'\0' * (-len(data) % 32))
+
+
+def read_gguf(path):
+    d = open(path, 'rb').read(); at = 24
+    n_tensors, n_kv = struct.unpack_from('<QQ', d, 8)
+
+    def string():
+        nonlocal at
+        n = struct.unpack_from('<Q', d, at)[0]; at += 8 + n
+        return d[at - n:at].decode()
+    meta, tensors = {}, []
+    for _ in range(n_kv):
+        k = string(); start = at
+        t = struct.unpack_from('<I', d, at)[0]; at += 4
+        if t == STR: string()
+        elif t == ARR:
+            t, n = struct.unpack_from('<IQ', d, at); at += 12
+            if t == STR:
+                for _ in range(n): string()
+            else: at += n * SIZES[t]
+        else: at += SIZES[t]
+        meta[k] = d[start:at]
+    infos = []
+    for _ in range(n_tensors):
+        name = string(); n = struct.unpack_from('<I', d, at)[0]
+        dims = struct.unpack_from(f'<{n}Q', d, at + 4); at += 4 + 8 * n
+        kind, off = struct.unpack_from('<IQ', d, at); at += 12
+        infos.append((name, dims, kind, off))
+    base = (at + 31) // 32 * 32
+    ends = sorted(o for *_, o in infos) + [len(d) - base]
+    for name, dims, kind, off in infos:
+        size = struct.calcsize('f')
+        for x in dims: size *= x
+        if kind != 0: size = min(e for e in ends if e > off) - off
+        tensors.append((name, dims, kind, d[base + off:base + off + size]))
+    return meta, tensors
+
+
+# ---- metadata of the tiny models (after llama.cpp, tests/test-llama-archs.cpp) ------
+
+MOE = set('''llama4 cohere2moe grok qwen2moe qwen3moe qwen3next qwen3vlmoe qwen35moe qwen4exp phimoe dbrx olmoe
+    arctic deepseek deepseek2 deepseek32 dots3note deepseek4 glm4moe glm-dsa exaone-moe bailingmoe bailingmoe2
+    bailingmoe3 dots1 afmoe ernie4_5-moe hunyuan-moe hy_v3 hy_v4 gpt-oss lfm2moe smallthinker llada-moe grovemoe
+    minimax-01 minimax-m2 minimax-m3 rnd1 mimo2 kimi-linear kimi-k3 glm5-next step35 mistral4 mellum laguna
+    maple granitemoe'''.split())
+MLA = set('deepseek2 deepseek32 glm-dsa dots3note kimi-linear bailingmoe3 kimi-k3 glm5-next mistral4 hy_v4'.split())
+HYBRID = set('plamo2 jamba nemotron_h nemotron_h_moe granitehybrid lfm2 lfm2moe kimi-linear bailingmoe3 kimi-k3'.split())
+SWA_LIST = set('cohere2moe mimo2 step35 spark2_5 muse-glimmer granite_swa dots3note maple'.split())
+
+
+def meta(arch, moe):
+    ctx, vocab, embd, heads, ff, layers = 256, 128, 256, 2, 384, 2
+    if arch == 'llama4': layers = 4
+    if arch == 'gemma4': embd, heads, ff, layers = 128, 2, 192, 5
+    if arch == 'gemma3n': embd, heads, ff, layers = 64, 1, 96, 22
+    if arch == 'deepseek4': embd, heads, ff, layers = 512, 8, 1024, 4
+    if arch in ('step35', 'laguna'): embd = 160
+    if arch in ('qwen3', 'muse-glimmer', 'afmoe'): heads = 4
+    if arch in MLA: embd, heads, ff = 128, 1, 192
+    if arch in ('nemotron_h', 'nemotron_h_moe'): layers = 3
+    if arch == 'smollm3' or arch == 'exaone4': layers = 5
+    kv_heads = {'qwen3': 1, 'muse-glimmer': 2, 'afmoe': 2, 'deepseek4': 1}.get(arch, heads)
+    head = embd // heads
+    m = {'vocab_size': vocab, 'context_length': ctx, 'embedding_length': embd, 'features_length': embd,
+         'block_count': layers, 'leading_dense_block_count': 1, 'feed_forward_length': ff,
+         'use_parallel_residual': False, 'logit_scale': 1.0, 'full_attention_interval': 2,
+         'attention.head_count': heads, 'attention.head_count_kv': kv_heads,
+         'attention.max_alibi_bias': 8.0, 'attention.clamp_kqv': 1.0, 'attention.layer_norm_epsilon': 1e-5,
+         'attention.layer_norm_rms_epsilon': 1e-5, 'attention.group_norm_epsilon': 1e-5,
+         'attention.group_norm_groups': 8, 'attention.q_lora_rank': 512, 'attention.kv_lora_rank': 512,
+         'attention.relative_buckets_count': 8, 'attention.sliding_window': ctx // 8,
+         'attention.sliding_window_pattern': 2, 'attention.indexer.head_count': 64,
+         'attention.indexer.key_length': 128, 'attention.indexer.top_k': 131072,
+         'attention.indexer.block_size': 4, 'attention.indexer.kpool': 4,
+         'attention.indexer.kpool_select_tail': True, 'attention.indexer.local_blocks': 1,
+         'rope.dimension_sections': [head // 4, head // 8, head // 8, 0],       # the same as plain text for us
+         'xielu.alpha_n': 1.0, 'xielu.alpha_p': 1.0, 'xielu.beta': 1.0, 'xielu.eps': 1e-7,
+         'ssm.inner_size': 2 * embd, 'ssm.conv_kernel': 4, 'ssm.state_size': 128, 'ssm.time_step_rank': heads,
+         'ssm.group_count': 0 if arch == 'plamo2' else 2, 'kda.head_dim': 128, 'kda.safe_gate': True,
+         'kda.gate_lower_bound': -5.0, 'shortconv.l_cache': 3, 'residual_scale': 3.5565588200778455,
+         'attn_res.block_size': 12, 'activation.situ_beta': 4.0, 'activation.situ_linear_beta': 25.0}
+    if arch in ('qwen3next', 'qwen35', 'qwen35moe', 'qwen4exp'): m['ssm.inner_size'] = 256
+    if arch in ('nemotron_h', 'nemotron_h_moe'): m['feed_forward_length'] = [0, 0, ff]
+    if arch in HYBRID:
+        m['attention.head_count'] = m['attention.head_count_kv'] = [0 if i == 1 else heads for i in range(layers)]
+    if arch in MLA:
+        m.update({'attention.key_length': 576, 'attention.value_length': 512, 'rope.dimension_count': 64,
+                  'attention.key_length_mla': 192, 'attention.value_length_mla': 128})
+        if arch == 'glm5-next': m.update({'attention.key_length': 512, 'rope.dimension_count': 0})
+    if arch == 'deepseek4':
+        m.update({'attention.key_length': head, 'attention.value_length': head, 'rope.dimension_count': head // 2,
+                  'attention.q_lora_rank': 64})
+    if arch == 'minimax-m3': m['rope.dimension_count'] = 64
+    if arch == 'gemma4':
+        m.update({'embedding_length_per_layer_input': embd // 2, 'attention.shared_kv_layers': 0,
+                  'attention.key_length_swa': head, 'attention.value_length_swa': head,
+                  'rope.freq_base_swa': 10000.0, 'attention.sliding_window_pattern': [i % 5 != 4 for i in range(layers)]})
+    if arch in SWA_LIST: m['attention.sliding_window_pattern'] = [i % 2 for i in range(layers)]
+    if arch == 'maple': m['swiglu_clamp_exp'] = 7.0
+    if arch == 'k2-horizon': m.update({'rope.scaling.yarn_beta_fast': 128.0, 'rope.scaling.yarn_beta_slow': 4.0})
+    if moe:
+        m.update({'expert_feed_forward_length': ff, 'expert_shared_feed_forward_length': ff // 2,
+                  'expert_latent_length': ff, 'interleave_moe_layer_step': 2, 'expert_count': 2, 'expert_used_count': 2,
+                  'expert_shared_count': 1, 'expert_gating_func': 2, 'expert_group_scale': 1.0, 'experts_per_group': 1})
+    return m
+
+
+# Every row: architecture, then variants.  A variant changes metadata (key=value), makes a
+# mixture of experts ("moe"), drops tensors ("-pattern"), or asks for other weight types ("q4_k_m").
+PLAIN = ['', '-bias', '-output.weight -rope']
+# some graphs of llama.cpp forget a bias that their files never have
+GELU = set('phi2 gpt2 starcoder starcoder2 codeshell gptneox falcon bloom mpt spark2_5 gemma4'.split())  # they use a rough table
+ONLY_PLAIN = ['-bias', '-bias -output.weight -rope']
+TEXT_VL = ' rope.dimension_sections=[24,20,20,0] rope.freq_base=5000000.0'  # the last pairs do not turn in llama.cpp
+TESTS = {
+    'llama': PLAIN + ['moe expert_count=5 expert_used_count=3', 'attention.head_count=4 attention.head_count_kv=2 -rope',
+                      'rope.scaling.type=linear rope.scaling.factor=4.0 -rope -bias',
+                      'rope.scaling.type=yarn rope.scaling.factor=4.0 rope.scaling.original_context_length=64 -rope'],
+    'internlm2': PLAIN, 'xverse': PLAIN, 'ernie4_5': ONLY_PLAIN, 'qwen': [''], 'mistral3': PLAIN + ['moe', 'attention.temperature_scale=0.1 rope.scaling.original_context_length=16'],
+    'qwen2': PLAIN, 'qwen2vl': ['-output.bias', '-bias', '-output.weight -rope'], 'qwen3': PLAIN + ['attention.key_length=64 attention.value_length=64'],
+    'qwen3vl': [v + TEXT_VL for v in PLAIN], 'qwen2moe': PLAIN + ['expert_count=5 expert_used_count=3'],
+    'qwen3moe': PLAIN + ['expert_count=5 expert_used_count=3'], 'qwen3vlmoe': [TEXT_VL],
+    'gemma': [''], 'gemma2': ['', 'attn_logit_softcapping=50.0 final_logit_softcapping=30.0'],
+    'gemma3': ['', 'final_logit_softcapping=30.0', '-output.weight'],
+    'phi2': PLAIN, 'phi3': PLAIN + ['rope.dimension_count=48 -bias', 'rope.scaling.original_context_length=64'], 'phimoe': PLAIN,
+    'gpt2': PLAIN, 'starcoder': PLAIN, 'starcoder2': PLAIN, 'codeshell': PLAIN, 'orion': [''],
+    'gptneox': ['', 'use_parallel_residual=true', 'rope.dimension_count=20'],
+    'falcon': PLAIN + ['-attn_norm_2'], 'mpt': [v + ' -k_norm' for v in PLAIN], 'baichuan': ['block_count=32', 'block_count=40'], 'refact': ONLY_PLAIN,
+    'bloom': PLAIN, 'stablelm': PLAIN + ['-ffn_norm', '-q_norm -k_norm rope.dimension_count=20'], 'plamo': [''],
+    'plamo3': ['', '-output.weight'], 'minicpm': PLAIN + ['moe'],
+    'minicpm3': [v + 'rope.dimension_count=32 attention.kv_lora_rank=64' for v in ('', '-rope ')],
+    'granite': PLAIN + ['moe'], 'granitemoe': PLAIN, 'granite_swa': PLAIN + ['moe expert_count=5 expert_used_count=3', 'attention.rope_pattern=[0,1]'],
+    'command-r': PLAIN, 'cohere2': PLAIN, 'cohere2moe': [''], 'dbrx': [''], 'olmo': [''], 'olmo2': [''], 'olmoe': [''],
+    'openelm': [''], 'arctic': [''], 'deepseek': [''], 'glm4': PLAIN + ['rope.dimension_sections=[0,0,0,0]'], 'chatglm': PLAIN, 'glm4moe': PLAIN,
+    'bitnet': PLAIN, 'jais': [''], 'jais2': [''], 'nemotron': PLAIN, 'exaone': PLAIN,
+    'exaone4': ['', 'attention.sliding_window=0'], 'exaone-moe': [''],
+    'bailingmoe': PLAIN, 'bailingmoe2': PLAIN, 'dots1': [''], 'arcee': PLAIN, 'afmoe': [''], 'ernie4_5-moe': ONLY_PLAIN,
+    'hunyuan-dense': [''], 'hunyuan_vl': [''], 'hunyuan-moe': [''], 'hy_v3': ['-dense_too', '-expert_bias'], 'smollm3': PLAIN, 'gpt-oss': [''],
+    'lfm2': ['', '-output.weight', 'attention.sliding_window=0', 'shortconv.l_cache=7'], 'lfm2moe': [''], 'smallthinker': [''], 'seed_oss': PLAIN, 'apertus': ['-q_norm.bias -k_norm.bias', '-bias'],
+    'minimax-m2': [''], 'mimo2': [v + ' -attn_q.bias -attn_k.bias -attn_v.bias' for v in ('-dense_too', '-expert_bias')], 'step35': [''], 'spark2_5': PLAIN, 'maincoder': [''], 'muse-glimmer': [''],
+    'mellum': [''], 'pangu-embedded': ['-rope', '-output.weight -rope'], 'llama4': ['', 'expert_count=5 expert_used_count=3', 'attention.sliding_window=8192 rope.freq_base_swa=5000.0'],
+    'deci': PLAIN + ['-rope -attn_output.bias block_count=4 attention.head_count=[2,2,0,2] attention.head_count_kv=[2,0,0,1] feed_forward_length=[384,256,384,192]'], 'grok': [''],
+    'deepseek2': ['', 'expert_count=5 expert_used_count=3', 'attention.head_count=3 expert_gating_func=1',
+                  'rope.scaling.type=yarn rope.scaling.factor=4.0 rope.scaling.original_context_length=64 rope.scaling.yarn_log_multiplier=0.0707',
+                  'attention.key_length_mla=0 attention.value_length_mla=0 attention.key_length=96 attention.value_length=48 attention.head_count=4 attention.head_count_kv=4'],
+    'mistral4': ['', 'attention.temperature_scale=0.1 attention.temperature_length=16',
+                 'rope.scaling.type=yarn rope.scaling.factor=4.0 rope.scaling.original_context_length=64 rope.scaling.yarn_log_multiplier=0.0707'],
+    'qwen35': [v + TEXT_VL for v in ('', '-output.weight', 'full_attention_interval=3 block_count=3 ssm.time_step_rank=4 ssm.state_size=64')],
+    'qwen35moe': [TEXT_VL], 'qwen3next': ['-ssm_in', '-attn_qkv -attn_gate', '-ssm_in ssm.time_step_rank=8 ssm.state_size=32'],
+    'gemma4': ['', 'final_logit_softcapping=30.0 scales', '-attn_v', 'moe expert_count=5 expert_used_count=3 scales',
+               'block_count=10 attention.shared_kv_layers=5 attention.sliding_window_pattern=[true,true,true,true,false,true,true,true,true,false]',
+               'embedding_length_per_layer_input=0 attention.key_length_swa=32 attention.value_length_swa=32 rope.dimension_count_swa=32'], 'gemma3n': [''],
+    'mamba': ['ssm.state_size=16', 'ssm.state_size=16 ssm.dt_b_c_rms=true'], 'mamba2': ['', '-output.weight', 'ssm.time_step_rank=8 ssm.group_count=1'],
+    'jamba': ['ssm.state_size=16', 'ssm.state_size=16 moe expert_count=5 expert_used_count=3'], 'falcon-h1': ['-rope -attn_output.bias', '-rope -attn_output.bias ssm.time_step_rank=8'],
+    'granitehybrid': ['', 'moe expert_count=5 expert_used_count=3', 'rope.scaling.finetuned=false'], 'nemotron_h': [''],
+    'nemotron_h_moe': ['moe expert_count=5 expert_used_count=3', 'moe expert_count=5 expert_used_count=3 moe_latent_size=64 expert_weights_norm=true expert_weights_scale=2.5'], 'plamo2': [''],
+}
+FILES = {'q4_0': 2, 'q4_1': 3, 'q8_0': 7, 'q5_0': 8, 'q5_1': 9, 'q2_k': 10, 'q3_k_m': 12, 'q4_k_m': 15, 'q5_k_m': 17,
+         'q6_k': 18, 'iq4_nl': 25, 'iq4_xs': 30, 'iq3_s': 26, 'iq2_xs': 20, 'iq1_s': 24, 'tq1_0': 36, 'tq2_0': 37}
+
+
+def value(s):
+    if s in ('true', 'false'): return s == 'true'
+    if s.startswith('['): return [value(x) for x in s[1:-1].split(',')]
+    try: return int(s)
+    except ValueError: pass
+    try: return float(s)
+    except ValueError: return s
+
+
+def make(args, arch, variant, path):
+    words = variant.split()
+    moe = arch in MOE or 'moe' in words
+    m = {('' if k.startswith('xielu') else arch + '.') + k: v for k, v in meta(arch, moe).items()}
+    drops, kind = [], None
+    for w in words:
+        if w.startswith('-'): drops.append(w[1:])
+        elif '=' in w: k, v = w.split('=', 1); m[arch + '.' + k] = value(v)
+        elif w in FILES: kind = w
+    n = m[arch + '.vocab_size']
+    m = {'general.architecture': arch, **m, 'tokenizer.ggml.model': 'test',
+         'tokenizer.ggml.tokens': [f'tok_{i}' for i in range(n)], 'tokenizer.ggml.scores': [0.0] * n}
+    if arch != 'plamo2': m = {k: v for k, v in m.items() if v != 0 or not k.endswith('group_count')}
+    write_gguf(path + '.meta', m, [])
+    run([args.tiny, path + '.meta', path, '7'])
+    os.remove(path + '.meta')
+    if True:        # scales belong to one kind of quantised models only
+        if 'scales' not in words and arch != 'bitnet': drops.append(r'scale$')
+        drops.append(r'input_scale$')
+        names = {'dense_too': r'^blk\.0\.(ffn_\w*(exps|shexp|gate_inp)|exp_probs_b)|^blk\.1\.ffn_(gate|up|down)\.',
+                 'expert_bias': r'exp_probs_b|\.ffn_(gate|up|down)\.', 'output.weight': r'^output\.', 'output.bias': r'^output\.bias', r'scale$': r'\.scale$', r'input_scale$': r'\.input_scale$', 'bias': r'\.bias$', 'rope': r'^rope_', 'q_norm': r'_q_norm', 'k_norm': r'_k_norm'}
+        m, tensors = read_gguf(path)
+        pattern = re.compile('|'.join(names.get(d, re.escape(d)) for d in drops))
+        write_gguf(path, m, [t for t in tensors if not pattern.search(t[0])])
+    if kind:
+        run([args.quantize, '--allow-requantize', path, path + '.q', kind, '2'])
+        os.replace(path + '.q', path)
+
+
+def run(command, **more):
+    p = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300, **more)
+    if p.returncode:
+        raise RuntimeError(p.stdout.decode(errors='replace').strip()[-400:] or f'code {p.returncode}')
+    return p.stdout
+
+
+def floats(path):
+    a = array('f')
+    with open(path, 'rb') as f: a.frombytes(f.read())
+    return a
+
+
+def one(args, arch, variant, number):
+    label = f'{arch} {variant}'.strip()
+    path = os.path.join(args.work, f'{arch}-{number}.gguf')
+    if args.cache:      # models and scores of llama.cpp from an earlier run
+        key = '|'.join([arch, variant, str(args.count)] + [str(os.path.getmtime(t)) for t in (args.tiny, args.ref)])
+        path = os.path.join(args.cache, f'{arch}-{hashlib.md5(key.encode()).hexdigest()[:12]}.gguf')
+    ref, own, skip = path + '.ref', path + f'.own{os.getpid()}', path + '.skip'
+    try:
+        if args.cache and os.path.exists(skip): return label, 'skip', open(skip, encoding='utf-8').read()
+        if not (args.cache and os.path.exists(ref)):
+            try:
+                make(args, arch, variant, path)
+                run([args.ref, path, args.ids, ref + '.new', '32', '1', 'f32'])
+                os.replace(ref + '.new', ref)
+            except RuntimeError as e:
+                note = 'llama.cpp cannot make or load it: ' + ' '.join(str(e).split())[:160]
+                if args.cache: open(skip, 'w', encoding='utf-8').write(note)
+                return label, 'skip', note
+        try: run([args.exe, '-m', path, '--ids', args.ids, '--dump', own, '--kv', args.kv, '-b', str(args.batch),
+                  '-t', str(args.threads), '-c', '256'] + args.more)
+        except RuntimeError as e: return label, 'FAIL', str(e)
+        a, b = floats(ref), floats(own)
+        if len(a) != len(b): return label, 'FAIL', f'{len(b)} scores instead of {len(a)}'
+        top = max(map(abs, a)) or 1.0
+        worst = max(range(len(a)), key=lambda i: abs(a[i] - b[i]) if b[i] == b[i] else 1e30)
+        d = abs(a[worst] - b[worst])
+        n = len(a) // args.count
+        note = f'largest difference {d:.2e} of {top:.2f}, token {worst // n}'
+        limit = args.limit * (20 if arch in GELU else 1)
+        return label, 'ok' if d < limit * top else 'FAIL', note
+    finally:
+        if not args.keep:
+            if os.path.exists(own): os.remove(own)
+            for end in ('.meta', '.q') if args.cache and os.path.exists(ref) else ('', '.ref', '.meta', '.q'):
+                if os.path.exists(path + end): os.remove(path + end)
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument('names', nargs='*')
+    p.add_argument('--tools', required=True)
+    p.add_argument('--quantize', default='llama-quantize')
+    p.add_argument('--exe', default='bin/freedom.exe')
+    p.add_argument('--work', default='.')
+    p.add_argument('--variant', action='append', help='instead of the ones in the table')
+    p.add_argument('--batch', type=int, default=40)
+    p.add_argument('--count', type=int, default=100)
+    p.add_argument('--limit', type=float, default=1e-4)
+    p.add_argument('--jobs', type=int, default=4)
+    p.add_argument('--keep', action='store_true')
+    p.add_argument('--cache', help='folder for the models and the scores of llama.cpp')
+    p.add_argument('--kv', default='f32')
+    p.add_argument('--threads', type=int, default=1)
+    p.add_argument('--more', type=str.split, default=[])
+    args = p.parse_args()
+    end = '.exe' if os.name == 'nt' else ''
+    args.tiny, args.ref = (os.path.join(args.tools, n + end) for n in ('tiny', 'ref_logits'))
+    args.exe = os.path.abspath(args.exe)
+    args.ids = os.path.join(args.work, f'ids{os.getpid()}.txt')
+    x, ids = 12345, []
+    for _ in range(args.count):
+        x = (x * 1103515245 + 12345) % 2**31
+        ids.append(x // 65536 % 128)
+    with open(args.ids, 'w') as f: f.write(' '.join(map(str, ids)))
+    work = [(a, v, i) for a in args.names or TESTS for i, v in enumerate(args.variant or TESTS.get(a, ['']))]
+    bad = 0
+    with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
+        for label, state, note in pool.map(lambda w: one(args, *w), work):
+            bad += state == 'FAIL'
+            print(f'{state:4}  {label}: {note}', flush=True)
+    print(f'{len(work)} models, {bad} wrong')
+    sys.exit(bad > 0)
+
+
+if __name__ == '__main__':
+    main()

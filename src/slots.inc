@@ -1,0 +1,138 @@
+; ======================================================================
+; slots.inc - every tensor of a layer and of a model that is known, by the
+;             name it has in the model file
+; ======================================================================
+
+; SLOT constant, "name"
+%macro LAYER_SLOTS 0
+        SLOT    S_ATTN_NORM,    "attn_norm"
+        SLOT    S_ATTN_NORM_2,  "attn_norm_2"
+        SLOT    S_Q,            "attn_q"
+        SLOT    S_K,            "attn_k"
+        SLOT    S_V,            "attn_v"
+        SLOT    S_QKV,          "attn_qkv"
+        SLOT    S_O,            "attn_output"
+        SLOT    S_Q_NORM,       "attn_q_norm"
+        SLOT    S_K_NORM,       "attn_k_norm"
+        SLOT    S_ATTN_GATE,    "attn_gate"
+        SLOT    S_SINKS,        "attn_sinks"
+        SLOT    S_SUB_NORM,     "attn_sub_norm"
+        SLOT    S_OUT_NORM,     "attn_output_norm"
+        SLOT    S_POST_ATTN,    "post_attention_norm"
+        SLOT    S_FFN_NORM,     "ffn_norm"
+        SLOT    S_POST_FFN,     "post_ffw_norm"
+        SLOT    S_POST_FFN_1,   "post_ffw_norm_1"
+        SLOT    S_POST_FFN_2,   "post_ffw_norm_2"
+        SLOT    S_PRE_FFN_2,    "pre_ffw_norm_2"
+        SLOT    S_FFN_SUB,      "ffn_sub_norm"
+        SLOT    S_NORM_EXPS,    "ffn_norm_exps"
+        SLOT    S_GATE,         "ffn_gate"
+        SLOT    S_UP,           "ffn_up"
+        SLOT    S_DOWN,         "ffn_down"
+        SLOT    S_FFN_ACT,      "ffn.act.scales"
+        SLOT    S_ROUTER,       "ffn_gate_inp"
+        SLOT    S_GATE_EXPS,    "ffn_gate_exps"
+        SLOT    S_UP_EXPS,      "ffn_up_exps"
+        SLOT    S_DOWN_EXPS,    "ffn_down_exps"
+        SLOT    S_GU_EXPS,      "ffn_gate_up_exps"
+        SLOT    S_GATE_SH,      "ffn_gate_shexp"
+        SLOT    S_UP_SH,        "ffn_up_shexp"
+        SLOT    S_DOWN_SH,      "ffn_down_shexp"
+        SLOT    S_ROUTER_SH,    "ffn_gate_inp_shexp"
+        SLOT    S_EXP_BIAS,     "exp_probs_b"
+        SLOT    S_LAT_DOWN,     "ffn_latent_down"
+        SLOT    S_LAT_UP,       "ffn_latent_up"
+        SLOT    S_LAYER_NORM,   "layer_output_norm"
+        SLOT    S_LAYER_SCALE,  "layer_output_scale"
+        SLOT    S_INP_GATE,     "inp_gate"
+        SLOT    S_PROJ,         "proj"
+        SLOT    S_POST_NORM,    "post_norm"
+        SLOT    S_CONV,         "shortconv.conv"
+        SLOT    S_CONV_IN,      "shortconv.in_proj"
+        SLOT    S_CONV_OUT,     "shortconv.out_proj"
+        SLOT    S_SSM_IN,       "ssm_in"
+        SLOT    S_SSM_CONV,     "ssm_conv1d"
+        SLOT    S_SSM_X,        "ssm_x"
+        SLOT    S_SSM_DT,       "ssm_dt"
+        SLOT    S_SSM_DT_NORM,  "ssm_dt_norm"
+        SLOT    S_SSM_B_NORM,   "ssm_b_norm"
+        SLOT    S_SSM_C_NORM,   "ssm_c_norm"
+        SLOT    S_SSM_A,        "ssm_a"
+        SLOT    S_SSM_D,        "ssm_d"
+        SLOT    S_SSM_OUT,      "ssm_out"
+        SLOT    S_SSM_NORM,     "ssm_norm"
+        SLOT    S_SSM_ALPHA,    "ssm_alpha"
+        SLOT    S_SSM_BETA,     "ssm_beta"
+        SLOT    S_SSM_BA,       "ssm_ba"
+        SLOT    S_Q_A,          "attn_q_a"
+        SLOT    S_Q_B,          "attn_q_b"
+        SLOT    S_Q_A_NORM,     "attn_q_a_norm"
+        SLOT    S_KV_A,         "attn_kv_a_mqa"
+        SLOT    S_KV_A_NORM,    "attn_kv_a_norm"
+        SLOT    S_KV_B,         "attn_kv_b"
+        SLOT    S_K_B,          "attn_k_b"
+        SLOT    S_V_B,          "attn_v_b"
+        SLOT    S_ALTUP_COR,    "altup_correct_coef"
+        SLOT    S_ALTUP_CORS,   "altup_correct_scale"
+        SLOT    S_ALTUP_PRE,    "altup_predict_coef"
+        SLOT    S_ALTUP_ROUT,   "altup_router"
+        SLOT    S_ALTUP_RNORM,  "altup_router_norm"
+        SLOT    S_LAUREL_L,     "laurel_l"
+        SLOT    S_LAUREL_R,     "laurel_r"
+        SLOT    S_LAUREL_NORM,  "laurel_post_norm"
+        SLOT    S_ROPE_FREQS,   "rope_freqs"
+        SLOT    S_ROPE_LONG,    "rope_factors_long"
+        SLOT    S_ROPE_SHORT,   "rope_factors_short"
+%endmacro
+%macro MODEL_SLOTS 0
+        SLOT    G_EMBD,         "token_embd"
+        SLOT    G_POS,          "position_embd"
+        SLOT    G_EMBD_NORM,    "token_embd_norm"
+        SLOT    G_OUT_NORM,     "output_norm"
+        SLOT    G_OUT,          "output"
+        SLOT    G_ROPE_FREQS,   "rope_freqs"
+        SLOT    G_ROPE_LONG,    "rope_factors_long"
+        SLOT    G_ROPE_SHORT,   "rope_factors_short"
+        SLOT    G_PL_EMBD,      "per_layer_token_embd"
+        SLOT    G_PL_PROJ,      "per_layer_model_proj"
+        SLOT    G_PL_NORM,      "per_layer_proj_norm"
+        SLOT    G_ALTUP_PROJ,   "altup_proj"
+        SLOT    G_ALTUP_UN,     "altup_unembd_proj"
+%endmacro
+
+; the constants: offsets into the table of slots
+%assign SLOT_AT 0
+%macro SLOT 2
+%1      equ     SLOT_AT
+  %assign SLOT_AT SLOT_AT + SL_size
+%endmacro
+        LAYER_SLOTS
+LY_SLOTS        equ SLOT_AT
+%assign SLOT_AT 0
+        MODEL_SLOTS
+G_SLOTS         equ SLOT_AT
+%unmacro SLOT 2
+
+struc LY                        ; a layer
+  .slots        resb LY_SLOTS
+  .kcache       resq 1          ; keys and values of earlier tokens, a ring for every head
+  .vcache       resq 1
+  .source       resq 1          ; the layer whose caches are used instead, or 0
+  .rope         resq 1          ; RC, or 0 = positions do not turn anything here
+  .state        resq 1          ; what a recurrent layer remembers
+  .state_bytes  resq 1
+  .heads        resd 1
+  .kv_heads     resd 1
+  .hk           resd 1          ; size of a head: keys (and queries),
+  .hv           resd 1          ;                 values
+  .hkp          resd 1          ;   rounded up to multiples of 16
+  .hvp          resd 1
+  .kcell        resd 1          ; bytes of a position in the caches
+  .vcell        resd 1
+  .caches       resd 1          ; 1 = it has caches of its own
+  .swa          resd 1          ; 1 = a sliding window layer
+  .window       resd 1          ; how many positions a token sees, 0 = all
+  .chunked      resd 1          ; 1 = the window does not slide, it jumps
+  .ring         resd 1          ; positions its cache holds
+  .kq           resd 1          ; scale of the scores
+endstruc

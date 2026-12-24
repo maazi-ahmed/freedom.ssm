@@ -1,0 +1,897 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>freedom.ssm</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%231d2f9f'/%3E%3Cpath d='M4 12.5V3.5h7M4 8h5' stroke='%23fff' stroke-width='2' fill='none'/%3E%3Cpath d='M11 12.5h2' stroke='%23ffd75e' stroke-width='2'/%3E%3C/svg%3E">
+<style>
+/* The blue and yellow of the old assemblers' screens; in the light the same two on paper. */
+:root {
+  color-scheme: light;
+  --ground: #f3f5fb; --sheet: #ffffff; --ink: #141b35; --quiet: #59638a; --line: #d5dbeb;
+  --mine: #e4e9f9; --accent: #2a3fc4; --on-accent: #ffffff; --mark: #e0a800; --code: #ebeef8;
+  --bad: #b3261e; --good: #17734a; --shade: rgb(20 27 53 / .35);
+  --mono: "Cascadia Mono", Consolas, "SF Mono", Menlo, "DejaVu Sans Mono", monospace;
+}
+:root[data-theme=dark] {
+  color-scheme: dark;
+  --ground: #0b1233; --sheet: #111b45; --ink: #e8ecfb; --quiet: #9ba7d1; --line: #293671;
+  --mine: #1c2963; --accent: #ffd75e; --on-accent: #1a1500; --mark: #ffd75e; --code: #0e1740;
+  --bad: #ff9d8e; --good: #7fe0b0; --shade: rgb(3 6 20 / .6);
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { display: flex; background: var(--ground); color: var(--ink); font: 1rem/1.65 system-ui, "Segoe UI", Roboto, "Noto Sans", sans-serif; }
+button, textarea, input, select { font: inherit; color: inherit; }
+button { cursor: pointer; border: 1px solid var(--line); background: var(--sheet); border-radius: .375rem; padding: .25rem .8rem; }
+button:hover:not(:disabled) { border-color: var(--accent); }
+button:disabled { cursor: default; opacity: .55; }
+button.main { background: var(--accent); color: var(--on-accent); border-color: var(--accent); font-weight: 600; }
+button.plain { border-color: transparent; background: none; color: var(--quiet); }
+button.plain:hover:not(:disabled) { color: var(--ink); border-color: var(--line); }
+textarea, input, select { background: var(--sheet); border: 1px solid var(--line); border-radius: .375rem; padding: .4rem .65rem; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+[hidden] { display: none !important; }
+h2 { font-size: 1.375rem; line-height: 1.3; margin: 0 0 .25rem; text-wrap: balance; }
+h3 { font-size: 1rem; margin: 2rem 0 .5rem; }
+.number { font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: .8125rem; }
+.quiet { color: var(--quiet); }
+.bad { color: var(--bad); }
+
+/* ---- left: the chats */
+#side { width: 16rem; flex: none; display: flex; flex-direction: column; gap: .75rem; padding: .9rem .75rem; border-right: 1px solid var(--line); background: var(--sheet); }
+.brand { font: 600 1.0625rem/1.6 var(--mono); padding: 0 .4rem; }
+.brand span { color: var(--quiet); font-weight: 400; }
+#chats { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: .125rem; margin: 0 -.25rem; padding: .25rem; }
+.chat { display: flex; align-items: center; border-radius: .375rem; }
+.chat:hover, .chat.now { background: var(--mine); }
+.chat button { border: 0; background: none; }
+.chat .open { flex: 1; min-width: 0; text-align: start; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: .3rem .5rem; }
+.chat .drop { visibility: hidden; color: var(--quiet); padding: .3rem .5rem; }
+.chat:hover .drop, .chat .drop:focus-visible { visibility: visible; }
+.chat .drop:hover { color: var(--bad); }
+.foot { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; }
+.foot button[aria-current=true] { border-color: var(--accent); }
+#cover { display: none; }
+
+/* ---- the head: which model, and how full its memory is */
+#right { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+header { display: flex; align-items: center; gap: .75rem; padding: .55rem 1rem; border-bottom: 1px solid var(--line); background: var(--sheet); }
+#menu { display: none; }
+#model { max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#model::before { content: ""; display: inline-block; width: .55rem; height: .55rem; margin-inline-end: .5rem; border-radius: 50%; background: var(--line); }
+#model.ready::before { background: var(--good); }
+#model.failed::before { background: var(--bad); }
+#model.loading::before { background: var(--mark); }
+#meter { margin-inline-start: auto; display: flex; align-items: center; gap: .6rem; color: var(--quiet); white-space: nowrap; }
+#meter i { display: block; width: 7rem; height: .375rem; border-radius: 1rem; background: var(--code); border: 1px solid var(--line); overflow: hidden; }
+#meter i b { display: block; height: 100%; background: var(--accent); }
+
+/* ---- the chat; the number at the left of a turn is its place in the memory of the model, in tokens */
+#page { flex: 1; overflow-y: auto; }
+#talk { max-width: 54rem; margin: 0 auto; padding: 1.75rem 1rem 2rem; display: grid; gap: 1.6rem; }
+.turn { display: grid; grid-template-columns: 4rem minmax(0, 46rem); gap: 1rem; }
+.turn > .place { text-align: end; color: var(--quiet); padding-top: .2rem; opacity: .75; }
+.turn.mine > .place { padding-top: .7rem; }
+.words { min-width: 0; overflow-wrap: anywhere; }
+.mine .words > .said { display: inline-block; max-width: 100%; background: var(--mine); border-radius: .5rem; padding: .5rem .9rem; white-space: pre-wrap; }
+.mine textarea { width: 100%; resize: vertical; }
+.reply > :first-child { margin-top: 0; }
+.reply > :last-child { margin-bottom: 0; }
+.reply p, .reply ul, .reply ol, .reply blockquote { margin: .7rem 0; }
+.reply h1, .reply h2, .reply h3, .reply h4 { font-size: 1.0625rem; line-height: 1.5; margin: 1.3rem 0 .4rem; }
+.reply h1 { font-size: 1.25rem; }
+.reply h2 { font-size: 1.125rem; }
+.reply ul, .reply ol { padding-inline-start: 1.6rem; }
+.reply li { margin: .2rem 0; }
+.reply li > p { margin: .2rem 0; }
+.reply blockquote { border-inline-start: 3px solid var(--line); padding-inline-start: .9rem; color: var(--quiet); margin-inline: 0; }
+.reply hr { border: 0; border-top: 1px solid var(--line); margin: 1.2rem 0; }
+.reply a { color: var(--accent); }
+code { font: .875em/1.6 var(--mono); background: var(--code); border-radius: .25rem; padding: .1em .35em; unicode-bidi: isolate; }
+.block { margin: .8rem 0; background: var(--code); border: 1px solid var(--line); border-radius: .5rem; direction: ltr; }
+.block .top { display: flex; justify-content: space-between; align-items: center; padding: .3rem .4rem 0 .9rem; color: var(--quiet); }
+.block pre { margin: 0; text-align: left; overflow-x: auto; padding: .2rem .9rem .8rem; }
+.block code { background: none; padding: 0; }
+.scroll { overflow-x: auto; margin: .8rem 0; }
+table { border-collapse: collapse; }
+th, td { border: 1px solid var(--line); padding: .3rem .7rem; text-align: start; vertical-align: top; overflow-wrap: normal; min-width: 5rem; }
+th { background: var(--code); }
+.tools { display: flex; flex-wrap: wrap; align-items: center; gap: .15rem; margin-top: .4rem; font-size: .8125rem; }
+.tools button, .block .top button { font-size: .8125rem; padding: .05rem .5rem; }
+.tools span { margin-inline: .5rem; }
+.tools .number { color: var(--quiet); }
+@media (hover: hover) {
+  .mine .words { position: relative; }
+  .mine .said + .tools { position: absolute; top: 100%; margin: 0; opacity: 0; }
+  .turn:hover .tools, .turn:focus-within .tools { opacity: 1; }
+}
+@media (hover: none) { .chat .drop { visibility: visible; } }
+details.thoughts { margin-bottom: .8rem; border-inline-start: 3px solid var(--line); padding-inline-start: .9rem; color: var(--quiet); font-size: .9375rem; }
+details.thoughts summary { cursor: pointer; width: max-content; }
+details.thoughts > div { white-space: pre-wrap; margin-top: .3rem; }
+.caret { display: inline-block; width: .55rem; height: 1.05em; background: var(--mark); vertical-align: text-bottom; animation: blink 1.1s steps(2) infinite; }
+@keyframes blink { 50% { opacity: .15; } }
+.hello { max-width: 34rem; margin: 16vh auto 0; padding: 0 1.25rem; }
+.hello p { margin: .4rem 0; color: var(--quiet); }
+
+/* ---- writing */
+footer { background: var(--ground); }
+#form { max-width: 54rem; margin: 0 auto; padding: .25rem 1rem .3rem; }
+.box { margin-inline-start: 5rem; max-width: 46rem; border: 1px solid var(--line); border-radius: .6rem; background: var(--sheet); padding: .45rem .5rem .45rem .35rem; }
+.box:focus-within { border-color: var(--accent); }
+#text { display: block; width: 100%; border: 0; background: none; resize: none; max-height: 40vh; outline: 0; }
+.box .row { display: flex; align-items: center; gap: .5rem; padding-inline-start: .3rem; }
+#state { flex: 1; min-width: 0; font-size: .8125rem; color: var(--quiet); overflow-wrap: anywhere; }
+#state.bad { color: var(--bad); }
+#think[aria-pressed=true] { color: var(--accent); border-color: var(--accent); }
+#think { font-size: .8125rem; }
+
+/* ---- models and settings */
+.view { flex: 1; overflow-y: auto; }
+.view > div { max-width: 46rem; margin: 0 auto; padding: 2rem 1.25rem 4rem; }
+.row-list { display: grid; border-top: 1px solid var(--line); }
+.item { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .15rem 1rem; align-items: center; padding: .7rem 0; border-bottom: 1px solid var(--line); }
+.item .title { font-weight: 600; overflow-wrap: anywhere; }
+.item .note { color: var(--quiet); font-size: .875rem; overflow-wrap: anywhere; }
+.item .do { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .4rem; align-items: center; grid-row: 1 / span 2; grid-column: 2; }
+.item .wide { grid-column: 1 / -1; }
+.tag { font: 500 .75rem/1.5 var(--mono); border: 1px solid var(--accent); color: var(--accent); border-radius: .25rem; padding: 0 .4rem; margin-inline-start: .5rem; white-space: nowrap; }
+.bar { height: .5rem; border-radius: 1rem; background: var(--code); border: 1px solid var(--line); overflow: hidden; margin: .35rem 0; }
+.bar b { display: block; height: 100%; background: var(--accent); }
+.files { display: grid; gap: .3rem; padding: .4rem 0 .2rem 1rem; }
+.files > div { display: flex; gap: 1rem; align-items: center; justify-content: space-between; }
+.search { display: flex; gap: .5rem; margin-top: .75rem; }
+.search input { flex: 1; min-width: 0; }
+.field { display: grid; gap: .2rem; margin: 1rem 0; align-content: start; }
+.field small { color: var(--quiet); }
+.field textarea { width: 100%; min-height: 6rem; resize: vertical; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr)); gap: 0 1.5rem; }
+.grid input { width: 100%; }
+
+@media (max-width: 52rem) {
+  #menu { display: block; }
+  #side { position: fixed; inset: 0 auto 0 0; z-index: 2; transform: translateX(-100%); visibility: hidden; }
+  .menu-open #side { transform: none; visibility: visible; }
+  .menu-open #cover { display: block; position: fixed; inset: 0; background: var(--shade); z-index: 1; }
+  .turn { grid-template-columns: minmax(0, 1fr); gap: .2rem; }
+  .turn > .place { display: none; }
+  .box { margin-inline-start: 0; }
+  #meter i { display: none; }
+}
+@media (prefers-reduced-motion: no-preference) { #side { transition: transform .18s ease-out; } }
+@media (prefers-reduced-motion: reduce) { .caret { animation: none; } }
+</style>
+</head>
+<body>
+<aside id="side" aria-label="Chats">
+  <div class="brand">freedom<span>.ssm</span></div>
+  <button type="button" id="new">New chat</button>
+  <nav id="chats" aria-label="Earlier chats"></nav>
+  <div class="foot">
+    <button type="button" data-view="models">Models</button>
+    <button type="button" data-view="settings">Settings</button>
+  </div>
+</aside>
+<div id="cover"></div>
+<div id="right">
+  <header>
+    <button type="button" id="menu" aria-label="Show the chats">&#9776;</button>
+    <button type="button" id="model" title="Choose a model">No model</button>
+    <div id="meter" hidden title="How much of the model's memory this chat uses, in tokens"><span class="number"></span><i><b></b></i></div>
+  </header>
+
+  <main id="page"><div id="talk"></div></main>
+  <footer id="writing">
+    <form id="form"><div class="box">
+      <textarea id="text" rows="1" dir="auto" placeholder="Message" aria-label="Message" autofocus></textarea>
+      <div class="row">
+        <button type="button" id="think" class="plain" hidden>Thinking</button>
+        <div id="state" role="status"></div>
+        <button id="send" class="main">Send</button>
+      </div>
+    </div></form>
+  </footer>
+
+  <section id="models" class="view" hidden><div>
+    <h2>Models</h2>
+    <div class="quiet" id="computer"></div>
+    <div id="loading"></div>
+    <div id="mine"></div>
+    <h3>Search Hugging Face</h3>
+    <form class="search" id="search"><input id="words" type="search" placeholder="A name, a user, a language" aria-label="Words to look for"><button>Search</button></form>
+    <div id="found"></div>
+    <div id="picks"></div>
+  </div></section>
+
+  <section id="settings" class="view" hidden><div>
+    <h2>Settings</h2>
+    <div class="quiet">They are kept in this browser.</div>
+    <label class="field">Instructions for the model
+      <textarea id="system" dir="auto" placeholder="Answer briefly."></textarea>
+      <small>They stand in front of every chat.</small>
+    </label>
+    <h3>Choice of words</h3>
+    <div class="quiet">An empty field means the model's own setting, which is shown in it.</div>
+    <div class="grid" id="numbers"></div>
+    <h3>This page</h3>
+    <label class="field">Colors
+      <select id="theme"><option value="">Like the system</option><option value="light">Light</option><option value="dark">Dark</option></select>
+    </label>
+    <label class="field">API key
+      <input id="key" type="password" autocomplete="off">
+      <small>Only needed when the program was started with --api-key.</small>
+    </label>
+    <div class="tools"><button type="button" id="export">Save all chats as a file</button><button type="button" id="clear">Delete all chats</button></div>
+    <h3>For other programs</h3>
+    <div class="quiet">The program speaks the language of the OpenAI interface at <code id="address"></code></div>
+  </div></section>
+</div>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const make = (tag, props = {}, ...inside) => {
+  const e = Object.assign(document.createElement(tag), props);
+  e.append(...inside.filter(x => x !== null && x !== undefined));
+  return e;
+};
+const button = (text, click, className = '') => make('button', { type: 'button', textContent: text, onclick: click, className });
+const size = n => n >= 9.995e8 ? (n / 1e9).toFixed(n < 1e10 ? 2 : 1) + ' GB' : Math.round(n / 1e6) + ' MB';
+const short = n => n >= 9.995e8 ? (n / 1e9).toFixed(1) + ' billion' : n >= 1e6 ? (n / 1e6).toFixed(n < 1e7 ? 1 : 0) + ' million' : n.toLocaleString('en');
+
+// ---- what stays after the page is closed ---------------------------------
+const kept = (() => {
+  let d = {};
+  try { d = JSON.parse(localStorage.getItem('freedom.ssm')) || {}; } catch { /* nothing was kept */ }
+  return { chats: Array.isArray(d.chats) ? d.chats : [], now: d.now || null, set: d.set || {} };
+})();
+function keep() {
+  for (;;) {
+    try { localStorage.setItem('freedom.ssm', JSON.stringify(kept)); return; }
+    catch {                                     // full: the oldest chat goes; or a private window that keeps nothing
+      const old = kept.chats.findLastIndex(c => c.id !== kept.now);
+      if (old < 0) return;
+      kept.chats.splice(old, 1);
+    }
+  }
+}
+const set = kept.set;                           // the settings
+const current = () => kept.chats.find(c => c.id === kept.now);
+
+// ---- the program ---------------------------------------------------------
+const lost = 'The program does not answer. If it was closed, start it again and reload this page.';
+async function api(path, { body, method = body ? 'POST' : 'GET', signal } = {}) {
+  let r;
+  try {
+    r = await fetch(path, {
+      method, signal, body: body && JSON.stringify(body),
+      headers: { ...(body && { 'Content-Type': 'application/json' }), ...(set.key && { Authorization: 'Bearer ' + set.key }) },
+    });
+  } catch (e) {
+    if (e.name === 'AbortError') throw e;
+    throw new Error(lost);
+  }
+  if (r.ok) return r;
+  let message = `The program answered with status ${r.status}.`;
+  try { message = (await r.json()).error.message; } catch { /* no reason was given */ }
+  if (r.status === 401) message = 'The program wants an API key: enter it in the settings.';
+  throw Object.assign(new Error(message), { status: r.status });
+}
+const ask = async (path, options) => (await api(path, options)).json();
+
+// ---- the marks models write (Markdown) to elements; text stays text --------
+function inline(text) {
+  const out = document.createDocumentFragment();
+  const marks = /(`+)([^]*?[^`])\1(?!`)|\*\*(?=\S)([^]+?)\*\*|\*(?=[^\s*])([^*\n]*?[^\s*])\*(?!\*)|~~(?=\S)([^\n]+?)~~|!?\[([^\]\n]*)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>()"']+[^\s<>()"'.,;:!?])/g;
+  let at = 0;
+  for (const m of text.matchAll(marks)) {
+    out.append(text.slice(at, m.index));
+    const [, , code, strong, em, gone, name, link, bare] = m;
+    if (code !== undefined) out.append(make('code', { textContent: code.trim(), dir: 'auto' }));
+    else if (strong !== undefined) out.append(make('strong', {}, inline(strong)));
+    else if (em !== undefined) out.append(make('em', {}, inline(em)));
+    else if (gone !== undefined) out.append(make('del', {}, inline(gone)));
+    else out.append(make('a', { href: link || bare, target: '_blank', rel: 'noopener noreferrer' }, name || link || bare));
+    at = m.index + m[0].length;
+  }
+  out.append(text.slice(at));
+  return out;
+}
+// Lists, tables and quotations take their direction from the first letter in them.  (dir="auto"
+// would not look into what they contain, because that has a direction itself.)
+const side = text => (text.match(/[a-z\u00c0-\u024f\u0590-\u08ff\ufb1d-\ufefc]/i) || ['a'])[0] < '\u0590' ? 'ltr' : 'rtl';
+const cells = line => line.trim().replace(/^\||\|$/g, '').split(/(?<!\\)\|/).map(c => c.trim().replaceAll('\\|', '|'));
+const item = /^(\s*)(?:[-*+]|(\d+)[.)])\s+(.*)$/;
+
+function render(text) {
+  const out = document.createDocumentFragment();
+  const lines = text.split('\n');
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    let m;
+    if (!line.trim()) { i++; continue; }
+    if ((m = line.match(/^\s*(```+|~~~+)\s*([\w+#.-]*)/))) {
+      const body = [];
+      for (i++; i < lines.length && !lines[i].trim().startsWith(m[1]); i++) body.push(lines[i]);
+      i++;
+      const copy = button('Copy', () => copyText(body.join('\n'), copy), 'plain');
+      out.append(make('div', { className: 'block' }, make('div', { className: 'top' }, make('span', { className: 'number', textContent: m[2] }), copy),
+        make('pre', {}, make('code', { textContent: body.join('\n') }))));
+    } else if ((m = line.match(/^\s{0,3}(#{1,6})\s+(.*?)\s*#*$/))) {
+      out.append(make('h' + Math.min(m[1].length, 4), { dir: 'auto' }, inline(m[2])));
+      i++;
+    } else if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) {
+      out.append(make('hr'));
+      i++;
+    } else if (/^\s*\|/.test(line) && /^\s*\|?[\s:|-]*-[\s:|-]*$/.test(lines[i + 1] || '')) {
+      const table = make('table', { dir: side(line) }, make('tr', {}, ...cells(line).map(c => make('th', { dir: 'auto' }, inline(c)))));
+      for (i += 2; i < lines.length && /^\s*\|/.test(lines[i]); i++)
+        table.append(make('tr', {}, ...cells(lines[i]).map(c => make('td', { dir: 'auto' }, inline(c)))));
+      out.append(make('div', { className: 'scroll' }, table));
+    } else if (item.test(line)) {
+      const open = [];                          // lists inside lists, by indentation
+      for (; i < lines.length; i++) {
+        m = lines[i].match(item);
+        if (!m) {
+          if (!lines[i].trim()) {               // an empty line: the list goes on when more of it follows
+            const next = lines[i + 1] || '';
+            if (item.test(next) || (/^\s+\S/.test(next) && !/^\s*```/.test(next))) continue;
+            break;
+          }
+          if (/^\s+/.test(lines[i]) && /^\s*(```|~~~)/.test(lines[i]) && open.length) {
+            const from = i, fence = lines[i].trim().match(/^(`+|~+)/)[1];   // code that belongs to the item
+            for (i++; i < lines.length && !lines[i].trim().startsWith(fence); i++);
+            const indent = lines[from].match(/^\s*/)[0].length;
+            open.at(-1).list.lastChild.append(render(lines.slice(from, i + 1).map(l => l.slice(Math.min(indent, l.match(/^\s*/)[0].length))).join('\n')));
+            continue;
+          }
+          if (/^\s+/.test(lines[i]) && open.length) { open.at(-1).list.lastChild.append(make('br'), inline(lines[i].trim())); continue; }
+          break;
+        }
+        const depth = m[1].length;
+        while (open.length > 1 && depth < open.at(-1).depth) open.pop();
+        if (!open.length || depth > open.at(-1).depth + 1) {
+          const list = make(m[2] ? 'ol' : 'ul', { dir: open.length ? open[0].list.dir : side(m[3]) });
+          if (m[2]) list.start = +m[2];
+          (open.length ? open.at(-1).list.lastChild : out).append(list);
+          open.push({ depth, list });
+        }
+        const box = m[3].match(/^\[([ xX])\]\s+(.*)$/);
+        open.at(-1).list.append(make('li', { dir: 'auto' }, box ? (box[1] === ' ' ? '\u2610 ' : '\u2611 ') : null, inline(box ? box[2] : m[3])));
+      }
+    } else if (/^\s*>/.test(line)) {
+      const body = [];
+      for (; i < lines.length && /^\s*>/.test(lines[i]); i++) body.push(lines[i].replace(/^\s*>\s?/, ''));
+      out.append(make('blockquote', { dir: side(body.join(' ')) }, render(body.join('\n'))));
+    } else {
+      const p = make('p', { dir: 'auto' }, inline(line.trim()));
+      for (i++; i < lines.length && lines[i].trim() && !/^\s*(```|~~~|#{1,6}\s|>|\|)/.test(lines[i]) && !item.test(lines[i]); i++)
+        p.append(make('br'), inline(lines[i].trim()));
+      out.append(p);
+    }
+  }
+  return out;
+}
+
+async function copyText(text, b) {
+  const was = b.textContent;
+  try {
+    if (navigator.clipboard) await navigator.clipboard.writeText(text);
+    else {                                      // pages without https have no clipboard, except on this computer
+      const t = make('textarea', { value: text });
+      document.body.append(t);
+      t.select();
+      document.execCommand('copy');
+      t.remove();
+    }
+    b.textContent = 'Copied';
+  } catch { b.textContent = 'Not possible here'; }
+  setTimeout(() => { b.textContent = was; }, 1500);
+}
+
+// ---- the chat ------------------------------------------------------------
+let program = null;             // what the program says about itself (/hub/state)
+let running = null;             // the reply that is being written: {chat, turn, stop}
+let editing = -1;
+
+const atEnd = () => $('page').scrollHeight - $('page').scrollTop - $('page').clientHeight < 80;
+const toEnd = () => { $('page').scrollTop = $('page').scrollHeight; };
+function say(text, bad = false) {
+  $('state').textContent = text;
+  $('state').classList.toggle('bad', bad);
+}
+
+function thoughtsOf(t, live) {
+  if (!t.thoughts) return null;
+  const busy = live && !t.content;
+  const d = make('details', { className: 'thoughts', open: t.show ?? busy },
+    make('summary', { textContent: busy ? 'Thinking' : t.seconds ? `Thought for ${Math.max(1, Math.round(t.seconds))} s` : 'Thoughts' }),
+    make('div', { dir: 'auto', textContent: t.thoughts }));
+  d.firstChild.onclick = () => { t.show = !d.open; };
+  return d;
+}
+
+function fill(words, chat, n) {                 // the inside of a turn
+  const t = chat.turns[n];
+  if (t.role === 'user') {
+    if (editing === n) {
+      const text = make('textarea', { value: t.content, dir: 'auto', rows: Math.min(12, t.content.split('\n').length + 1) });
+      const send = () => {
+        if (!text.value.trim() || running) return;
+        editing = -1;
+        chat.turns.length = n;
+        chat.turns.push({ role: 'user', content: text.value.trim() });
+        reply(chat);
+      };
+      text.onkeydown = e => {
+        if (e.key === 'Escape') { editing = -1; draw(); }
+        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
+      };
+      words.replaceChildren(text, make('div', { className: 'tools' }, button('Send', send), button('Cancel', () => { editing = -1; draw(); }, 'plain'),
+        make('span', { className: 'quiet', textContent: 'What came after it goes away.' })));
+      setTimeout(() => text.focus());
+      return;
+    }
+    const copy = button('Copy', () => copyText(t.content, copy), 'plain');
+    words.replaceChildren(make('div', { className: 'said', dir: 'auto', textContent: t.content }),
+      make('div', { className: 'tools' }, copy, button('Edit', () => { if (!running) { editing = n; draw(); } }, 'plain')));
+    return;
+  }
+  const live = running?.turn === t;
+  const body = make('div', { className: 'reply' }, render(t.content));
+  if (live) {
+    const last = body.lastElementChild?.closest('p, li, h1, h2, h3, h4') || body;
+    last.append(make('span', { className: 'caret' }));
+  }
+  words.replaceChildren(...[thoughtsOf(t, live), body].filter(Boolean));
+  if (live) return;
+  const copy = button('Copy', () => copyText(t.content, copy), 'plain');
+  const tools = make('div', { className: 'tools' }, copy);
+  if (n === chat.turns.length - 1)
+    tools.append(button('Try again', () => { if (!running) { chat.turns.length = n; reply(chat); } }, 'plain'));
+  if (t.speed) tools.append(make('span', { className: 'number', textContent: `${t.speed.toFixed(1)} tokens/s`, title: t.model || '' }));
+  if (t.cut) tools.append(make('span', { className: 'bad', textContent: t.cut }));
+  words.append(tools);
+}
+
+function draw() {
+  const chat = current();
+  document.title = chat ? chat.title + ' - freedom.ssm' : 'freedom.ssm';
+  $('chats').replaceChildren(...kept.chats.map(c => {
+    const drop = make('button', { type: 'button', className: 'drop', textContent: '\u00d7', title: 'Delete this chat', onclick: () => dropChat(c) });
+    drop.setAttribute('aria-label', 'Delete the chat ' + c.title);
+    return make('div', { className: 'chat' + (c === chat ? ' now' : '') },
+      make('button', { type: 'button', className: 'open', textContent: c.title, dir: 'auto', onclick: () => { kept.now = c.id; editing = -1; keep(); view('chat'); draw(); toEnd(); } }), drop);
+  }));
+  if (!chat) $('talk').replaceChildren(hello());
+  else $('talk').replaceChildren(...chat.turns.map((t, n) => {
+    const words = make('div', { className: 'words' });
+    fill(words, chat, n);
+    const place = make('div', { className: 'place number', textContent: t.from === undefined ? '' : String(t.from).padStart(4, '0') });
+    if (t.from !== undefined) place.title = `Begins at token ${t.from} of the model's memory`;
+    return make('div', { className: 'turn' + (t.role === 'user' ? ' mine' : '') }, place, words);
+  }));
+  meter();
+}
+function hello() {
+  const m = program?.model;
+  if (m?.state !== 'ready') return make('div', { className: 'hello' }, make('h2', { textContent: 'No model is loaded' }),
+    make('p', {}, button('Choose a model', () => view('models'), 'main')));
+  return make('div', { className: 'hello' }, make('h2', { textContent: 'Write a message to begin' }),
+    make('p', { textContent: 'The model runs on this computer. Nothing you write leaves it.' }),
+    make('p', { className: 'number', textContent: `${m.meta.architecture}, ${short(m.meta.n_params)} weights, remembers ${m.meta.n_ctx.toLocaleString('en')} tokens` }));
+}
+function meter() {
+  const m = program?.model, chat = current();
+  const used = chat?.turns.findLast(t => t.to)?.to;
+  $('meter').hidden = !(used && m?.state === 'ready') || !$('models').hidden || !$('settings').hidden;
+  if ($('meter').hidden) return;
+  $('meter').querySelector('span').textContent = `${used.toLocaleString('en')} / ${m.meta.n_ctx.toLocaleString('en')}`;
+  $('meter').querySelector('b').style.width = Math.min(100, 100 * used / m.meta.n_ctx) + '%';
+}
+function dropChat(c) {
+  if (running?.chat === c) running.stop.abort();
+  kept.chats.splice(kept.chats.indexOf(c), 1);
+  if (kept.now === c.id) kept.now = null;
+  keep();
+  draw();
+}
+
+const fields = {
+  temperature: ['Temperature', '0 always takes the most likely word, more brings variety', .05],
+  top_k: ['Top K', 'only the K most likely words', 1],
+  top_p: ['Top P', 'only the likeliest words that together reach this share', .01],
+  min_p: ['Min P', 'nothing less likely than this share of the best word', .01],
+  repeat_penalty: ['Repeat penalty', 'over 1 makes words that were used already less likely', .05],
+  presence_penalty: ['Presence penalty', 'the same, but once for every word', .1],
+  max_tokens: ['Longest reply', 'in tokens, a token is about three quarters of a word', 1],
+  seed: ['Seed', 'the same number gives the same reply', 1],
+};
+
+async function reply(chat) {
+  const turn = { role: 'assistant', content: '', thoughts: '' };
+  const messages = chat.turns.map(({ role, content }) => ({ role, content }));
+  if (set.system?.trim()) messages.unshift({ role: 'system', content: set.system.trim() });
+  const body = { messages, stream: true, stream_options: { include_usage: true }, return_progress: true };
+  for (const k of Object.keys(fields)) if (typeof set[k] === 'number') body[k] = set[k];
+  if (program?.model?.thinking) body.chat_template_kwargs = { enable_thinking: set.think !== false };
+  chat.turns.push(turn);
+  chat.at = Date.now();
+  kept.chats.splice(kept.chats.indexOf(chat), 1);
+  kept.chats.unshift(chat);
+  const stop = new AbortController();
+  running = { chat, turn, stop };
+  keep();
+  $('send').textContent = 'Stop';
+  draw();
+  toEnd();
+  say('Waiting for the model');
+
+  let end = null, usage = null, timings = null, began = performance.now(), drawn = 0, planned = false, count = 0;
+  const paint = () => {
+    planned = false;
+    if (running?.turn !== turn || current() !== chat) return;
+    const words = $('talk').lastElementChild?.querySelector('.words');
+    if (!words) return;
+    const follow = atEnd(), start = performance.now();
+    fill(words, chat, chat.turns.length - 1);
+    if (follow) toEnd();
+    drawn = performance.now() - start;
+  };
+  const plan = () => {                          // long replies take longer to draw: then less often
+    if (planned) return;
+    planned = true;
+    setTimeout(() => requestAnimationFrame(paint), drawn * 5);
+  };
+  let failure = null;
+  try {
+    const reader = (await api('/v1/chat/completions', { body, signal: stop.signal })).body.pipeThrough(new TextDecoderStream()).getReader();
+    let rest = '';
+    for (;;) {
+      let piece;
+      try { piece = await reader.read(); } catch (e) { throw e.name === 'AbortError' ? e : new Error(lost); }
+      if (piece.done) break;
+      rest += piece.value;
+      for (let cut; (cut = rest.indexOf('\n\n')) >= 0; rest = rest.slice(cut + 2)) {
+        const event = rest.slice(0, cut);
+        if (!event.startsWith('data: {')) continue;
+        const data = JSON.parse(event.slice(6));
+        if (data.error) throw new Error(data.error.message);
+        usage = data.usage || usage;
+        timings = data.timings || timings;
+        const p = data.prompt_progress, c = data.choices[0];
+        if (p) say(p.processed < p.total ? `Reading ${p.processed.toLocaleString('en')} of ${p.total.toLocaleString('en')} tokens` : 'Writing');
+        if (!c) continue;
+        if (c.delta.reasoning_content) turn.thoughts += c.delta.reasoning_content;
+        if (c.delta.content) {
+          if (!turn.content && turn.thoughts) turn.seconds = (performance.now() - began) / 1000;
+          turn.content += c.delta.content;
+        }
+        if (c.delta.content || c.delta.reasoning_content) {
+          if (!count++) began = performance.now();
+          const seconds = (performance.now() - began) / 1000;
+          say(count > 4 && seconds > 1 ? `Writing, ${((count - 1) / seconds).toFixed(1)} tokens/s` : 'Writing');
+          plan();
+        }
+        if (c.finish_reason) end = c.finish_reason;
+      }
+    }
+    if (!end) throw new Error(lost);
+  } catch (e) { failure = e; }
+
+  if (usage) {
+    turn.from = usage.prompt_tokens;
+    turn.to = usage.total_tokens;
+    const before = chat.turns.at(-3)?.to;
+    chat.turns.at(-2).from = before ?? 0;
+    turn.speed = timings?.predicted_per_second;
+    turn.model = program?.model?.id;
+  }
+  if (end === 'length') turn.cut = set.max_tokens && usage?.completion_tokens >= set.max_tokens ? 'The reply reached its longest length.' : 'The memory of the model is full.';
+  running = null;
+  $('send').textContent = 'Send';
+  if (failure?.name === 'AbortError') { turn.cut = 'Stopped'; say(''); }
+  else if (failure) say(failure.message, true);
+  else say('');
+  if (!turn.content && !turn.thoughts && !end) {        // nothing came: the question goes back to be sent again
+    chat.turns.pop();
+    const question = chat.turns.pop();
+    if (current() === chat && !$('text').value) { $('text').value = question.content; fit(); }
+    if (!chat.turns.length) { kept.chats.splice(kept.chats.indexOf(chat), 1); if (kept.now === chat.id) kept.now = null; }
+  }
+  const follow = atEnd();
+  draw();
+  if (follow) toEnd();
+  keep();
+  look();
+}
+
+// ---- writing -------------------------------------------------------------
+function fit() {
+  const t = $('text');
+  t.style.height = 'auto';
+  t.style.height = t.scrollHeight + 'px';
+}
+$('text').addEventListener('input', fit);
+$('text').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    if (!running) $('form').requestSubmit();
+  }
+});
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && running && editing < 0) running.stop.abort(); });
+$('form').addEventListener('submit', e => {
+  e.preventDefault();
+  if (running) return running.stop.abort();
+  const text = $('text').value.trim();
+  if (!text) return;
+  if (program && program.model?.state !== 'ready') return view('models');
+  let chat = current();
+  if (!chat) {
+    chat = { id: Date.now().toString(36), title: text.replace(/\s+/g, ' ').slice(0, 60), turns: [] };
+    kept.chats.unshift(chat);
+    kept.now = chat.id;
+  }
+  chat.turns.push({ role: 'user', content: text });
+  $('text').value = '';
+  fit();
+  reply(chat);
+});
+$('new').onclick = () => {
+  kept.now = null;
+  editing = -1;
+  keep();
+  view('chat');
+  draw();
+  $('text').focus();
+};
+$('think').onclick = () => { set.think = set.think === false; keep(); think(); };
+function think() {
+  $('think').hidden = !program?.model?.thinking;
+  $('think').setAttribute('aria-pressed', String(set.think !== false));
+  $('think').title = set.think === false ? 'The model answers at once' : 'The model thinks before it answers';
+}
+
+// ---- which part of the page is shown ---------------------------------------
+function view(name) {
+  for (const part of ['page', 'writing']) $(part).hidden = name !== 'chat';
+  $('models').hidden = name !== 'models';
+  $('settings').hidden = name !== 'settings';
+  for (const b of document.querySelectorAll('[data-view]')) b.setAttribute('aria-current', String(b.dataset.view === name));
+  document.body.classList.remove('menu-open');
+  if (name === 'models') { look(); listModels(); }
+  if (name === 'settings') showNumbers();
+  meter();
+}
+for (const b of document.querySelectorAll('[data-view]'))
+  b.onclick = () => view($(b.dataset.view).hidden ? b.dataset.view : 'chat');
+$('model').onclick = () => view($('models').hidden ? 'models' : 'chat');
+$('menu').onclick = () => document.body.classList.toggle('menu-open');
+$('cover').onclick = () => document.body.classList.remove('menu-open');
+
+// ---- models --------------------------------------------------------------
+let models = [], picks = [], wanted = null, busy = '', timer = 0, seen = {};
+
+async function look() {                         // what is the program doing?
+  clearTimeout(timer);
+  let wait = 15000;
+  try {
+    const before = JSON.stringify(program?.model), had = program?.downloads || [];
+    program = await ask('/hub/state');
+    const active = program.downloads.filter(d => ['asking', 'downloading', 'checking'].includes(d.state));
+    if (active.length) wait = 700;
+    if (JSON.stringify(program.model) !== before) { showModel(); if (!running) draw(); if (!$('settings').hidden) showNumbers(); }
+    showDownloads();
+    if (program.downloads.some((d, n) => d.state === 'done' && had[n]?.state !== 'done')) {
+      listModels();
+      const d = program.downloads.find(d => d.state === 'done' && wanted && d.id.split(':')[0] === wanted.split(':')[0]);
+      if (d && program.model?.state !== 'ready') { wanted = null; use(d.id); }  // the first model: that is what it was fetched for
+    }
+    if ($('state').textContent === lost) say('');
+  } catch (e) {
+    say(e.message, true);
+    if (!program) showModel();
+    wait = 3000;
+  }
+  timer = setTimeout(look, wait);
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) look(); });
+
+function showModel() {
+  const m = program?.model, b = $('model');
+  b.className = busy ? 'loading' : m?.state || '';
+  b.textContent = busy ? `Loading ${busy}` : m?.state === 'ready' ? m.id : m ? 'The model could not be loaded' : 'Choose a model';
+  think();
+  if (program) $('computer').textContent = `This computer has ${size(program.memory)} of memory. Models are kept in ${program.folder}`;
+}
+
+async function listModels() {
+  try {
+    models = (await ask('/v1/models')).data.filter(m => m.status.value !== 'downloading');
+    picks = (await ask('/hub/picks')).data;
+  } catch (e) { return failed($('mine'), e); }
+  showMine();
+  showPicks();
+}
+const failed = (where, e) => where.replaceChildren(make('p', { className: 'bad', textContent: e.message }));
+const row = (title, note, ...actions) => make('div', { className: 'item' },
+  make('div', { className: 'title' }, ...[title].flat()), make('div', { className: 'note' }, ...[note].flat()), make('div', { className: 'do' }, ...actions));
+
+function showMine() {
+  const m = program?.model;
+  const rows = models.map(x => {
+    const now = m?.state === 'ready' && m.id === x.id;
+    const line = row([x.id, now ? make('span', { className: 'tag', textContent: 'in use' }) : null].filter(Boolean),
+      size(x.size) + (x.status.failed ? '. ' + x.status.message : ''));
+    const actions = line.querySelector('.do');
+    const usual = () => actions.replaceChildren(
+      now ? button('Unload', async () => { await order('/models/unload', x.id); listModels(); }) : button('Use', () => use(x.id), 'main'),
+      button('Delete', () => actions.replaceChildren(make('span', { className: 'quiet', textContent: `Delete ${size(x.size)}?` }),
+        button('Delete', async () => { await order('/models?model=' + encodeURIComponent(x.id), null, 'DELETE'); listModels(); }), button('Keep', usual)), 'plain'));
+    usual();
+    for (const b of actions.querySelectorAll('button')) b.disabled = !!busy;
+    return line;
+  });
+  $('mine').replaceChildren(...(rows.length ? [make('h3', { textContent: 'On this computer' }), make('div', { className: 'row-list' }, ...rows)] : []));
+}
+function showPicks() {
+  const rest = picks.filter(p => !p.here);
+  if (!rest.length || !program) return $('picks').replaceChildren();
+  const best = rest.findLast(p => p.size * 3 < program.memory);
+  rest.sort((a, b) => (b === best) - (a === best));
+  $('picks').replaceChildren(make('h3', { textContent: 'Good ones to start with' }), make('div', { className: 'row-list' }, ...rest.map(p =>
+    row([p.title, p === best ? make('span', { className: 'tag', textContent: 'suits this computer' }) : null].filter(Boolean),
+      `${size(p.size)}, ${p.note}` + (p.size * 1.15 > program.memory ? '. It needs more memory than this computer has.' : ''),
+      fetcher(p.model, p === best ? 'main' : '')))));
+}
+const fetcher = (id, className) => {
+  const b = button('Download', async () => { b.disabled = true; if (!await fetchModel(id)) b.disabled = false; }, className);
+  b.disabled = !!program?.downloads.some(d => ['asking', 'downloading', 'checking'].includes(d.state) && (d.id === id || d.id.split(':')[0] === id));
+  return b;
+};
+async function fetchModel(id, file) {
+  delete seen[id];
+  wanted = id;
+  const good = await order('/models', id, 'POST', file && { file });
+  look();
+  $('models').scrollTop = 0;
+  return good;
+}
+async function order(path, model, method = 'POST', more = {}) {
+  try {
+    await api(path, { method, body: model === null ? undefined : { model, ...more } });
+    await look();
+    return true;
+  } catch (e) {
+    $('loading').prepend(make('p', { className: 'bad', textContent: e.message }));
+    return false;
+  }
+}
+async function use(id) {
+  busy = id;
+  showModel();
+  showMine();
+  const good = await order('/models/load', id);
+  busy = '';
+  await look();
+  showModel();
+  listModels();
+  if (good) { view('chat'); draw(); $('text').focus(); }
+}
+
+const speeds = {};                              // id: [time, bytes] of the last seconds
+function showDownloads() {
+  const rows = program.downloads.filter(d => seen[d.id] !== d.state).map(d => {
+    const past = speeds[d.id] ||= [], now = performance.now();
+    past.push([now, d.done]);
+    while (past.length > 2 && now - past[0][0] > 8000) past.shift();
+    const rate = past.length > 1 ? (d.done - past[0][1]) / (now - past[0][0]) * 1000 : 0;
+    const away = button('Hide', () => { seen[d.id] = d.state; showDownloads(); }, 'plain');
+    if (d.state === 'done') return row(d.id, size(d.total), button('Use', () => { seen[d.id] = d.state; use(d.id); }, 'main'), away);
+    if (d.state === 'failed') return row(d.id, make('span', { className: 'bad', textContent: d.error }), button('Try again', () => fetchModel(d.id)), away);
+    if (d.state === 'stopped') return row(d.id, `Stopped at ${size(d.done)} of ${size(d.total)}`, button('Go on', () => fetchModel(d.id)), away);
+    let note = 'Asking Hugging Face for its files';
+    if (d.total) {
+      note = d.state === 'checking' ? 'Checking what is here already' : `${size(d.done)} of ${size(d.total)}`;
+      if (d.state === 'downloading' && rate > 1000) {
+        const left = (d.total - d.done) / rate;
+        note += `, ${(rate / 1e6).toFixed(1)} MB/s, ${left < 90 ? Math.ceil(left) + ' s' : Math.round(left / 60) + ' min'} left`;
+      }
+      if (d.files > 1) note += ` (file ${d.number} of ${d.files})`;
+    }
+    const line = row(d.id, make('span', { className: 'number', textContent: note }), button('Stop', () => order('/models/unload', d.id)));
+    const bar = make('div', { className: 'bar wide' }, make('b'));
+    bar.firstChild.style.width = (d.total ? 100 * d.done / d.total : 0) + '%';
+    line.append(bar);
+    return line;
+  });
+  $('loading').replaceChildren(...(rows.length ? [make('h3', { textContent: 'Downloads' }), make('div', { className: 'row-list' }, ...rows)] : []));
+}
+
+$('search').addEventListener('submit', async e => {
+  e.preventDefault();
+  const words = $('words').value.trim();
+  $('found').replaceChildren(make('p', { className: 'quiet', textContent: 'Searching' }));
+  try {
+    const { data } = await ask('/hub/search?q=' + encodeURIComponent(words));
+    if ($('words').value.trim() !== words) return;
+    if (!data.length) return $('found').replaceChildren(make('p', { className: 'quiet', textContent: 'Nothing found. Fewer words find more.' }));
+    $('found').replaceChildren(make('div', { className: 'row-list', style: 'margin-top: 1rem' }, ...data.map(m => {
+      const facts = [m.parameters ? short(m.parameters) + ' weights' : null, m.architecture || null, short(m.downloads) + ' downloads'].filter(Boolean).join(', ');
+      const open = button('Files', async () => {
+        const old = line.querySelector('.files');
+        if (old) return old.remove();
+        const files = make('div', { className: 'files wide' }, make('span', { className: 'quiet', textContent: 'Asking for its files' }));
+        line.append(files);
+        try {
+          const list = (await ask('/hub/files?repo=' + encodeURIComponent(m.id))).data.sort((a, b) => a.size - b.size);
+          files.replaceChildren(...list.map(f => make('div', {}, make('span', {}, make('span', { textContent: f.quant || f.file }), ' ',
+            make('span', { className: 'quiet number', textContent: size(f.size) + (f.size * 1.15 > program.memory ? ', more than this computer has memory' : '') })),
+            button('Download', b => { b.target.disabled = true; f.quant ? fetchModel(m.id + ':' + f.quant) : fetchModel(m.id, f.file); }))));
+          files.append(make('span', { className: 'quiet', textContent: list.length ? 'A smaller file is faster, a larger one more exact; Q4_K_M is the usual choice.' : 'There are no GGUF files in it.' }));
+        } catch (x) { failed(files, x); }
+      });
+      const line = row(m.id, [facts, m.gated ? make('span', { className: 'bad', textContent: '. Access is restricted: accept its terms on huggingface.co first.' }) : '',
+        m.supported ? '' : make('span', { className: 'bad', textContent: '. This kind is not supported yet.' })], open);
+      return line;
+    })));
+  } catch (x) { failed($('found'), x); }
+});
+
+// ---- settings ------------------------------------------------------------
+function showNumbers() {
+  const own = program?.model?.settings || {};
+  $('numbers').replaceChildren(...Object.entries(fields).map(([k, [name, hint, step]]) => {
+    const usual = k === 'max_tokens' ? 'no limit' : k === 'seed' ? 'a new one' : own[k] === undefined ? '' : String(+own[k].toFixed(4));
+    const input = make('input', { type: 'number', step: 'any', value: set[k] ?? '', placeholder: usual });
+    input.onchange = () => {
+      const v = parseFloat(input.value);
+      if (Number.isFinite(v)) set[k] = step === 1 ? Math.round(v) : v; else delete set[k];
+      input.value = set[k] ?? '';
+      keep();
+    };
+    return make('label', { className: 'field' }, name, input, make('small', { textContent: hint }));
+  }));
+}
+$('system').value = set.system || '';
+$('system').onchange = () => { set.system = $('system').value; keep(); };
+$('key').value = set.key || '';
+$('key').onchange = () => { set.key = $('key').value.trim(); keep(); look(); };
+const night = matchMedia('(prefers-color-scheme: dark)');
+const paintTheme = () => { document.documentElement.dataset.theme = set.theme || (night.matches ? 'dark' : 'light'); };
+$('theme').value = set.theme || '';
+$('theme').onchange = () => { set.theme = $('theme').value; keep(); paintTheme(); };
+night.addEventListener('change', paintTheme);
+$('export').onclick = () => {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(kept.chats, null, 1)], { type: 'application/json' }));
+  make('a', { href: url, download: 'chats.json' }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
+$('clear').onclick = () => {
+  const b = $('clear');
+  if (b.dataset.sure) {
+    running?.stop.abort();
+    kept.chats.length = 0;
+    kept.now = null;
+    keep();
+    draw();
+  }
+  b.dataset.sure = b.dataset.sure ? '' : '1';
+  b.textContent = b.dataset.sure ? 'Click again to delete all of them' : 'Delete all chats';
+  if (b.dataset.sure) setTimeout(() => { b.dataset.sure = ''; b.textContent = 'Delete all chats'; }, 4000);
+};
+$('address').textContent = location.origin + '/v1';
+
+paintTheme();
+draw();
+toEnd();
+fit();
+look().then(() => {
+  showModel();
+  if (program && program.model?.state !== 'ready' && !kept.now) view('models');
+});
+</script>
+</body>
+</html>

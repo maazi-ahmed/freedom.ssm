@@ -1,0 +1,132 @@
+; ======================================================================
+; load.asm - opens a model file and closes it again
+;
+; Everything that belongs to the model is in the section .mbss or in memory
+; from mem_alloc, so that another model can take its place at any time.
+; ======================================================================
+
+CTX_AUTO        equ 32768               ; the most that is chosen without --ctx-size
+CTX_LEAST       equ 2048
+
+section .bss
+        alignb  8
+model_open_now  resd 1                  ; 1 = a model is open
+pool_running    resd 1
+
+section .text
+
+; Opens a model file up to its vocabulary.  rdi = path.  Errors end the program, or go back to try
+model_read:
+        push    rdi
+        call    model_close
+        pop     rdi
+        mov     dword [model_open_now], 1
+        call    gguf_open
+        cmp     qword [gg_ntens], 0
+        je      .vocab                  ; nothing but a vocabulary
+        call    arch_load
+        cmp     qword [opt_ids], 0      ; tokens as numbers need no vocabulary
+        jne     .ret
+.vocab:
+        call    vocab_load
+        cmp     qword [gg_ntens], 0
+        je      .ret
+        mov     eax, [vt_n]
+        cmp     eax, [hp_vocab]
+        jbe     .ret
+        DIE     "the vocabulary does not fit the model"
+.ret:
+        ret
+
+; ... and all the rest, so that it can answer
+model_open:
+        call    model_read
+        cmp     qword [gg_ntens], 0
+        jne     .model
+        DIE     "this file holds only a vocabulary"
+.model:
+        call    model_sizes
+        call    engine_init
+        call    sample_alloc
+        call    sp_defaults
+        call    sp_begin
+        mov     rdi, [gg_data]
+        mov     rsi, [gg_base]
+        add     rsi, [gg_size]
+        sub     rsi, rdi
+        call    plat_prefetch
+        cmp     dword [pool_running], 0
+        jne     .ret
+        inc     dword [pool_running]
+        jmp     pool_start
+.ret:
+        ret
+
+model_close:
+        cmp     dword [model_open_now], 0
+        je      .ret
+        mov     dword [model_open_now], 0
+        lea     rdi, [tpl_arena]
+        call    ar_free
+        call    mem_release
+        mov     rdi, [gg_base]
+        test    rdi, rdi
+        jz      .clear
+        mov     rsi, [gg_size]
+        call    plat_unmap
+.clear:
+        lea     rdi, [mbss_begin]
+        mov     ecx, (mbss_end - mbss_begin) / 8
+        xor     eax, eax
+        rep     stosq
+.ret:
+        ret
+
+; How many tokens it can keep in mind, how many are read together, and by how many threads
+model_sizes:
+        mov     dword [ctx_auto], 0
+        mov     eax, [opt_ctx]
+        test    eax, eax
+        jg      .least
+        mov     dword [ctx_auto], 1
+        mov     eax, CTX_AUTO
+.least:
+        cmp     eax, 16
+        jae     .train
+        mov     eax, 16
+.train:
+        cmp     eax, [hp_ctx_train]     ; beyond that it has never learned anything
+        jbe     .most
+        mov     eax, [hp_ctx_train]
+.most:
+        cmp     eax, TOKENS_MAX
+        jbe     .ctx
+        mov     eax, TOKENS_MAX
+.ctx:
+        mov     [n_ctx], eax
+        mov     ecx, [opt_batch]
+        cmp     ecx, 1
+        jge     .batch_low
+        mov     ecx, 1
+.batch_low:
+        cmp     ecx, 1024
+        jbe     .batch_high
+        mov     ecx, 1024
+.batch_high:
+        cmp     ecx, eax
+        cmova   ecx, eax
+        mov     [n_batch], ecx
+        cmp     dword [n_threads], 0
+        jne     .ret                    ; they are running already
+        mov     eax, [opt_threads]
+        test    eax, eax
+        jg      .threads
+        call    plat_cores
+.threads:
+        cmp     eax, 256
+        jbe     .threads_ok
+        mov     eax, 256
+.threads_ok:
+        mov     [n_threads], eax
+.ret:
+        ret

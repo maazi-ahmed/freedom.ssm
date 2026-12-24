@@ -1,0 +1,25 @@
+The harbour was quiet when the first boats came back. Each of them carried less than the week before, and nobody on the quay said anything about it. An old man counted the crates twice, wrote a number into his book, and closed it again. "We could sail further north," his daughter said, "but then we would need more fuel, and the fuel costs more than the fish." He nodded, because she was right, and because he had made the same calculation thirty years ago, on the same stones, with a different book.
+
+Water boils at 100 °C at sea level, but on a mountain 3,000 metres high it already boils at about 90 °C. The reason is the lower air pressure: the bubbles inside the water have to push against less. This is why rice takes longer up there, and why a pressure cooker works the other way round. It keeps the steam inside, the pressure rises to roughly 2 bar, and the water reaches 120 °C before it boils.
+
+def primes(limit):
+    """All prime numbers below limit."""
+    sieve = [True] * limit
+    sieve[0:2] = [False, False]
+    for n in range(2, int(limit ** 0.5) + 1):
+        if sieve[n]:
+            sieve[n * n::n] = [False] * len(range(n * n, limit, n))
+    return [n for n, prime in enumerate(sieve) if prime]
+
+print(primes(50))  # [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47]
+
+كان الطريق إلى القرية طويلًا، ولم تكن هناك أشجار تحمي المسافر من الشمس. توقف الرجل عند البئر، وشرب قليلًا، ثم سأل طفلًا عن بيت المعلم. أشار الطفل إلى بيت أبيض فوق التل، وقال: "هو هناك، لكنه يدرّس في الصباح فقط". شكره الرجل ومضى، وهو يفكر في السؤال الذي جاء من أجله من مدينة بعيدة.
+
+Der Zug nach Basel fährt um 8:42 Uhr von Gleis 7 ab. Wer ihn verpasst, muss eine Stunde warten, denn am Sonntag kommt kein früherer. La biblioteca abre a las nueve y cierra a las ocho; los sábados, solo por la mañana. 图书馆在河的对面，走路大约十分钟。
+
+{"name": "sensor-14", "values": [21.5, 21.7, 22.0, 21.9], "unit": "C", "ok": true, "next": null}
+
+1. Switch the machine off and pull the plug.
+2. Wait at least ten minutes, until the plate is cold.
+3. Loosen the four screws on the back, not the two at the side.
+4. Lift the cover, clean the filter with warm water, and let it dry.

@@ -1,0 +1,143 @@
+# freedom.ssm
+
+Runs language models on your own computer, like [llama.cpp](https://github.com/ggml-org/llama.cpp), but written from scratch in x86-64 assembly.
+
+It is one file of 300 KB. There is no C compiler, no linker and no library behind it: [NASM](https://www.nasm.us) turns the source into the finished program, and even the headers of the `.exe` are written by hand. The chat page, the server, the downloads from Hugging Face and the calculation of the models are all inside.
+
+![The chat page](docs/chat.png)
+
+## Start
+
+1. Download `freedom.exe` from [Releases](https://github.com/maazi-ahmed/freedom.ssm/releases).
+2. Double-click it. The chat page opens in your browser.
+3. Choose a model. It is downloaded from Hugging Face, and then you can talk to it.
+
+Models are kept in the folder `models` next to the program. You can also put `.gguf` files there yourself. After the download nothing leaves your computer.
+
+Windows may warn that it does not know the program, because it is not signed. If you would rather not trust a file from the internet, [build it yourself](#build): that takes a few seconds.
+
+## In the terminal
+
+```
+freedom                                        the chat page
+freedom run                                    choose a model and talk in this window
+freedom run unsloth/Qwen3.5-4B-GGUF            a model from Hugging Face, downloaded when it is not here
+freedom run model.gguf -p "Why is the sky blue?"
+freedom serve model.gguf --port 8137           chat page and API
+freedom search qwen coder                      looks for models on Hugging Face
+freedom pull unsloth/gemma-4-E2B-it-GGUF:Q4_K_M
+freedom list | rm | bench
+freedom --help                                 all options
+```
+
+The options have the names they have in llama.cpp, so its command lines work here too: `freedom -hf unsloth/Qwen3.5-4B-GGUF:Q4_K_M -c 8192 --temp 0.7`. Options for graphics cards are accepted and do nothing.
+
+## From other programs
+
+`freedom serve` speaks the API of OpenAI and the one of llama-server, at `http://127.0.0.1:8137/v1`:
+
+```
+curl http://127.0.0.1:8137/v1/chat/completions -d "{\"messages\":[{\"role\":\"user\",\"content\":\"Hello\"}]}"
+```
+
+| Address | |
+|---|---|
+| `POST /v1/chat/completions` | a conversation, also as a stream |
+| `POST /v1/completions`, `/completion` | a text goes on |
+| `GET /v1/models`, `POST /models`, `DELETE /models` | models here, download, delete |
+| `POST /models/load`, `/models/unload` | change the model |
+| `POST /tokenize`, `/detokenize`, `/apply-template` | tokens and chat templates |
+| `GET /props`, `/slots`, `/health` | settings and state |
+
+A request can name another model that is on the computer; it is loaded for it. When a conversation goes on, only its new part is read. Requests are answered one after the other. The server listens only to your own computer unless you say `--host 0.0.0.0`; then set `--api-key` too.
+
+## What it runs
+
+**Models:** GGUF files of 98 architectures, among them Llama 2 to 4, Mistral, Qwen 2 to 3.5, Gemma 1 to 4, Phi 2 to 4, DeepSeek V2 and V3, GLM 4, Granite 3 and 4, SmolLM, LFM 2, Command R, OLMo, Falcon, Mamba, Jamba, Nemotron, Hunyuan, MiniMax M2 and gpt-oss. The [whole list](#architectures) is below. A model of another kind is refused with a message that says what is missing. Text only: no pictures, no sound.
+
+**Weights:** Q2_K to Q6_K, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, F16, BF16, F32.
+
+**Computers:** 64-bit Windows 10 or newer (tested on Windows 11) on Intel and AMD processors. The program chooses between two versions of its inner loops: AVX2 (since about 2013), and SSSE3 for older processors. It calculates on the processor, not on the graphics card. The model has to fit into memory: a model of 4 billion weights needs about 3 GB, one of 8 billion about 5 GB.
+
+## Does it calculate the same as llama.cpp?
+
+Yes, as far as that can be said. Compared on a text of 400 tokens (English, Arabic, code and others), token by token, against all scores of the vocabulary. llama.cpp has two ways to multiply these weights, which round in a different order, so the last column shows how much it differs from itself:
+
+| | this program and llama.cpp | llama.cpp and itself |
+|---|---|---|
+| Gemma 3 1B, Q4_K_M: same best token | 378 and 377 of 400 | 376 of 400 |
+| Qwen 3.5 0.8B, Q4_K_M | 390 and 386 | 388 |
+| SmolLM2 135M, Q4_K_M | 390 and 388 | 385 |
+| Gemma 3 1B: mean KL divergence | 0.018 and 0.014 | 0.014 |
+| Qwen 3.5 0.8B | 0.003 and 0.003 | 0.003 |
+| SmolLM2 135M | 0.004 and 0.004 | 0.004 |
+
+The larger part of the 98 architectures belongs to models that are too big or too many to try. Each of them is tested with small models with random weights: with weights that are not rounded, the scores agree with those of llama.cpp to about 1 part in 100,000. Tried with real files: Gemma 3 1B and 4B, Gemma 4 12B, Qwen 3.5 0.8B and 4B, SmolLM2 135M.
+
+## Speed
+
+Tokens per second on an Intel i7-8665U (a laptop with 4 cores) with 4 threads, both programs in turns, best of 3:
+
+| | reading: this program | llama.cpp | writing: this program | llama.cpp |
+|---|---|---|---|---|
+| Gemma 3 1B, Q4_K_M | 189 | 51 | 20 | 19 |
+| Qwen 3.5 0.8B, Q4_K_M | 185 | 76 | 27 | 16 |
+| SmolLM2 135M, Q4_K_M | 833 | 238 | 98 | 74 |
+
+llama.cpp was built with MSVC, for the processor only. Writing is limited by the speed of the memory, because every token needs all weights of the model once, so no program can be much faster there.
+
+## Build
+
+Install NASM (`winget install NASM.NASM`), then run `build.bat`. The result is `bin\freedom.exe`.
+
+## How it is made
+
+| File in `src/` | |
+|---|---|
+| `pe64.inc`, `win64.asm` | the headers of the `.exe`, and everything the program asks from Windows |
+| `gguf.asm`, `load.asm` | opens a model file and checks it |
+| `vocab.asm`, `split.asm` | text to tokens and back; the rules for where words begin |
+| `jinja.asm`, `jfuncs.asm` | an interpreter for chat templates |
+| `arch.asm` | what makes each architecture different: a table and small functions |
+| `build.asm`, `plan.asm` | the calculation as a list of operations, made when a model is loaded, and its execution |
+| `mul.asm`, `kernels.inc`, `panels.inc`, `rows.inc` | matrices of weights; the inner loops are assembled twice, for AVX2 and for SSSE3 |
+| `attn.asm`, `mla.asm`, `moe.asm`, `recur.asm`, `mamba.asm`, `gemma.asm` | attention, experts, short convolutions, state space layers, and what only Gemma 4 has |
+| `threads.asm`, `engine.asm` | the processor cores, the memory |
+| `sample.asm` | the choice of the next token |
+| `chat.asm`, `request.asm` | conversations and requests |
+| `http.asm`, `server.asm`, `json.asm` | the server |
+| `hub.asm`, `sha256.asm` | models on this computer and on Hugging Face, downloads and their checksums |
+| `command.asm`, `options.asm`, `main.asm` | the command line |
+| `chat.html` | the chat page |
+
+The program is assembly without exception. The page it shows is HTML, CSS and JavaScript, because that is what a browser understands. The tests are written in Python and C; they are not needed to build or to use the program.
+
+## Tests
+
+```
+python tests/server.py      downloads, the terminal, the server       (no internet needed: it plays Hugging Face itself)
+python tests/program.py     options, Ctrl+C, damaged model files
+python tests/lint.py        a mistake that NASM does not find
+```
+
+They need Python with numpy, and make their own small models. The others compare with llama.cpp and need its libraries; how to use them is written at their beginning: `archs.py` (all architectures), `tokens.py`, `templates.py`, `sampling.py`, `accuracy.py` and `speed.py` (real models), `kernel_check.c` (every inner loop against plain C).
+
+## What is missing
+
+- Linux and macOS: in work. ARM processors: not yet, the source is for x86-64.
+- Graphics cards, pictures and sound.
+- Tool calls as an own field of the answer, replies in a given form (JSON schema, grammar), `logprobs`.
+- Several replies at the same time.
+- Weights of the types IQ1 to IQ4, TQ1, TQ2 and MXFP4, and model files in several parts.
+
+## Architectures
+
+`afmoe` `apertus` `arcee` `arctic` `baichuan` `bailingmoe` `bailingmoe2` `bitnet` `bloom` `chatglm` `codeshell` `cohere2` `cohere2moe` `command-r` `dbrx` `deci` `deepseek` `deepseek2` `dots1` `ernie4_5` `ernie4_5-moe` `exaone` `exaone-moe` `exaone4` `falcon` `falcon-h1` `gemma` `gemma2` `gemma3` `gemma4` `glm4` `glm4moe` `gpt-oss` `gpt2` `gptneox` `granite` `granite_swa` `granitehybrid` `granitemoe` `hunyuan-dense` `hunyuan-moe` `hunyuan_vl` `hy_v3` `internlm2` `jais` `jais2` `jamba` `lfm2` `lfm2moe` `llama` `llama4` `maincoder` `mamba` `mamba2` `mellum` `mimo2` `minicpm` `minicpm3` `minimax-m2` `mistral3` `mistral4` `mpt` `muse-glimmer` `nemotron` `nemotron_h` `nemotron_h_moe` `olmo` `olmo2` `olmoe` `openelm` `orion` `paddleocr` `pangu-embedded` `phi2` `phi3` `phimoe` `plamo` `plamo3` `qwen` `qwen2` `qwen2moe` `qwen2vl` `qwen3` `qwen35` `qwen35moe` `qwen3moe` `qwen3next` `qwen3vl` `qwen3vlmoe` `refact` `seed_oss` `smallthinker` `smollm3` `spark2_5` `stablelm` `starcoder` `starcoder2` `xverse`
+
+## Thanks
+
+To the authors of [llama.cpp and ggml](https://github.com/ggml-org/llama.cpp). They made the GGUF format and the quantized weights, and their program is what all tests here compare with. The formats and the behaviour are theirs; the code here was written anew.
+
+## License
+
+[MIT](LICENSE)
