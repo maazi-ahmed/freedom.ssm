@@ -12,6 +12,8 @@ command:
         jne     worker_run
         cmp     dword [opt_devices], 0
         jne     command_devices
+        cmp     qword [opt_picture_test], 0
+        jne     pic_test
         cmp     dword [opt_list], 0
         jne     command_list
         cmp     qword [opt_search], 0
@@ -58,8 +60,6 @@ command:
         call    model_wanted
         mov     rdi, rax
         mov     rsi, rdx
-        cmp     dword [opt_bench], 0
-        jne     bench_run
         cmp     dword [opt_serve], 0
         jne     serve
 
@@ -98,6 +98,8 @@ command:
 .in_order:
         cmp     qword [opt_ids], 0
         jne     test_logits
+        cmp     dword [opt_bench], 0
+        jne     bench
         cmp     dword [opt_embed], 0
         jne     embed_texts
         call    chat_load
