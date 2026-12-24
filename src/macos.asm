@@ -38,6 +38,7 @@ SEND_QUIET      equ 0                   ; (the signal for a side that is gone is
 
 SIG_DISK        equ 10                  ; a file that is used as memory cannot be read
 CRASH_PLACE     equ 24                  ; where the address is that was wrong
+CRASH_AT        equ 128                 ; behind the first register: the address of the instruction
 %define CRASH_NAMES "rax rbx rcx rdx rdi rsi rbp rsp r8-r15:"
 %macro CRASH_REGS 1                     ; rdx = what the system tells -> the 16 registers, behind them rip
         mov     %1, [rdx+48]

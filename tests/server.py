@@ -1062,7 +1062,7 @@ def vectors():
     a = json.loads(run(folder, 'embed', 'last', '--embd-output-format', 'json', '--embd-separator', '##', '-p', '##'.join(texts))[1])
     check('... as JSON', same(out(a), first) and [d['index'] for d in a['data']] == [0, 1, 2, 3], a)
     a = json.loads(run(folder, 'embed', 'last', '--embd-output-format', 'array', '--pooling', 'mean', '--embd-normalize', 0, '-p', texts[0])[1])
-    check('... as a list', len(a) == 1 and max(map(abs, a[0])) == 32760, a)
+    check('... as a list', len(a) == 1 and abs(max(map(abs, a[0])) - 32760) < 0.01, a)
     for args, words in ((('last', '-p', 'x', '--pooling', 'best'), '--pooling is one of'), (('last', '-p', 'x', '--embd-output-format', 'xml'), 'is one of these'),
                         (('judge', '-p', 'one text only'), 'a tab between them'), (('last', '-p', 'w300 ' * 600, '-c', 512), 'longer than the context')):
         code, _, err = run(folder, 'embed', *args)

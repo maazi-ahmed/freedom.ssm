@@ -50,8 +50,6 @@ js_sort         resd 1                  ; 1 = keys in alphabetical order
 js_level        resd 1
 js_comma        resq 2                  ; what stands between items: a text value
 js_colon        resq 2
-fl_ten          resw 1                  ; x87 control word
-fl_tmp          resq 2
 
 section CODE
 
@@ -263,28 +261,6 @@ put_int:                                ; rdi = signed number
 
 ; ---- floating point numbers as text ----------------------------------
 
-ten_power:                              ; st0 = 10 to the power of ecx (0 or more); changes ecx
-        fld1
-        fld     qword [d_ten]
-.bit:
-        test    ecx, ecx
-        jz      .done
-        test    ecx, 1
-        jz      .square
-        fmul    st1, st0
-.square:
-        fmul    st0, st0
-        shr     ecx, 1
-        jmp     .bit
-.done:
-        fstp    st0
-        ret
-
-section .rdata
-        align   8, db 0
-d_ten:          dq 10.0
-section CODE
-
 ; rdi = text, rsi = its end -> rax, rdx = the number (V_BAD: there is none), rdi moves on
 read_number:
         SAVE    rbx, rbp, r12, r13
@@ -391,27 +367,13 @@ read_number:
         mov     eax, V_INT
         jmp     .ret
 .float:
-        fninit
-        mov     [fl_tmp], rax
-        fild    qword [fl_tmp]
-        mov     ecx, r12d
-        test    ecx, ecx
-        jz      .scaled
-        js      .down
-        call    ten_power
-        fmulp   st1, st0
-        jmp     .scaled
-.down:
-        neg     ecx
-        call    ten_power
-        fdivp   st1, st0
-.scaled:
-        test    ebp, ebp
-        jz      .positive
-        fchs
-.positive:
-        fstp    qword [fl_tmp]
-        mov     rdx, [fl_tmp]
+        push    rdi
+        mov     rdi, rax
+        mov     esi, r12d
+        mov     edx, ebp
+        call    from_decimal
+        pop     rdi
+        mov     rdx, rax
         mov     eax, V_FLOAT
         jmp     .ret
 .bad:
@@ -430,7 +392,6 @@ put_float:                              ; rdi = the bits of a double
         mov     dil, '-'
         call    put_char
 .positive:
-        mov     [fl_tmp], r12
         test    r12, r12
         jnz     .not_zero
         PUT     "0.0"
@@ -446,39 +407,7 @@ put_float:                              ; rdi = the bits of a double
         PUT     "NaN"
         jmp     .ret
 .finite:
-        fninit
-        fldlg2
-        fld     qword [fl_tmp]
-        fyl2x                           ; its logarithm
-        fnstcw  [fl_ten]
-        or      word [fl_ten], 0x0400   ; round down
-        fldcw   [fl_ten]
-        frndint
-        fistp   dword [fl_tmp+8]
-        mov     ebp, [fl_tmp+8]         ; power of ten of the first digit
-        fninit
-        mov     ebx, 1                  ; digits
-.try:
-        fld     qword [fl_tmp]          ; as a whole number of ebx digits
-        mov     ecx, ebx
-        dec     ecx
-        sub     ecx, ebp
-        call    .scale
-        fistp   qword [fl_tmp+8]
-        mov     r13, [fl_tmp+8]
-        ; back again
-        fild    qword [fl_tmp+8]
-        mov     ecx, ebp
-        inc     ecx
-        sub     ecx, ebx
-        call    .scale
-        fstp    qword [fl_tmp+8]
-        cmp     [fl_tmp+8], r12
-        je      .found
-        inc     ebx
-        cmp     ebx, 17
-        jbe     .try
-        dec     ebx
+        call    float_digits
 .found:
         ; the digits; rounding may have made one more of them
         sub     rsp, 32
@@ -582,19 +511,6 @@ put_float:                              ; rdi = the bits of a double
         add     rsp, 32
 .ret:
         RESTORE rbx, rbp, r12, r13, r14
-        ret
-.scale:                                 ; st0 times 10 to the power of ecx
-        test    ecx, ecx
-        jz      .scale_ret
-        js      .scale_down
-        call    ten_power
-        fmulp   st1, st0
-.scale_ret:
-        ret
-.scale_down:
-        neg     ecx
-        call    ten_power
-        fdivp   st1, st0
         ret
 
 ; ---- lists and objects -----------------------------------------------

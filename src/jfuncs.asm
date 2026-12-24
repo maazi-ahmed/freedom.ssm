@@ -160,7 +160,6 @@ fm_align        resd 1                  ; < > ^ or = (zeros between sign and num
 fm_fill         resd 1
 fm_sign         resd 1                  ; + or blank for positive numbers, 0 = nothing
 fm_type         resd 1
-fm_word         resw 1                  ; x87 control word
 
 section CODE
 
@@ -1627,40 +1626,64 @@ f_round:                                ; digits, "common", "ceil" or "floor"
 .float:
         ARG_INT 1, "precision", 0
         mov     rbx, rdx
-        xor     ebp, ebp                ; to the nearest, to the even one in the middle
+        xor     ebp, ebp                ; to the nearest; 1 = down, -1 = up
         ARG     2, "method"
         cmp     eax, V_STR
         jne     .method_ok
         cmp     byte [rdx], 'f'
         jne     .no_floor
-        mov     ebp, 0x0400
+        inc     ebp
 .no_floor:
         cmp     byte [rdx], 'c'
         jne     .method_ok
         cmp     byte [rdx+1], 'e'
         jne     .method_ok
-        mov     ebp, 0x0800
+        dec     ebp
 .method_ok:
-        fninit
+        mov     esi, ebx
         test    ebp, ebp
-        jz      .exact
-        mov     word [fm_word], 0x027F  ; ceil and floor see a product with 53 bits
-        fldcw   [fm_word]
-.exact:
-        fld     qword [r12+8]
-        mov     ecx, ebx
-        call    put_float.scale
-        fnstcw  [fm_word]
-        or      [fm_word], bp
-        fldcw   [fm_word]
-        frndint
-        xor     [fm_word], bp
-        fldcw   [fm_word]
-        mov     ecx, ebx
-        neg     ecx
-        call    put_float.scale
-        fstp    qword [fl_tmp]
-        mov     rdx, [fl_tmp]
+        jnz     .whole
+        mov     rdi, [r12+8]
+        call    to_decimal
+        test    rax, rax
+        js      .same                   ; it has no digits there
+        mov     rdi, rax
+        neg     ebx
+        mov     esi, ebx
+        mov     rdx, [r12+8]
+        shr     rdx, 63
+        call    from_decimal
+        mov     rdx, rax
+        jmp     .ret
+.whole:                                 ; as in Python: multiplied with 64 bits, made a whole number, divided
+        mov     edi, 1
+        xor     edx, edx
+        call    from_decimal
+        movq    xmm1, rax
+        cvtsi2sd xmm0, ebp              ; ceil is floor of the negative number
+        mulsd   xmm0, [r12+8]
+        mulsd   xmm0, xmm1
+        cvttsd2si rax, xmm0
+        neg     rax
+        jo      .same                   ; so big that it is a whole number already
+        call    floor_d
+        cvttsd2si rdi, xmm0
+        movsxd  rax, ebp
+        imul    rdi, rax
+        xor     edx, edx
+        test    rdi, rdi
+        jns     .divide
+        neg     rdi
+        inc     edx
+.divide:
+        neg     ebx
+        mov     esi, ebx
+        call    from_decimal
+        mov     rdx, rax
+        jmp     .ret
+.same:
+        mov     rdx, [r12+8]
+.ret:
         mov     eax, V_FLOAT
         ret
 
@@ -3578,17 +3601,13 @@ put_fixed:                              ; rdi = bits of a double, not negative, 
         jbe     .digits_ok
         mov     ebx, 17
 .digits_ok:
-        mov     [fl_tmp], rdi
-        fninit
-        fld     qword [fl_tmp]
-        mov     ecx, ebx
-        call    put_float.scale
-        fistp   qword [fl_tmp+8]
-        mov     rax, [fl_tmp+8]
+        mov     esi, ebx
+        mov     r12, rdi
+        call    to_decimal
         test    rax, rax
         jns     .fits
+        mov     rdi, r12
         RESTORE rbx, r12, r13           ; too big for it
-        mov     rdi, [fl_tmp]
         jmp     put_float
 .fits:
         sub     rsp, 32

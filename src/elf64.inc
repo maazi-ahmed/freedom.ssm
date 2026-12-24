@@ -44,7 +44,11 @@ image_base:                             ; address 0 of the image, wherever it is
         db      0x7F, 'ELF', 2, 1, 1, 0 ; 64 bits, lowest byte first
         times   8 db 0
         dw      3                       ; may be loaded anywhere
+%ifdef ARM64
+        dw      183                     ; ARM64
+%else
         dw      62                      ; x86-64
+%endif
         dd      1
         dq      unix_start
         dq      segments - image_base

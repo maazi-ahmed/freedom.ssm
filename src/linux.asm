@@ -4,6 +4,175 @@
 ;             macOS is in unix.asm.
 ; ======================================================================
 
+%ifdef ARM64
+
+; On ARM64 Linux, the generic syscall table is used: there are no legacy calls
+; (open, stat, dup2, poll, mkdir, rmdir, unlink, rename, readlink, vfork).
+; SYS translates those names here so unix.asm can stay almost unchanged.
+%macro SYS 1
+  %ifidn %1, open
+        SAVE    rdi, rsi, rdx, r10
+        mov     r10d, edx
+        mov     edx, esi
+        mov     rsi, rdi
+        mov     rdi, -100               ; AT_FDCWD
+        mov     eax, SYS_openat
+        syscall
+        RESTORE rdi, rsi, rdx, r10
+  %elifidn %1, stat
+        SAVE    rdi, rsi, rdx, r10
+        mov     rdx, rsi
+        mov     rsi, rdi
+        mov     rdi, -100
+        xor     r10d, r10d
+        mov     eax, SYS_fstatat
+        syscall
+        RESTORE rdi, rsi, rdx, r10
+  %elifidn %1, mkdir
+        SAVE    rdi, rsi, rdx
+        mov     edx, esi
+        mov     rsi, rdi
+        mov     rdi, -100
+        mov     eax, SYS_mkdirat
+        syscall
+        RESTORE rdi, rsi, rdx
+  %elifidn %1, rmdir
+        SAVE    rdi, rsi, rdx
+        mov     rsi, rdi
+        mov     rdi, -100
+        mov     edx, 0x200              ; AT_REMOVEDIR
+        mov     eax, SYS_unlinkat
+        syscall
+        RESTORE rdi, rsi, rdx
+  %elifidn %1, unlink
+        SAVE    rdi, rsi, rdx
+        mov     rsi, rdi
+        mov     rdi, -100
+        xor     edx, edx
+        mov     eax, SYS_unlinkat
+        syscall
+        RESTORE rdi, rsi, rdx
+  %elifidn %1, rename
+        SAVE    rdi, rsi, rdx, r10
+        mov     rcx, rsi
+        mov     rsi, rdi
+        mov     rdi, -100
+        mov     rdx, -100
+        mov     r10, rcx
+        mov     eax, SYS_renameat
+        syscall
+        RESTORE rdi, rsi, rdx, r10
+  %elifidn %1, readlink
+        SAVE    rdi, rsi, rdx, r10
+        mov     r10d, edx
+        mov     rdx, rsi
+        mov     rsi, rdi
+        mov     rdi, -100
+        mov     eax, SYS_readlinkat
+        syscall
+        RESTORE rdi, rsi, rdx, r10
+  %elifidn %1, dup2
+        SAVE    rdx
+        cmp     edi, esi
+        je      %%dup_same
+        xor     edx, edx
+        mov     eax, SYS_dup3
+        syscall
+        jmp     %%dup_done
+  %%dup_same:
+        mov     eax, esi
+  %%dup_done:
+        RESTORE rdx
+  %elifidn %1, poll
+        SAVE    rdx, r10, r8
+        sub     rsp, 16
+        test    edx, edx
+        js      %%poll_inf
+        mov     eax, edx
+        xor     edx, edx
+        mov     ecx, 1000
+        div     ecx
+        imul    edx, edx, 1000000
+        mov     [rsp], rax
+        mov     [rsp+8], rdx
+        mov     rdx, rsp
+        jmp     %%poll_go
+  %%poll_inf:
+        xor     edx, edx
+  %%poll_go:
+        xor     r10d, r10d
+        mov     r8d, 8
+        mov     eax, SYS_ppoll
+        syscall
+        add     rsp, 16
+        RESTORE rdx, r10, r8
+  %else
+        mov     eax, SYS_%1
+        syscall
+  %endif
+%endmacro
+
+SYS_dup3        equ 24
+SYS_mkdirat     equ 34
+SYS_unlinkat    equ 35
+SYS_renameat    equ 38
+SYS_statfs      equ 43
+SYS_openat      equ 56
+SYS_close       equ 57
+SYS_pipe2       equ 59
+SYS_getdents    equ 61
+SYS_read        equ 63
+SYS_write       equ 64
+SYS_ppoll       equ 73
+SYS_readlinkat  equ 78
+SYS_fstatat     equ 79
+SYS_fstat       equ 80
+SYS_exit        equ 93
+SYS_exit_group  equ 94
+SYS_futex       equ 98
+SYS_nanosleep   equ 101
+SYS_gettime     equ 113
+SYS_getaffinity equ 123
+SYS_sched_yield equ 124
+SYS_kill        equ 129
+SYS_sigaction   equ 134
+SYS_sigprocmask equ 135
+SYS_sigreturn   equ 139
+SYS_sysinfo     equ 179
+SYS_socket      equ 198
+SYS_bind        equ 200
+SYS_listen      equ 201
+SYS_sendto      equ 206
+SYS_recvfrom    equ 207
+SYS_setsockopt  equ 208
+SYS_shutdown    equ 210
+SYS_munmap      equ 215
+SYS_clone       equ 220
+SYS_execve      equ 221
+SYS_mmap        equ 222
+SYS_mprotect    equ 226
+SYS_madvise     equ 233
+SYS_accept4     equ 242
+SYS_wait4       equ 260
+SYS_vfork       equ 0x10000             ; none of the kernel: tools/arm64.py makes a clone of it
+
+O_WRITE         equ 1                   ; 0 = only read
+O_CREATE        equ 0x40
+O_EMPTY         equ 0x200
+O_APPEND        equ 0x400
+O_FOLDER        equ 0x4000              ; O_DIRECTORY on ARM64 Linux
+O_CLOEXEC       equ 0x80000
+
+struc ST                                ; asm-generic struct stat on ARM64 Linux
+                resb 16
+  .mode         resd 1
+                resb 28
+  .size         resq 1
+                resb 72
+endstruc
+
+%else
+
 ; SYS name    calls the kernel.  Arguments rdi rsi rdx r10 r8 r9 -> rax, negative: it did not work.
 ;             Changes rcx and r11, too
 %macro SYS 1
@@ -72,6 +241,8 @@ struc ST                                ; what the kernel tells about a file
                 resb 88
 endstruc
 
+%endif
+
 MAP_OWN         equ 0x22                ; memory of our own, no file
 E_INTERRUPTED   equ 4                   ; a signal came
 E_NOT_NOW       equ 11
@@ -86,10 +257,19 @@ SEND_QUIET      equ 0x4000              ; no signal when the other side is gone
 
 SIG_DISK        equ 7                   ; a file that is used as memory cannot be read
 CRASH_PLACE     equ 16                  ; where the address is that was wrong
+%ifdef ARM64
+CRASH_AT        equ 256                 ; behind the first register: the address of the instruction
+%define CRASH_NAMES "rax rcx rdx rbx rsp rbp rsi rdi r8-r15:"
+%macro CRASH_REGS 1                     ; rdx = what the kernel tells -> the 16 registers
+        lea     %1, [rdx+184]
+%endmacro
+%else
+CRASH_AT        equ 128
 %define CRASH_NAMES "r8-r15 rdi rsi rbp rbx rdx rax rcx rsp:"
-%macro CRASH_REGS 1                     ; rdx = what the kernel tells -> the 16 registers, behind them rip
+%macro CRASH_REGS 1
         lea     %1, [rdx+40]
 %endmacro
+%endif
 
 STACK_BYTES     equ 2 << 20             ; for every thread
 

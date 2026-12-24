@@ -13,6 +13,16 @@ section CODE
 ; ---- processor -------------------------------------------------------
 
 cpu_detect:
+%ifdef ARM64
+        mov     dword [cpu_level], 1
+        mov     rdi, [opt_cpu]
+        test    rdi, rdi
+        jz      .table
+        mov     eax, [rdi]
+        cmp     eax, 'ssse'
+        je      .table
+        DIE     "on ARM64 only ssse3 kernels are built"
+%else
         SAVE    rbx
         mov     eax, 1
         cpuid
@@ -53,13 +63,16 @@ cpu_detect:
         DIE     "this processor has no AVX2"
 .bad:
         DIE     "--cpu knows only avx2 and ssse3"
+%endif
 .table:
         lea     rsi, [kernels_ssse3]
         mov     dword [panel_rows], 4
+%ifndef ARM64
         cmp     dword [cpu_level], 2
         jne     .copy
         lea     rsi, [kernels_avx2]
         mov     dword [panel_rows], 8
+%endif
 .copy:
         lea     rdi, [k_table]
         lea     rdx, [image_base]
@@ -75,7 +88,9 @@ cpu_detect:
         add     rdi, 8
         dec     ecx
         jnz     .next
+%ifndef ARM64
         RESTORE rbx
+%endif
         jmp     act_init
 
 ; ---- a short description of the model --------------------------------

@@ -40,12 +40,13 @@ section CODE
 ; Small results are rounded to 0 instead of being kept as denormals, which
 ; many processors calculate a hundred times slower.
 set_float_mode:
+%ifndef ARM64                           ; (there it is the first thing a thread does: tools/arm64.py)
         push    rax
         stmxcsr [rsp]
         or      dword [rsp], 0x8040
         ldmxcsr [rsp]
-        fninit                          ; Windows gives a new thread less precision
         pop     rax
+%endif
         ret
 
 pool_start:                             ; n_threads - 1 threads beside this one

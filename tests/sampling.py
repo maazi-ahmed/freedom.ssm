@@ -33,17 +33,12 @@ KINDS = {
 }
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument('--tools', required=True)
-    ap.add_argument('--cases', type=int, default=40, help='of every kind')
-    ap.add_argument('--exe', default='bin/freedom.exe')
-    ap.add_argument('--show', type=int, default=3)
-    args = ap.parse_args()
+def make(count):
+    """-> cases, the kind of each"""
     rnd = random.Random(5)
     cases, names = [], []
     for kind in list(KINDS) + ['mixed']:
-        for _ in range(args.cases):
+        for _ in range(count):
             s = dict(DEFAULTS, seed=rnd.randrange(2**31), temperature=rnd.choice([0.3, 0.8, 1.0, 1.7]))
             for k in (rnd.sample([k for k in KINDS if k[:4] not in ('miro', 'gree')], 4) if kind == 'mixed' else [kind]):
                 s.update(KINDS[k](rnd))
@@ -59,6 +54,17 @@ def main():
                 scores[t] = max(scores) - rnd.random() * 2
             cases.append(dict(scores=scores, history=history, settings=s, draws=30))
             names.append(kind)
+    return cases, names
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--tools', required=True)
+    ap.add_argument('--cases', type=int, default=40, help='of every kind')
+    ap.add_argument('--exe', default='bin/freedom.exe')
+    ap.add_argument('--show', type=int, default=3)
+    args = ap.parse_args()
+    cases, names = make(args.cases)
     with tempfile.TemporaryDirectory() as d:
         ours, theirs = os.path.join(d, 'cases.json'), os.path.join(d, 'cases.txt')
         json.dump(cases, open(ours, 'w'))
@@ -89,4 +95,5 @@ def main():
     sys.exit(sum(good.values()) != len(cases))
 
 
-main()
+if __name__ == '__main__':
+    main()

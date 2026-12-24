@@ -98,7 +98,7 @@ on_crash:                               ; edi = number, rsi = what happened, rdx
         mov     edi, ebx
         call    out_dec
         PRINT   " at image+"
-        mov     rdi, [r13+128]
+        mov     rdi, [r13+CRASH_AT]
         lea     rax, [image_base]
         sub     rdi, rax
         call    out_hex

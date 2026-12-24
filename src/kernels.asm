@@ -6,12 +6,14 @@
 %include "simd.inc"
 %include "kmacros.inc"
 
+%ifndef ARM64
         SIMD    avx2
 %include "kernels.inc"
 %include "formats.inc"
 %include "vectors.inc"
 %include "panels.inc"
 %include "rows.inc"
+%endif
         SIMD    ssse3
 %include "kernels.inc"
 %include "formats.inc"
@@ -155,8 +157,10 @@ K_COUNT         equ (k_table_end - k_table) / 8
 
 section .rdata
         align   4, db 0
+%ifndef ARM64
 kernels_avx2:
         KERNEL_LIST K_ROW_AVX2
+%endif
 kernels_ssse3:
         KERNEL_LIST K_ROW_SSSE3
 

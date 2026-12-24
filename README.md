@@ -18,6 +18,8 @@ chmod +x freedom
 ./freedom
 ```
 
+**Linux on ARM64** (servers, Raspberry Pi 4 and 5): the same with `freedom-linux-arm64`.
+
 **macOS:**
 
 ```
@@ -90,11 +92,11 @@ The thoughts of models that think are in `reasoning_content`, apart from the ans
 
 ## What it runs
 
-**Models:** GGUF files of 147 architectures, among them Llama 2 to 4, Mistral, Qwen 2 to 4, Gemma 1 to 4 and 3n, Phi 2 to 4, DeepSeek V2 to V3.2, GLM 4 and 5, Granite 3 and 4, SmolLM, LFM 2 and 3, Kimi Linear, Ling 3, Command R, OLMo, Falcon, Mamba, Jamba, RWKV 6 and 7, Nemotron, Hunyuan, MiniMax M2, Step 3.5, Grok, Inkling 2, NemoChonk, gpt-oss and the ternary Bonsai models. For embeddings and for judging documents: BERT and its relatives (BGE, E5, GTE, Nomic, Jina, ModernBERT, EuroBERT, NeoBERT), EmbeddingGemma, Qwen 3 Embedding and Reranker, LFM 2.5 Embedding. The [whole list](#architectures) is below. A model of another kind is refused with a message that says what is missing. Text only: no pictures, no sound.
+**Models:** GGUF files of 150 architectures, among them Llama 2 to 4, Mistral, Qwen 2 to 4, Gemma 1 to 4 and 3n, Phi 2 to 4, DeepSeek V2 to V3.2, GLM 4 and 5, Granite 3 and 4, SmolLM, LFM 2 and 3, Kimi Linear, Ling 3, ZAYA1, Command R, OLMo, Falcon, Mamba, Jamba, RWKV 6 and 7, Nemotron, Hunyuan, MiniMax M2, Step 3.5, Grok, Inkling 2, NemoChonk, gpt-oss, Chameleon and the ternary Bonsai models. For embeddings and for judging documents: BERT and its relatives (BGE, E5, GTE, Nomic, Jina, ModernBERT, EuroBERT, NeoBERT), EmbeddingGemma, Qwen 3 Embedding and Reranker, LFM 2.5 Embedding. The [whole list](#architectures) is below. A model of another kind is refused with a message that says what is missing. Text only: no pictures, no sound.
 
 **Weights:** all types that llama.cpp has: Q2_K to Q6_K, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, IQ1_S to IQ4_XS, MXFP4 (gpt-oss), NVFP4, TQ1_0, TQ2_0, Q1_0, Q2_0, PTQ1_0, F8_E4M3, F16, BF16, F32, and PQ2_0, which only its makers have. Large models in several files (`...-00001-of-00003.gguf`) are read as they are.
 
-**Computers:** 64-bit Windows 10 or newer (tested on Windows 11), Linux, and macOS 10.15 or newer (tested on macOS 15), on Intel and AMD processors; and on Apple processors, with Rosetta 2. The program for Linux needs nothing but the kernel, so it runs on every distribution. On Linux and macOS downloads need the program `curl`; macOS has it. It chooses between two versions of its inner loops: AVX2 (since about 2013), and SSSE3 for older processors. It calculates on the processor, not on the graphics card. The model has to fit into memory: a model of 4 billion weights needs about 3 GB, one of 8 billion about 5 GB.
+**Computers:** 64-bit Windows 10 or newer (tested on Windows 11), Linux, and macOS 10.15 or newer (tested on macOS 15), on Intel and AMD processors; Linux also on 64-bit ARM processors; macOS also on Apple processors, with Rosetta 2. The program for Linux needs nothing but the kernel, so it runs on every distribution. On Linux and macOS downloads need the program `curl`; macOS has it. It chooses between two versions of its inner loops: AVX2 (since about 2013), and SSSE3 for older processors. On ARM it has the second one, translated ([how](docs/arm64.md)). It calculates on the processor, not on the graphics card. The model has to fit into memory: a model of 4 billion weights needs about 3 GB, one of 8 billion about 5 GB.
 
 ## Does it calculate the same as llama.cpp?
 
@@ -109,7 +111,7 @@ Yes, as far as that can be said. Compared on a text of 400 tokens (English, Arab
 | Qwen 3.5 0.8B | 0.003 and 0.003 | 0.003 |
 | SmolLM2 135M | 0.004 and 0.004 | 0.004 |
 
-The larger part of the 147 architectures belongs to models that are too big or too many to try. Each of them is tested with small models with random weights: with weights that are not rounded, the scores agree with those of llama.cpp to about 1 part in 100,000. Tried with real files: Gemma 3 1B and 4B, Gemma 3n E2B, Gemma 4 12B, Qwen 3.5 0.8B and 4B, SmolLM2 135M, LFM3 1.7B, Nanbeige 4.3 3B, Ling 3.0 tiny, Ternary Bonsai 2 2B; and for vectors and scores BGE small, BGE reranker v2 M3, Nomic Embed 1.5, EmbeddingGemma 300M, Qwen 3 Embedding and Reranker 0.6B, LFM 2.5 Embedding 350M, Jina reranker 1 tiny.
+The larger part of the 150 architectures belongs to models that are too big or too many to try. Each of them is tested with small models with random weights: with weights that are not rounded, the scores agree with those of llama.cpp to about 1 part in 100,000. Tried with real files: Gemma 3 1B and 4B, Gemma 3n E2B, Gemma 4 12B, Qwen 3.5 0.8B and 4B, SmolLM2 135M, LFM3 1.7B, Nanbeige 4.3 3B, Ling 3.0 tiny, ZAYA1 8B, HRM-Text 1B, PLaMo 2 1B, RWKV 7 G1d 0.4B, Ternary Bonsai 2 2B; and for vectors and scores BGE small, BGE reranker v2 M3, Nomic Embed 1.5, EmbeddingGemma 300M, Qwen 3 Embedding and Reranker 0.6B, LFM 2.5 Embedding 350M, Jina reranker 1 tiny.
 
 ## Speed
 
@@ -127,6 +129,8 @@ llama.cpp was built with MSVC, for the processor only. Writing is limited by the
 
 Install NASM (`winget install NASM.NASM`, `apt install nasm`, `brew install nasm`), then run `build.bat` on Windows or `./build.sh` on Linux and macOS. The result is in the folder `bin`.
 
+The program for ARM64 is made from the same source: a tool translates it, instruction by instruction, when the program is built. It needs Python too: [docs/arm64.md](docs/arm64.md).
+
 ## How it is made
 
 | File in `src/` | |
@@ -135,6 +139,7 @@ Install NASM (`winget install NASM.NASM`, `apt install nasm`, `brew install nasm
 | `elf64.inc`, `linux.asm` | the same for Linux; it calls the kernel directly |
 | `macho64.inc`, `macos.asm` | the same for macOS, which wants to be asked through its system library |
 | `unix.asm` | what these two have in common |
+| `../tools/arm64.py`, `../tools/arm64_enc.py` | makes the program for ARM64 out of the one for x86-64 |
 | `parts.inc` | gives the code of each file a section of its own, so that NASM needs seconds and not minutes |
 | `gguf.asm`, `load.asm` | opens a model file and checks it |
 | `vocab.asm`, `split.asm`, `pieces.asm` | text to tokens and back; the rules for where words begin; WordPiece, Unigram, RWKV and PLaMo |
@@ -144,7 +149,7 @@ Install NASM (`winget install NASM.NASM`, `apt install nasm`, `brew install nasm
 | `mul.asm`, `kernels.inc`, `formats.inc`, `panels.inc`, `rows.inc` | matrices of weights; the inner loops are assembled twice, for AVX2 and for SSSE3 |
 | `grids.asm` | the tables of the weight types IQ1, IQ2 and IQ3 |
 | `attn.asm`, `mla.asm`, `moe.asm`, `recur.asm`, `mamba.asm`, `rwkv.asm` | attention, experts, short convolutions, state space layers, RWKV |
-| `gemma.asm`, `gemma3n.asm`, `qwen4.asm`, `deepseek.asm`, `kimi.asm`, `inkling.asm`, `nemochonk.asm`, `plamo2.asm`, `hrm.asm`, `variants.asm` | what only some families have |
+| `gemma.asm`, `gemma3n.asm`, `qwen4.asm`, `deepseek.asm`, `kimi.asm`, `inkling.asm`, `nemochonk.asm`, `plamo2.asm`, `hrm.asm`, `chameleon.asm`, `graniteswitch.asm`, `zaya1.asm`, `variants.asm` | what only some families have |
 | `sparse.asm`, `turn.asm` | attention that chooses what it looks at; matrices that were turned before they were rounded |
 | `threads.asm`, `engine.asm` | the processor cores, the memory |
 | `sample.asm`, `probs.asm` | the choice of the next token, and how likely it was |
@@ -155,6 +160,7 @@ Install NASM (`winget install NASM.NASM`, `apt install nasm`, `brew install nasm
 | `http.asm`, `server.asm`, `json.asm` | the server |
 | `apis.asm` | the forms of Anthropic (Messages) and OpenAI (Responses) |
 | `embed.asm`, `encoder.asm` | texts as vectors, documents in order; models whose tokens see the whole text (BERT and its relatives) |
+| `float.asm` | decimal numbers, exactly |
 | `hub.asm`, `sha256.asm` | models on this computer and on Hugging Face, downloads and their checksums |
 | `command.asm`, `options.asm`, `main.asm` | the command line |
 | `chat.html` | the chat page |
@@ -166,6 +172,7 @@ The program is assembly without exception. The page it shows is HTML, CSS and Ja
 ```
 python tests/server.py      downloads, the terminal, the server       (no internet needed: it plays Hugging Face itself)
 python tests/program.py     options, Ctrl+C, damaged model files
+python tests/decimals.py    decimal numbers, compared with Python
 python tests/lint.py        a mistake that NASM does not find
 ```
 
@@ -173,13 +180,13 @@ They need Python with numpy, and make their own small models. The others compare
 
 ## What is missing
 
-- ARM processors: the source is for x86-64. Macs run it all the same, other computers with such a processor do not.
+- Inner loops made for ARM processors. The program for them works, but it could be faster.
 - Graphics cards, pictures and sound.
 - Several replies at the same time.
 
 ## Architectures
 
-`afmoe` `aion` `apertus` `arcee` `arctic` `arwkv7` `baichuan` `bailingmoe` `bailingmoe2` `bailingmoe3` `beam` `bert` `bienenelfe1` `bitnet` `bloom` `chatglm` `codeshell` `cohere2` `cohere2moe` `command-r` `dbrx` `deci` `deepseek` `deepseek2` `deepseek32` `domynedge` `dots1` `ergo` `ernie4_5` `ernie4_5-moe` `eurobert` `exaone` `exaone-moe` `exaone4` `falcon` `falcon-h1` `flint` `gemma` `gemma-embedding` `gemma-embedding2` `gemma2` `gemma3` `gemma3n` `gemma4` `glm-dsa` `glm4` `glm4moe` `gpt-oss` `gpt2` `gptneox` `granite` `granite_swa` `granitehybrid` `granitemoe` `grok` `grovemoe` `hrm_text` `hunyuan-dense` `hunyuan-moe` `hunyuan_vl` `hy_v3` `inkling2` `inkling2_loop` `internlm2` `jais` `jais2` `jamba` `jina-bert-v2` `jina-bert-v3` `k2-horizon` `kimi-linear` `kolibri1` `laguna` `lfm2` `lfm2moe` `lfm3` `limite` `llama` `llama-embed` `llama4` `maincoder` `maion-coder` `mamba` `mamba2` `maple` `mellum` `mimo2` `minicpm` `minicpm3` `minicpm5_moe` `minimax-m2` `mistral3` `mistral4` `modern-bert` `mpt` `muse-glimmer` `muse-spark` `nanbeige` `nemochonk` `nemotron` `nemotron_h` `nemotron_h_moe` `neo-bert` `nomic-bert` `nomic-bert-moe` `olmo` `olmo2` `olmoe` `openelm` `orion` `paddleocr` `pangu-embedded` `phi2` `phi3` `phimoe` `plamo` `plamo2` `plamo3` `plm` `quark` `qwen` `qwen2` `qwen2moe` `qwen2vl` `qwen3` `qwen35` `qwen35moe` `qwen3moe` `qwen3next` `qwen3vl` `qwen3vlmoe` `qwen4exp` `refact` `ricursive` `rwkv6` `rwkv6qwen2` `rwkv7` `seed_oss` `smallthinker` `smollm3` `spark2_5` `stablelm` `starcoder` `starcoder2` `step35` `talkie` `xverse`
+`afmoe` `aion` `apertus` `arcee` `arctic` `arwkv7` `baichuan` `bailingmoe` `bailingmoe2` `bailingmoe3` `beam` `bert` `bienenelfe1` `bitnet` `bloom` `chameleon` `chatglm` `codeshell` `cohere2` `cohere2moe` `command-r` `dbrx` `deci` `deepseek` `deepseek2` `deepseek32` `domynedge` `dots1` `ergo` `ernie4_5` `ernie4_5-moe` `eurobert` `exaone` `exaone-moe` `exaone4` `falcon` `falcon-h1` `flint` `gemma` `gemma-embedding` `gemma-embedding2` `gemma2` `gemma3` `gemma3n` `gemma4` `glm-dsa` `glm4` `glm4moe` `gpt-oss` `gpt2` `gptneox` `granite` `granite_swa` `granitehybrid` `granitemoe` `graniteswitch` `grok` `grovemoe` `hrm_text` `hunyuan-dense` `hunyuan-moe` `hunyuan_vl` `hy_v3` `inkling2` `inkling2_loop` `internlm2` `jais` `jais2` `jamba` `jina-bert-v2` `jina-bert-v3` `k2-horizon` `kimi-linear` `kolibri1` `laguna` `lfm2` `lfm2moe` `lfm3` `limite` `llama` `llama-embed` `llama4` `maincoder` `maion-coder` `mamba` `mamba2` `maple` `mellum` `mimo2` `minicpm` `minicpm3` `minicpm5_moe` `minimax-m2` `mistral3` `mistral4` `modern-bert` `mpt` `muse-glimmer` `muse-spark` `nanbeige` `nemochonk` `nemotron` `nemotron_h` `nemotron_h_moe` `neo-bert` `nomic-bert` `nomic-bert-moe` `olmo` `olmo2` `olmoe` `openelm` `orion` `paddleocr` `pangu-embedded` `phi2` `phi3` `phimoe` `plamo` `plamo2` `plamo3` `plm` `quark` `qwen` `qwen2` `qwen2moe` `qwen2vl` `qwen3` `qwen35` `qwen35moe` `qwen3moe` `qwen3next` `qwen3vl` `qwen3vlmoe` `qwen4exp` `refact` `ricursive` `rwkv6` `rwkv6qwen2` `rwkv7` `seed_oss` `smallthinker` `smollm3` `spark2_5` `stablelm` `starcoder` `starcoder2` `step35` `talkie` `xverse` `zaya1`
 
 ## Thanks
 

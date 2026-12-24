@@ -65,6 +65,52 @@ jobs:
         run: |
           python3 tests/lint.py
           bin/freedom --version
+          python3 tests/decimals.py
+          python3 tests/server.py -v
+          python3 tests/program.py -v
+      - name: What the program for ARM64 has to do as well
+        run: python3 tests/arm64_same.py make same bin/freedom
+      - uses: actions/upload-artifact@v5
+        with:
+          name: arm64-same
+          path: same
+          retention-days: 3
+      - name: A real model from Hugging Face
+        continue-on-error: true
+        shell: bash
+        run: |
+          bin/freedom run unsloth/SmolLM2-135M-Instruct-GGUF -p "What is the capital of France?" --temp 0 -n 40 | tee reply.txt
+          grep -q Paris reply.txt
+          bin/freedom bench unsloth/SmolLM2-135M-Instruct-GGUF
+      - uses: actions/upload-artifact@v5
+        with:
+          name: freedom-linux-x64
+          path: bin/freedom
+          if-no-files-found: error
+
+  linux-arm64:
+    needs: linux
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v5
+      - name: NASM, numpy and capstone
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q nasm python3-numpy python3-pip
+          pip install --break-system-packages capstone
+      - name: Build
+        run: ./build.sh
+      - uses: actions/download-artifact@v6
+        with:
+          name: arm64-same
+          path: same
+      - name: The same results as with an x86-64 processor
+        run: |
+          bin/freedom --version
+          python3 tests/arm64_same.py check same bin/freedom --threads 1,4
+      - name: Tests
+        run: |
+          python3 tests/decimals.py
           python3 tests/server.py -v
           python3 tests/program.py -v
       - name: A real model from Hugging Face
@@ -76,7 +122,7 @@ jobs:
           bin/freedom bench unsloth/SmolLM2-135M-Instruct-GGUF
       - uses: actions/upload-artifact@v5
         with:
-          name: freedom-linux-x64
+          name: freedom-linux-arm64
           path: bin/freedom
           if-no-files-found: error
 
@@ -119,7 +165,7 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [windows, linux, macos]
+    needs: [windows, linux, linux-arm64, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -135,7 +181,8 @@ jobs:
           mkdir out
           cp files/freedom-windows-x64/freedom.exe out/
           cp files/freedom-linux-x64/freedom out/freedom-linux-x64
+          cp files/freedom-linux-arm64/freedom out/freedom-linux-arm64
           cp files/freedom-macos-x64/freedom out/freedom-macos-x64
-          chmod +x out/freedom-linux-x64 out/freedom-macos-x64
+          chmod +x out/freedom-*-*
           (cd out && sha256sum * > SHA256SUMS)
           gh release create "$GITHUB_REF_NAME" out/* --title "freedom.ssm $GITHUB_REF_NAME" --generate-notes
