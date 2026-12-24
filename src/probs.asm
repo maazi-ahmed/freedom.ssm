@@ -14,6 +14,9 @@ pb_n            resd 1                  ;   a value for each.  This many of the 
 pb_on           resd 1                  ;   when they are wanted at all,
 pb_post         resd 1                  ;   1 = after sampling
 pb_told         resd 1                  ; so many dwords of the list are sent already
+ids_list        resq 1                  ; LS of dwords: the tokens of the reply,
+ids_told        resd 1                  ;   so many of them are sent already
+ids_on          resd 1                  ;   1 = they are wanted
 pb_shift        resq 1                  ; ln p = score + this, for all of them
 pb_piece        resb 2048
 
@@ -23,6 +26,24 @@ section CODE
 
 ; edi = the token that has been chosen
 probs_note:
+        cmp     dword [ids_on], 0
+        je      .no_ids
+        push    rdi
+        mov     rdi, [rp_arena]
+        call    desk_take
+        cmp     qword [ids_list], 0
+        jne     .ids
+        call    list_new
+        mov     [ids_list], rdx
+.ids:
+        mov     rdi, [ids_list]
+        mov     ecx, 2
+        call    ls_grow
+        mov     ecx, [rsp]
+        mov     [rax], ecx
+        call    desk_leave
+        pop     rdi
+.no_ids:
         cmp     dword [pb_on], 0
         je      .off
         SAVE    rbx, rbp, r12, r13, r14, r15
@@ -231,6 +252,33 @@ probs_cut:
 .cut:
         mov     [r12+LS.n], ebx
 .walked:
+        ret
+
+put_ids:                                ; ,"tokens":[...]: those that have not been sent yet
+        SAVE    r12, r13, r14
+        PUT     ',"tokens":['
+        mov     r12, [ids_list]
+        test    r12, r12
+        jz      .end
+        mov     r13d, [ids_told]
+        mov     eax, [r12+LS.n]
+        mov     [ids_told], eax
+        mov     r14d, r13d
+.next:
+        cmp     r13d, [r12+LS.n]
+        jae     .end
+        cmp     r13d, r14d
+        je      .first
+        PUT     ','
+.first:
+        mov     rax, [r12+LS.at]
+        mov     edi, [rax+r13*4]
+        inc     r13d
+        call    put_int
+        jmp     .next
+.end:
+        PUT     ']'
+        RESTORE r12, r13, r14
         ret
 
 probs_new:                              ; -> ZF clear: there are tokens that have not been sent

@@ -43,6 +43,7 @@ struc CN
   .many         resq 1                  ; MN: it is one of the replies to a request (many.asm), and this is no connection
   .index        resd 1                  ;   and which one
                 resd 1
+  .tape         resq 1                  ; TP: the stream is kept too, and goes on without a reader (tape.asm)
   .arena        resb AR_size            ; what the request needs
   .scratch      resb AR_size            ; what one piece of a stream needs
   .out          resb OUT_ROOM
@@ -426,12 +427,20 @@ event_send:                             ; rax, rdx = text: the data of one event
         SAVE    rax, rdx
         call    stream_open
         RS      "data: "
+        LSTR    rdi, esi, "data: "
+        call    tape_add
         pop     rdi
         pop     rsi
         shr     rsi, 32
-        call    rs_str
-        RS      10, 10
+        call    rs_both
+        LSTR    rdi, esi, 10, 10
+        call    rs_both
         jmp     events_send.out
+rs_both:                                ; rdi, rsi = text: for the connection and for its tape
+        SAVE    rdi, rsi
+        call    tape_add
+        RESTORE rdi, rsi
+        jmp     rs_str
 events_send:                            ; rax, rdx = text: one event or several as they go over the line
         xor     ecx, ecx
         cmp     qword [rbx+CN.many], 0
@@ -441,7 +450,7 @@ events_send:                            ; rax, rdx = text: one event or several 
         pop     rdi
         pop     rsi
         shr     rsi, 32
-        call    rs_str
+        call    rs_both
 .out:
         call    plat_time_us
         mov     [stream_since], rax
@@ -1120,6 +1129,7 @@ connection:                             ; a thread begins here, rcx = the socket
         call    route
 .over:
         call    rs_flush
+        call    tape_end
         cmp     dword [rbx+CN.unread], 0
         je      .hang_up
         mov     rdi, [rbx+CN.sock]      ; else the answer could be lost: somebody is still sending

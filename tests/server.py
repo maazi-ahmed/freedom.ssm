@@ -1384,6 +1384,111 @@ def choices():
             check('the program did not end', s.end(), s.log[-900:])
 
 
+def tapes():
+    """Streams that go on without their reader, orders for a reply that is being written, news about models."""
+    folder = WORK / 'tapes'
+    folder.mkdir()
+    (folder / 'one.gguf').write_bytes(models.model(3))
+    (folder / 'two.gguf').write_bytes(models.model(4))
+    template = ("{% for m in messages %}{{ '<|im_start|>' + m.role + '\n' + m.content + '<|im_end|>\n' }}{% endfor %}"
+                "{{ '<|im_start|>assistant\n<think>' + ('</think>' if enable_thinking is defined and not enable_thinking else '') }}")
+    (folder / 'thinks.gguf').write_bytes(models.model(1, more={'tokenizer.chat_template': template}))
+    s = Server(folder, 'one', '-c', 16384, '-np', 4)
+
+    def begin(path, body, name=None, wait=1):       # a stream, up to its first lines
+        c = http.client.HTTPConnection('127.0.0.1', s.port, timeout=60)
+        c.request('POST', path, json.dumps({**body, 'stream': True}), {'X-Conversation-ID': name} if name else {})
+        r = c.getresponse()
+        return c, r, b''.join(r.readline() for _ in range(wait))
+
+    def lookup(*names):
+        return s.post('/v1/streams/lookup', conversation_ids=list(names))[1]
+    try:
+        # the same bytes for the reader, for one who comes later, and for one who comes meanwhile
+        body = {'messages': [{'role': 'user', 'content': 'w300 w301'}], 'max_tokens': 400, 'temperature': 0, 'ignore_eos': True}
+        c, r, first = begin('/v1/chat/completions', body, 'talk 1::one', 3)
+        late = s.ask('GET', '/v1/stream?conv_id=talk+1::one')
+        all_of_it = first + r.read()
+        check('a second reader', late[0] == 200 and late[1]['Content-Type'] == 'text/event-stream' and late[2] == all_of_it and all_of_it.endswith(b'data: [DONE]\n\n'), (late[2][-300:], all_of_it[-300:]))
+        check('... from a place on', s.ask('GET', '/v1/stream?conv_id=talk%201::one&from=1000')[2] == all_of_it[1000:])
+        a = lookup('talk 1', 'nobody', 'talk')
+        check('lookup', len(a) == 1 and a[0]['conversation_id'] == 'talk 1::one' and a[0]['is_done'] and a[0]['total_bytes'] == len(all_of_it) and a[0]['completed_at'] >= a[0]['started_at'] > 1.7e9, a)
+        # the reader goes away, the reply goes on
+        for path, more in (('/v1/chat/completions', {}), ('/v1/completions', {'prompt': ['w300', 'w301 w302'], 'n': 2}), ('/v1/messages', {})):
+            c, r, first = begin(path, {**body, **more}, 'talk 2')
+            c.sock and c.sock.close()
+            r.close()
+            c.close()
+            rest = s.ask('GET', '/v1/stream?conv_id=talk+2')
+            check(f'it goes on without a reader: {path}', rest[0] == 200 and rest[2].startswith(first) and rest[2].count(b'data: ') > 300
+                  and (b'message_stop' in rest[2] if 'messages' in path else rest[2].endswith(b'data: [DONE]\n\n')), (first, rest[2][-300:]))
+        # nobody wants it any more
+        c, r, first = begin('/v1/chat/completions', {**body, 'max_tokens': 14000}, 'talk 3')
+        check('it is being written', lookup('talk 3')[0]['is_done'] is False)
+        c.close(), r.close()
+        check('the end', s.ask('DELETE', '/v1/stream?conv_id=talk+3')[0] == 204 and lookup('talk 3') == [])
+        t = time.time()
+        while any(x['is_processing'] for x in s.get('/slots')) and time.time() < t + 5:
+            time.sleep(0.02)
+        check('... is one for the reply too', time.time() - t < 2, time.time() - t)
+        c, r, first = begin('/v1/chat/completions', {**body, 'max_tokens': 14000}, 'talk 4')
+        c2, r2, first2 = begin('/v1/chat/completions', {**body, 'max_tokens': 9}, 'talk 4')
+        check('a new reply ends the one before', len(r.read()) < 14000 * 100 and len(lookup('talk 4')) == 1)
+        r2.read()
+        for path, status, what in (('/v1/stream', 400, 'Missing conversation id'), ('/v1/stream?conv_id=nobody', 404, 'not found or expired'),
+                                   ('/v1/stream?conv_id=talk+4&from=x', 400, "Invalid 'from'")):
+            a = s.ask('GET', path)
+            check(f'refused: {what}', a[0] == status and what in json.loads(a[2])['error']['message'], a)
+        check('lookup without names', lookup() == [] and s.post('/v1/streams/lookup')[1] == [])
+        for n in range(40):                 # more than are kept
+            begin('/completion', {'prompt': 'w300', 'n_predict': 1}, f'many {n}')[1].read()
+        check('the last ones are kept', len(lookup(*(f'many {n}' for n in range(40)))) == 32 and lookup('many 39') and not lookup('many 0'))
+
+        # the thoughts end when somebody says so
+        long = {**body, 'model': 'thinks'}
+        for allowed in (True, False):
+            c, r, first = begin('/v1/chat/completions', {**long, 'reasoning_control': allowed, 'max_tokens': 3000 if allowed else 300}, wait=9)
+            name = json.loads(first.split(b'\n\n')[0][6:])['id']
+            a = s.post('/v1/chat/completions/control', id=name, action='reasoning_end')[1]
+            check('an order for a reply', a == {'success': True} if allowed else a == {'success': False, 'message': 'reasoning control not enabled for this completion'}, a)
+            e = [json.loads(x[6:]) for x in (first + r.read()).split(b'\n\n') if x.startswith(b'data: {')]
+            thoughts, answer = (sum(bool(x['choices'][0]['delta'].get(k)) for x in e) for k in ('reasoning_content', 'content'))
+            check('... is followed', answer > 100 and thoughts < 2500 if allowed else thoughts > 200 and not answer, (thoughts, answer))
+        a = s.post('/v1/chat/completions/control', id=name, action='reasoning_end')[1]
+        check('... is too late', a == {'success': False, 'message': 'no active completion for this id'}, a)
+        for more, what in (({}, 'missing completion id'), ({'id': 'x', 'action': 'dance'}, 'unknown control action')):
+            status, a = s.post('/v1/chat/completions/control', **more)
+            check(f'refused: {what}', status == 400 and a['error']['message'] == what, a)
+
+        # the numbers of the tokens
+        ask = {'prompt': 'w300', 'n_predict': 9, 'temperature': 0, 'ignore_eos': True}
+        s.post('/models/load', model='one')
+        a = s.post('/completion', return_tokens=True, **ask)[1]
+        check('return_tokens', len(a['tokens']) == 9 and s.post('/detokenize', tokens=a['tokens'])[1]['content'].strip() == a['content'].strip() and s.post('/completion', **ask)[1]['tokens'] == [], a)
+        check('... in a stream', [t for x in s.events('/completion', **ask)[0] for t in x['tokens']] == a['tokens'])
+
+        # news about models
+        c = http.client.HTTPConnection('127.0.0.1', s.port, timeout=20)
+        c.request('GET', '/models/sse')
+        r = c.getresponse()
+
+        def event():
+            line = r.readline()
+            r.readline()
+            return json.loads(line[6:])
+        check('the model at the beginning', event() == {'model': 'one', 'event': 'model_status', 'data': {'status': 'loaded'}})
+        s.post('/completion', **ask, model='two')
+        got = [event()]
+        while got[-1] != {'model': 'two', 'event': 'model_status', 'data': {'status': 'loaded'}} and len(got) < 5:
+            got.append(event())
+        check('another model', got[0] == {'model': 'one', 'event': 'model_status', 'data': {'status': 'unloaded'}} and len(got) < 5, got)
+        s.ask('DELETE', '/models?model=one')
+        check('one less', event() == {'model': '*', 'event': 'models_reload', 'data': {}})
+        c.close()
+    finally:
+        check('the program did not end', s.end(), s.log[-900:])
+
+
 def with_key():
     s = Server(WORK / 'files', 'a', '--api-key', 'one,two', '--host', '127.0.0.1')
     try:
@@ -1498,7 +1603,7 @@ def manager():
 if __name__ == '__main__':
     start = time.time()
     try:
-        steps = {'downloads': downloads, 'terminal': terminal, 'interface': interface, 'apis': apis, 'vectors': vectors, 'extras': extras, 'turns': taking_turns, 'together': together, 'choices': choices, 'with_key': with_key, 'manager': manager}
+        steps = {'downloads': downloads, 'terminal': terminal, 'interface': interface, 'apis': apis, 'vectors': vectors, 'extras': extras, 'turns': taking_turns, 'together': together, 'choices': choices, 'tapes': tapes, 'with_key': with_key, 'manager': manager}
         if {'interface', 'apis', 'with_key'} & set(sys.argv):
             terminal()
         for name, step in steps.items():

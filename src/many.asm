@@ -260,6 +260,7 @@ many_request:
 .prompts:
         push    rcx
         push    rcx
+        call    tape_begin
         mov     edi, MN_size
         call    plat_alloc
         mov     rbp, rax
@@ -368,13 +369,14 @@ many_request:
         jz      .sent
         mov     rdi, r12
         mov     rsi, r13
-        call    rs_str
+        call    rs_both
         call    rs_flush
         mov     rdi, r12
         call    plat_free
 .sent:
-        cmp     dword [rbx+CN.gone], 0
-        je      .send_ret
+        call    nobody_wants
+        test    eax, eax
+        jz      .send_ret
         mov     dword [rbp+MN.stop], 1
 .send_ret:
         ret
@@ -433,6 +435,8 @@ many_work:                              ; a thread begins here, rcx = MN
         mov     rax, [r12+CN.came]
         mov     [rbx+CN.came], rax
         mov     [rbx+CN.many], rbp
+        mov     rax, [r12+CN.tape]
+        mov     [rbx+CN.tape], rax
 .next:
         mov     eax, 1
         lock xadd [rbp+MN.next], eax
@@ -921,8 +925,9 @@ many_usage:
         ret
 
 many_answer:                            ; all replies are over: the end of the stream, or the whole answer.  rbp = MN
-        cmp     dword [rbx+CN.gone], 0
-        jne     .ret
+        call    nobody_wants
+        test    eax, eax
+        jnz     .ret
         mov     r12d, [rbp+MN.total]    ; was there an error?
         lea     r13, [rbp+MN.jobs]
         mov     r14d, 200

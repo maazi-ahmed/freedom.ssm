@@ -129,8 +129,9 @@ meter_reply:                            ; a reply is over; with the engine
         jbe     .not_longest
         mov     [mt_longest], rax
 .not_longest:
-        cmp     dword [rbx+CN.gone], 0
-        jne     .left
+        call    nobody_wants
+        test    eax, eax
+        jnz     .left
         cmp     dword [rq_end], GEN_END
         lea     rcx, [mt_ended]
         lea     rdx, [mt_cut]

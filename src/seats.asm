@@ -28,6 +28,9 @@ struc SEAT                              ; a reply
   .state        resd 1                  ; SS_*
   .bell         resd 1                  ; another number: look again
   .shared       resd 1                  ; its scores are among those of others in B_L
+  .control      resd 1                  ; 1 = the request allows orders for the reply (tape.asm),
+  .force        resd 1                  ;   and one was: the thoughts have to end
+  .id           resb 24
   .vars         resq 1                  ; what belongs to it, while another one has the engine
   .region       resq 1                  ; RG, 0 = none yet
   .scores       resq 1                  ; memory for scores that must outlast the next batch

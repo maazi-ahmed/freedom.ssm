@@ -75,6 +75,9 @@ curl http://127.0.0.1:8137/v1/chat/completions -d "{\"messages\":[{\"role\":\"us
 | `POST /models/load`, `/models/unload` | change the model |
 | `POST /tokenize`, `/detokenize`, `/apply-template` | tokens and chat templates |
 | `POST /infill` | what stands between two texts, for models for code |
+| `GET /v1/stream`, `POST /v1/streams/lookup` | a stream whose reader has lost it (requests with `X-Conversation-Id` go on without him) |
+| `POST /v1/chat/completions/control` | ends the thoughts of a reply that is being written |
+| `GET /models/sse` | news about models and downloads |
 | `GET /props`, `/slots`, `/health` | settings and state |
 | `POST /slots/0?action=save`, `restore`, `erase` | what the model remembers, in a file (with `--slot-save-path`) |
 | `GET /metrics` | numbers for Prometheus, with the names of llama-server and vLLM |
@@ -154,7 +157,7 @@ The program for ARM64 is made from the same source: a tool translates it, instru
 | `mul.asm`, `kernels.inc`, `formats.inc`, `panels.inc`, `rows.inc`, `gridrows.inc` | matrices of weights; the inner loops are assembled twice, for AVX2 and for SSSE3 |
 | `grids.asm` | the tables of the weight types IQ1, IQ2 and IQ3 |
 | `attn.asm`, `mla.asm`, `moe.asm`, `recur.asm`, `mamba.asm`, `rwkv.asm` | attention, experts, short convolutions, state space layers, RWKV |
-| `gemma.asm`, `gemma3n.asm`, `qwen4.asm`, `deepseek.asm`, `large4.asm`, `kimi.asm`, `kimi3.asm`, `minimax.asm`, `inkling.asm`, `nemochonk.asm`, `hyper.asm`, `deepseek4.asm`, `deepseek41.asm`, `engram.asm`, `steer.asm`, `plamo2.asm`, `hrm.asm`, `chameleon.asm`, `graniteswitch.asm`, `zaya1.asm`, `variants.asm` | what only some families have |
+| `gemma.asm`, `gemma3n.asm`, `qwen4.asm`, `deepseek.asm`, `large4.asm`, `hunyuan4.asm`, `kimi.asm`, `kimi3.asm`, `minimax.asm`, `inkling.asm`, `nemochonk.asm`, `hyper.asm`, `deepseek4.asm`, `deepseek41.asm`, `engram.asm`, `steer.asm`, `plamo2.asm`, `hrm.asm`, `chameleon.asm`, `graniteswitch.asm`, `zaya1.asm`, `variants.asm` | what only some families have |
 | `sparse.asm`, `turn.asm` | attention that chooses what it looks at; matrices that were turned before they were rounded |
 | `gpu.asm`, `spirv.inc` | graphics processors through Vulkan, with their programs written as SPIR-V instructions; the beginning of it |
 | `threads.asm`, `engine.asm` | the processor cores, the memory |
@@ -166,6 +169,7 @@ The program for ARM64 is made from the same source: a tool translates it, instru
 | `http.asm`, `server.asm`, `json.asm` | the server |
 | `seats.asm`, `batch.asm` | several replies at the same time: who waits for whom; tokens of several texts in one calculation |
 | `many.asm` | requests for several replies (`n`, `best_of`, lists of prompts), `echo` |
+| `tape.asm` | streams that outlive their connection, orders for replies, news about models |
 | `apis.asm` | the forms of Anthropic (Messages) and OpenAI (Responses) |
 | `keep.asm` | conversations that are put aside and taken up again |
 | `infill.asm`, `meters.asm` | text between two others; numbers for Prometheus |

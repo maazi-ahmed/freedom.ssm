@@ -73,6 +73,7 @@
         SOURCE  "mla.asm"
         SOURCE  "deepseek.asm"
         SOURCE  "large4.asm"
+        SOURCE  "hunyuan4.asm"
         SOURCE  "kimi.asm"
         SOURCE  "nemochonk.asm"
         SOURCE  "hyper.asm"
@@ -102,6 +103,7 @@
         SOURCE  "batch.asm"
         SOURCE  "seats.asm"
         SOURCE  "many.asm"
+        SOURCE  "tape.asm"
         SOURCE  "gpu.asm"
         SOURCE  "command.asm"
 

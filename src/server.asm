@@ -33,6 +33,7 @@ route_table:
         ROUTE   'GET ', "/metrics", h_metrics, 0
         ROUTE   'POST', "/v1/chat/completions", h_chat, R_JSON
         ROUTE   'POST', "/chat/completions", h_chat, R_JSON
+        ROUTE   'POST', "/v1/chat/completions/control", h_control, R_JSON | R_DESK
         ROUTE   'POST', "/v1/messages", h_messages, R_JSON
         ROUTE   'POST', "/v1/messages/count_tokens", h_messages_count, R_JSON | R_DESK
         ROUTE   'POST', "/v1/responses", h_responses, R_JSON
@@ -55,6 +56,10 @@ route_table:
         ROUTE   'POST', "/apply-template", h_template, R_JSON | R_DESK
         ROUTE   'POST', "/v1/chat/completions/input_tokens", h_count, R_JSON | R_DESK
         ROUTE   'POST', "/chat/completions/input_tokens", h_count, R_JSON | R_DESK
+        ROUTE   'GET ', "/v1/stream", h_stream, 0
+        ROUTE   'DELE', "/v1/stream", h_stream_end, 0
+        ROUTE   'POST', "/v1/streams/lookup", h_streams, R_JSON | R_DESK
+        ROUTE   'GET ', "/models/sse", h_news, 0
         ROUTE   'POST', "/models", h_download, R_JSON | R_DESK
         ROUTE   'DELE', "/models", h_delete, 0
         ROUTE   'POST', "/models/load", h_load, R_JSON
@@ -1374,6 +1379,7 @@ download_thread:                        ; rcx = DN
         mov     rdi, rcx
         call    set_float_mode
         call    dl_run
+        lock inc dword [models_changed]
         jmp     plat_thread_end
 
 h_delete:                               ; DELETE /models?model=NAME
@@ -1404,6 +1410,7 @@ h_delete:                               ; DELETE /models?model=NAME
         mov     rbx, r12
         call    model_remove
         pop     rbx
+        lock inc dword [models_changed]
         test    eax, eax
         jz      .busy
         RESTORE r12, r13
@@ -2164,6 +2171,13 @@ rq_common:
         mov     [rq_progress], eax
         FLAG    r12, "timings_per_token", 0
         mov     [rq_timings], eax
+        FLAG    r12, "return_tokens", 0
+        or      eax, [rq_stream]
+        cmp     dword [rq_kind], RK_OWN
+        je      .ids
+        xor     eax, eax
+.ids:
+        mov     [ids_on], eax
         FLAG    r12, "cache_prompt", 1
         xor     eax, 1
         or      eax, [opt_no_cache]
@@ -2259,6 +2273,7 @@ rq_common:
         mov     esi, 24
         call    id_new
         call    many_begin
+        call    seat_named
         RESTORE r12
         ret
 .one_stop:                              ; rax, rdx = text -> rdx = LS with only this in it
@@ -2452,13 +2467,17 @@ reply_request:                          ; rax = what makes tokens of the request
         SAVE    r12, r13, r14
         mov     r12, rax
         mov     r13d, esi
+        call    tape_begin
         call    seat_take
 .seat:
         mov     [rbx+CN.seat], rax
+        cmp     qword [rbx+CN.tape], 0
+        jne     .wanted
         mov     rdi, [rbx+CN.sock]
         call    plat_gone               ; perhaps nobody waits for it any more
         test    eax, eax
         jnz     .leave
+.wanted:
         mov     [rq_conn], rbx
         mov     [rq_kind], r13d
         lea     rdi, [rbx+CN.arena]
@@ -2492,6 +2511,8 @@ reply_request:                          ; rax = what makes tokens of the request
         mov     qword [rq_token_at], 0
         mov     qword [pb_rows], 0
         mov     dword [pb_told], 0
+        mov     qword [ids_list], 0
+        mov     dword [ids_told], 0
         mov     ecx, [rq_budget]
         mov     [rp_budget], ecx
         mov     rax, [rq_text]
@@ -2691,14 +2712,17 @@ put_text_end:                           ; behind the text of a piece for /v1/com
         jmp     put_frame
 
 check_gone:                             ; when nobody listens any more, the reply ends
-        cmp     dword [rbx+CN.gone], 0
-        jne     .stop
+        call    nobody_wants
+        test    eax, eax
+        jnz     .stop
         mov     rax, [rbx+CN.many]
         test    rax, rax
         jz      .look
         cmp     dword [rax+MN.stop], 0
         jne     .gone
 .look:
+        cmp     qword [rbx+CN.tape], 0
+        jne     .ret
         mov     rdi, [rbx+CN.sock]
         call    plat_gone
         test    eax, eax
@@ -2845,7 +2869,8 @@ reply_piece:                            ; rdi = text, esi = bytes, edx = 1: thou
         mov     rsi, r13
         mov     rdx, r12
         call    put_text
-        PUT     ',"tokens":[],"stop":false,"id_slot":'
+        call    put_ids
+        PUT     ',"stop":false,"id_slot":'
         call    region_number
         mov     edi, eax
         call    put_int
@@ -3012,8 +3037,9 @@ put_reason:                             ; why the reply is over
         ret
 
 reply_finish:                           ; the end of a stream, or the whole answer
-        cmp     dword [rbx+CN.gone], 0
-        jne     .ret
+        call    nobody_wants
+        test    eax, eax
+        jnz     .ret
         cmp     dword [rq_kind], RK_MESSAGES
         jae     blocks_finish
         cmp     dword [rq_kind], RK_OWN
@@ -3148,7 +3174,8 @@ reply_finish:                           ; the end of a stream, or the whole answ
         lea     rdx, [no_answer]
 .own_text:
         call    put_grown
-        PUT     ',"tokens":[],"id_slot":'
+        call    put_ids
+        PUT     ',"id_slot":'
         call    region_number
         mov     edi, eax
         call    put_int

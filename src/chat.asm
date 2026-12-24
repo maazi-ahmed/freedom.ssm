@@ -1899,6 +1899,12 @@ thoughts_limit:
         jb      .give
         cmp     dword [rp_state], RP_THINK
         jne     .none
+        mov     rcx, [seat_now]
+        test    rcx, rcx
+        jz      .budget
+        cmp     dword [rcx+SEAT.force], 0
+        jne     .close
+.budget:
         mov     ecx, [rp_budget]
         test    ecx, ecx
         js      .none
