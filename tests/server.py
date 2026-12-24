@@ -1448,13 +1448,14 @@ def tapes():
         # the thoughts end when somebody says so
         long = {**body, 'model': 'thinks'}
         for allowed in (True, False):
-            c, r, first = begin('/v1/chat/completions', {**long, 'reasoning_control': allowed, 'max_tokens': 3000 if allowed else 300}, wait=9)
+            # long enough that it is still being written when the order arrives, also on a busy computer
+            c, r, first = begin('/v1/chat/completions', {**long, 'reasoning_control': allowed, 'max_tokens': 14000}, wait=9)
             name = json.loads(first.split(b'\n\n')[0][6:])['id']
             a = s.post('/v1/chat/completions/control', id=name, action='reasoning_end')[1]
             check('an order for a reply', a == {'success': True} if allowed else a == {'success': False, 'message': 'reasoning control not enabled for this completion'}, a)
             e = [json.loads(x[6:]) for x in (first + r.read()).split(b'\n\n') if x.startswith(b'data: {')]
             thoughts, answer = (sum(bool(x['choices'][0]['delta'].get(k)) for x in e) for k in ('reasoning_content', 'content'))
-            check('... is followed', answer > 100 and thoughts < 2500 if allowed else thoughts > 200 and not answer, (thoughts, answer))
+            check('... is followed', answer > 100 and thoughts < 12000 if allowed else thoughts > 200 and not answer, (thoughts, answer))
         a = s.post('/v1/chat/completions/control', id=name, action='reasoning_end')[1]
         check('... is too late', a == {'success': False, 'message': 'no active completion for this id'}, a)
         for more, what in (({}, 'missing completion id'), ({'id': 'x', 'action': 'dance'}, 'unknown control action')):
