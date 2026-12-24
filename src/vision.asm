@@ -99,6 +99,9 @@ vs_name         resb 128
 vq              resq VIS_ARGS           ; the pictures of the text that is being made into tokens
 vq_n            resd 1
 opt_image_urls  resd 1                  ; --image-urls: pictures may be fetched from addresses
+vs_wait         resd 1                  ; in the chat window: pictures, the last of vq, for the next message
+vs_sent         resd 1                  ;   and those that went with the last one
+vs_line         resb 65536 + (VIS_ARGS + 1) * 16   ; a message with their marks, or the name of a file
 vs_only         resd 1                  ; what vis_marks was asked for
 vs_marked       resd 1                  ; pictures that it met without reading them
 vs_dumped       resd 1
@@ -2152,6 +2155,164 @@ vis_left_out:
         mov     eax, [vs_tokens]
         add     eax, 2                  ; the marks of its beginning and its end
         imul    eax, [vs_marked]
+        ret
+
+; ---- the chat window: /image FILE, and the picture goes with the next message --
+
+vis_chat_begin:                         ; the pictures of --image wait for the first one
+        mov     eax, [vq_n]
+        mov     [vs_wait], eax
+        cmp     dword [vs_on], 0
+        je      .ret
+        call    log_on
+        PRINT   "/image FILE shows a picture with the next message.", 10
+.ret:
+        ret
+
+vis_chat_new:                           ; another conversation
+        mov     dword [vq_n], 0
+        mov     dword [vs_wait], 0
+        ret
+
+vis_chat_forget:                        ; the message was not answered: its pictures wait again
+        mov     eax, [vs_sent]
+        add     [vs_wait], eax
+        mov     dword [vs_sent], 0
+        ret
+
+; rdx = a line that was written, esi = its bytes -> ZF set: it was "/image FILE", and is done with
+vis_chat_command:
+        cmp     esi, 6
+        jb      .no
+        cmp     dword [rdx], '/ima'
+        jne     .no
+        cmp     word [rdx+4], 'ge'
+        jne     .no
+        cmp     esi, 6
+        je      .empty
+        cmp     byte [rdx+6], ' '
+        jne     .no
+        SAVE    rbx, r12, r13
+        lea     r12, [rdx+7]
+        lea     r13d, [rsi-7]
+.space:
+        test    r13d, r13d
+        jz      .nameless
+        cmp     byte [r12], ' '
+        jne     .named
+        inc     r12
+        dec     r13d
+        jmp     .space
+.named:
+        cmp     r13d, 2                 ; a name in quotes, as it is dragged into the window
+        jb      .copy
+        mov     al, [r12]
+        cmp     al, '"'
+        je      .quoted
+        cmp     al, "'"
+        jne     .copy
+.quoted:
+        cmp     [r12+r13-1], al
+        jne     .copy
+        inc     r12
+        sub     r13d, 2
+.copy:
+        lea     rdi, [vs_line]
+        mov     rsi, r12
+        mov     ecx, r13d
+        rep     movsb
+        mov     byte [rdi], 0
+        call    log_on
+        cmp     dword [vs_on], 0
+        je      .blind
+        cmp     dword [vq_n], VIS_ARGS
+        jae     .many
+        lea     rdi, [vs_line]
+        call    plat_map_file
+        test    rax, rax
+        jz      .cannot
+        mov     r12, rax
+        mov     r13, rdx
+        mov     rdi, rax
+        mov     rsi, rdx
+        call    vis_picture
+        mov     rbx, rax
+        push    rdx
+        push    rdx
+        mov     rdi, r12
+        mov     rsi, r13
+        call    plat_unmap
+        pop     rdi
+        pop     rdi                     ; what is wrong with it
+        test    rbx, rbx
+        jz      .wrong
+        mov     ecx, [vq_n]
+        lea     rdx, [vq]
+        mov     [rdx+rcx*8], rbx
+        inc     dword [vq_n]
+        inc     dword [vs_wait]
+        call    log_on
+        PRINT   "The picture goes with the next message.", 10
+        jmp     .done
+.wrong:
+        mov     r12, rdi
+        call    log_on
+        PRINT   "Not read: "
+        mov     rdi, r12
+        call    out_z
+        PRINT   10
+        jmp     .done
+.cannot:
+        PRINT   "That file cannot be opened.", 10
+        jmp     .done
+.many:
+        PRINT   "A conversation takes 16 pictures at the most; /new starts over.", 10
+        jmp     .done
+.blind:
+        PRINT   "This program reads no pictures: it was started without --mmproj.", 10
+        jmp     .done
+.nameless:
+        call    log_on
+        PRINT   "Write the name of a file behind /image.", 10
+.done:
+        RESTORE rbx, r12, r13
+        xor     eax, eax
+        ret
+.empty:
+        call    log_on
+        PRINT   "Write the name of a file behind /image.", 10
+        xor     eax, eax
+        ret
+.no:
+        or      eax, 1
+        ret
+
+; rsi, rdx = a message -> the same with a mark in front for every picture that waits
+vis_chat_say:
+        mov     eax, [vs_wait]
+        mov     [vs_sent], eax
+        mov     dword [vs_wait], 0
+        test    eax, eax
+        jz      .ret
+        mov     r8, rsi
+        shr     r8, 32                  ; bytes of the message
+        mov     r9, rdx
+        lea     rdi, [vs_line]
+.mark:
+        lea     rsi, [vs_mark]
+        mov     ecx, VIS_MARK
+        rep     movsb
+        dec     eax
+        jnz     .mark
+        mov     rsi, r9
+        mov     rcx, r8
+        rep     movsb
+        lea     rdx, [vs_line]
+        sub     rdi, rdx
+        mov     rsi, rdi
+        shl     rsi, 32
+        or      rsi, V_STR
+.ret:
         ret
 
 ; turn_add with pictures: rdi = text, esi = bytes, edx = flags

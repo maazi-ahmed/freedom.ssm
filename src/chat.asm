@@ -3565,6 +3565,7 @@ chat:
         call    log_on
         PRINT   10, "Write a message and press Enter.  /new starts over, /exit ends, Ctrl+C stops a reply.", 10
         call    talk_new
+        call    vis_chat_begin
 .next:
         call    log_on
         PRINT   10, "> "
@@ -3602,8 +3603,13 @@ chat:
         LSTR    rdx, ecx, "/bye"
         call    .is
         je      .end
+        mov     rdx, r12
+        mov     esi, r13d
+        call    vis_chat_command
+        je      .next
         mov     rsi, rbx
         mov     rdx, r12
+        call    vis_chat_say
         LSTR    rdi, ecx, "user"
         call    talk_add
         call    talk_run
@@ -3614,9 +3620,11 @@ chat:
 .forget:                                ; the message was not answered
         mov     rax, [talk_list]
         dec     dword [rax+LS.n]
+        call    vis_chat_forget
         jmp     .next
 .new:
         call    talk_new
+        call    vis_chat_new
         call    log_on
         PRINT   "A new conversation.", 10
         jmp     .next
