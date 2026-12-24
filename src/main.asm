@@ -17,6 +17,7 @@
 %include "defs.inc"
 %include "slots.inc"
 %include "parts.inc"
+%include "gpu.inc"
 %ifdef LINUX
 %include "elf64.inc"
         SOURCE  "linux.asm"
@@ -97,6 +98,11 @@
         SOURCE  "server.asm"
         SOURCE  "apis.asm"
         SOURCE  "embed.asm"
+        SOURCE  "vulkan.asm"
+        SOURCE  "spirv.asm"
+        SOURCE  "shaders.asm"
+        SOURCE  "offload.asm"
+        SOURCE  "devices.asm"
         SOURCE  "meters.asm"
         SOURCE  "infill.asm"
         SOURCE  "keep.asm"
@@ -104,7 +110,6 @@
         SOURCE  "seats.asm"
         SOURCE  "many.asm"
         SOURCE  "tape.asm"
-        SOURCE  "gpu.asm"
         SOURCE  "command.asm"
 
 TOKENS_MAX      equ CTX_MAX
@@ -168,6 +173,7 @@ start:
 show_model:                             ; a line about it, not mixed with the replies
         call    log_on
         call    model_describe
+        call    gpu_say
         jmp     log_off
 
 ; ---- running the model -----------------------------------------------
@@ -654,6 +660,7 @@ bench:
         call    log_on
         PRINT   "[per token read:    "
         call    bench_show
+        call    times_show
         xor     r12d, r12d
         xor     r13d, r13d              ; all together
 .write:
@@ -677,6 +684,7 @@ bench:
         call    log_on
         PRINT   "[per token written: "
         call    bench_show
+        call    times_show
         call    show_speed
         xor     edi, edi
         jmp     plat_exit

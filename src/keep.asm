@@ -109,6 +109,10 @@ keep_shape:                             ; -> rax = the checksum for KI.shape, rd
         MIX     [rbx+LY.block]
         MIX     [rbx+LY.ratio]
         MIX     [rbx+LY.window]
+        cmp     dword [rbx+LY.dev], 0   ; (other numbers of 16 bits)
+        je      .known
+        MIX     1
+.known:
         add     rbx, LY_size
         dec     ecx
         jnz     .layer
@@ -187,6 +191,11 @@ keep_walk:
         jbe     .cells
         mov     r12d, [rbx+LY.ring]     ;   else all of it counts
 .cells:
+        cmp     dword [rbx+LY.dev], 0
+        je      .here
+        call    keep_device
+        jmp     .next
+.here:
         mov     rsi, [rbx+LY.kcache]
         mov     eax, [rbx+LY.kcell]
         call    keep_heads

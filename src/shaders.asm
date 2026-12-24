@@ -1,0 +1,1610 @@
+; ======================================================================
+; shaders.asm - the programs for graphics processors, in the language of
+;               gpu.inc
+; ======================================================================
+
+section .rdata
+
+; J numbers that count while a program is made
+kr              equ 32                  ; row,
+kc              equ 33                  ;   column,
+kw              equ 34                  ;   weight
+ks              equ 35                  ; the sum of a row and a column
+kx              equ 36                  ; a number of x
+
+; ---- matrices with vectors ------------------------------------------------
+; out[column][row] = sum of w[row][k] * x[column][k]
+;
+; An invocation works on J(2) rows and J(3) columns at once.  J(4) = 0: on
+; whole rows; 1: the invocations of a group share the rows among them and
+; add up what they have, for a few columns.  J(6) = bytes that places in x are multiples of.  The weights come in "items",
+; how many of them each has depends on their kind; part 0 adds one item to
+; the sums.  The third dimension with J(5) = 1: the experts that a token asks.
+
+        GPROG   sh_mul, 4, 10           ; PTR: weights, x, out, choice of experts
+%define mu_rows     PAR(0)
+%define mu_row      PAR(1)              ; words from one row to the next,
+%define mu_x        PAR(2)              ; floats from one column to the next: of x,
+%define mu_out      PAR(3)              ;   of the results
+%define mu_items    PAR(4)              ; items of a row
+%define mu_cols     PAR(5)
+%define mu_zw       PAR(6)              ; from one expert to the next: words of the weights,
+%define mu_zx       PAR(7)              ;   x,
+%define mu_zo       PAR(8)              ;   results
+%define mu_choice   PAR(9)              ; numbers of a column in the choice of experts
+        GREG    %$s, 32                  ; sums
+        GREG    %$wb, 8                  ; where the rows begin,
+        GREG    %$xb, 8                  ;   and the columns
+        GREG    %$i
+        GREG    %$r0
+        GREG    %$c0
+        GREG    %$t
+        GREG    %$u
+        GREG    %$v
+        GREG    %$zw
+        GREG    %$zx
+        GREG    %$zo
+        GREG    %$ok
+        GREG    %$k
+        GREG    %$x, 64                  ; for the parts
+        GREG    %$q, 64
+        GREG    %$d, 8
+        GREG    %$m, 8
+        GREG    %$e, 8
+        GREG    %$n, 8
+        GREG    %$b, 8
+        GREG    %$sx, 16
+        GREG    %$y, 16
+        GREG    %$o
+        GREG    %$w, 128
+        GREG    %$da, 8                  ; scales of steps 0-3 and of 4-7
+        GREG    %$db, 8
+        GREG    %$ea, 8
+        GREG    %$eb, 8
+        GREG    %$ma, 8
+        GREG    %$mb, 8
+        GREG    %$na, 8
+        GREG    %$nb, 8
+        jwhen   J(4), EQ, I(1)
+        gmul    %$r0, GROUP_X, J(2)
+        jelse
+        gmul    %$r0, SELF_X, J(2)
+        jfi
+        gmul    %$c0, SELF_Y, J(3)
+        gcmp    LT, %$ok, %$r0, mu_rows
+        gif     %$ok
+        gmul    %$zx, SELF_Z, mu_zx
+        gmul    %$zo, SELF_Z, mu_zo
+        jwhen   J(5), EQ, I(1)
+        gmad    %$t, %$c0, mu_choice, SELF_Z
+        gld     %$t, PTR(3), %$t
+        gmul    %$zw, %$t, mu_zw
+        jelse
+        gmov    %$zw, I(0)
+        jfi
+        jrep    kr, J(2)
+        gadd    %$t, %$r0, J(kr)
+        gsub    %$u, mu_rows, I(1)
+        gbin    MIN, %$t, %$t, %$u
+        gmad    R(%$wb, kr, 1), %$t, mu_row, %$zw
+        jend
+        jrep    kc, J(3)
+        gadd    %$t, %$c0, J(kc)
+        gsub    %$u, mu_cols, I(1)
+        gbin    MIN, %$t, %$t, %$u
+        gmad    R(%$xb, kc, 1), %$t, mu_x, %$zx
+        jend
+        gfloat  %$v, 0.0
+        jset    ks, J(2), J(3), I(0)
+        jrep    kx, J(ks)
+        gvar    R(%$s, kx, 1), %$v
+        jend
+        jwhen   J(4), EQ, I(1)
+        gvar    %$i, IN_X
+        jelse
+        gvar    %$i, I(0)
+        jfi
+        gloop
+        gcmp    GE, %$t, %$i, mu_items
+        gbreakif %$t
+        guse    I(0)
+        jwhen   J(4), EQ, I(1)
+        gadd    %$i, %$i, J(0)
+        jelse
+        gadd    %$i, %$i, I(1)
+        jfi
+        gendloop
+        jset    ks, J(2), J(3), I(0)    ; (the parts count with it)
+        jwhen   J(4), EQ, I(1)          ; add up: in the subgroup, then in the group
+        jrep    kx, J(ks)
+        gun     SGADD, %$t, R(%$s, kx, 1)
+        gmad    %$u, SUB_N, J(ks), J(kx)
+        gsst    %$u, %$t
+        jend
+        gbarrier
+        gcmp    EQ, %$t, IN_X, I(0)
+        gif     %$t
+        jrep    kx, J(ks)
+        gvar    %$k, I(1)
+        gsld    %$t, J(kx)
+        gmov    R(%$s, kx, 1), %$t
+        gloop
+        gcmp    GE, %$t, %$k, SUB_MANY
+        gbreakif %$t
+        gmad    %$t, %$k, J(ks), J(kx)
+        gsld    %$t, %$t
+        gadd    R(%$s, kx, 1), R(%$s, kx, 1), %$t
+        gadd    %$k, %$k, I(1)
+        gendloop
+        jend
+        jfi
+        jrep    kr, J(2)
+        gadd    %$t, %$r0, J(kr)
+        gcmp    LT, %$ok, %$t, mu_rows
+        gif     %$ok
+        gadd    %$u, %$zo, %$t
+        jrep    kc, J(3)
+        gadd    %$v, %$c0, J(kc)
+        gcmp    LT, %$ok, %$v, mu_cols
+        gif     %$ok
+        gmad    %$v, %$v, mu_out, %$u
+        jset    ks, J(kr), J(3), J(kc)
+        gst     PTR(2), %$v, R(%$s, ks, 1)
+        gendif
+        jend
+        gendif
+        jend
+        jwhen   J(4), EQ, I(1)
+        gendif
+        jfi
+        gendif
+        GEND
+
+; Every part: %$i = the item, %$wb = first words of the rows, %$xb = first floats of the columns; adds to %$s.
+
+%macro ADD_SUM 1                        ; to the sum of row kr and column kc
+        jset    ks, J(kr), J(3), J(kc)
+        gadd    R(%$s, ks, 1), R(%$s, ks, 1), %1
+%endmacro
+
+part_f32:                               ; an item is 4 weights
+        gshl    %$t, %$i, I(2)
+        jrep    kc, J(3)
+        gadd    %$u, R(%$xb, kc, 1), %$t
+        jset    kx, J(kc), I(4), I(0)
+        gldf4   R(%$x, kx, 1), PTR(1), %$u, J(6)
+        jend
+        jrep    kr, J(2)
+        gadd    %$u, R(%$wb, kr, 1), %$t
+        gldf4   %$q, PTR(0), %$u, I(4)
+        jrep    kc, J(3)
+        gfloat  %$v, 0.0
+        jrep    kw, I(4)
+        jset    kx, J(kc), I(4), J(kw)
+        gmad    %$v, R(%$q, kw, 1), R(%$x, kx, 1), %$v
+        jend
+        ADD_SUM %$v
+        jend
+        jend
+        gret
+
+%macro PART_HALVES 1                    ; F16 (0) and BF16 (1): an item is 4 weights
+        gshl    %$t, %$i, I(2)
+        gshl    %$n, %$i, I(1)
+        jrep    kc, J(3)
+        gadd    %$u, R(%$xb, kc, 1), %$t
+        jset    kx, J(kc), I(4), I(0)
+        gldf4   R(%$x, kx, 1), PTR(1), %$u, J(6)
+        jend
+        jrep    kr, J(2)
+        gadd    %$u, R(%$wb, kr, 1), %$n
+        jrep    kw, I(2)
+        gadd    %$v, %$u, J(kw)
+        gld     %$v, PTR(0), %$v
+        jset    kx, J(kw), I(2), I(1)
+  %if %1
+        gshl    %$y, %$v, I(16)
+        gun     ASF, R(%$q, kw, 2), %$y
+        gshr    %$y, %$v, I(16)
+        gshl    %$y, %$y, I(16)
+        gun     ASF, R(%$q, kx, 1), %$y
+  %else
+        gun     HALF, R(%$q, kw, 2), %$v
+        gun     HALFHI, R(%$q, kx, 1), %$v
+  %endif
+        jend
+        jrep    kc, J(3)
+        gfloat  %$v, 0.0
+        jrep    kw, I(4)
+        jset    kx, J(kc), I(4), J(kw)
+        gmad    %$v, R(%$q, kw, 1), R(%$x, kx, 1), %$v
+        jend
+        ADD_SUM %$v
+        jend
+        jend
+        gret
+%endmacro
+part_f16:
+        PART_HALVES 0
+part_bf16:
+        PART_HALVES 1
+
+; The 64 x of an item come in 8 steps of twice four: step %$k + J(kj), %$k = 0 or 4; %$t = item * 64.
+; %$x[c*8 + 0..7], and their sums %$sx[c*2 + 0..1]
+kj              equ 39
+%macro LOAD_X8 0
+        gmad    %$u, %$k, I(4), %$t
+        jset    38, J(kj), I(4), I(0)
+        gadd    %$u, %$u, J(38)
+        jrep    kc, J(3)
+        gadd    %$v, R(%$xb, kc, 1), %$u
+        jset    kx, J(kc), I(8), I(0)
+        gldf4   R(%$x, kx, 1), PTR(1), %$v, J(6)
+        gadd    %$v, %$v, I(32)
+        jset    kx, J(kx), I(1), I(4)
+        gldf4   R(%$x, kx, 1), PTR(1), %$v, J(6)
+        jend
+%endmacro
+%macro SUM_X8 0
+        jrep    kc, J(3)
+        jrep    kw, I(2)
+        jset    kx, J(kc), I(2), J(kw)
+        jset    ks, J(kx), I(4), I(0)
+        gmov    %$v, R(%$x, ks, 1)
+        jrep    37, I(3)
+        jset    38, J(ks), I(1), J(37)
+        jset    38, J(38), I(1), I(1)
+        gadd    %$v, %$v, R(%$x, 38, 1)
+        jend
+        gmov    R(%$sx, kx, 1), %$v
+        jend
+        jend
+%endmacro
+
+; the sums of row kr: %$q[0..7] = weights as floats, value = %$d * q - %$m for the first four, %$e and %$n for the others
+%macro ADD_X8 1                         ; 1 = there is something to subtract
+        jrep    kc, J(3)
+        gfloat  %$y, 0.0
+        gfloat  %$y+1, 0.0
+        jrep    kw, I(4)
+        jset    kx, J(kc), I(8), J(kw)
+        gmad    %$y, R(%$q, kw, 1), R(%$x, kx, 1), %$y
+        jset    kx, J(kx), I(1), I(4)
+        jset    38, J(kw), I(1), I(4)
+        gmad    %$y+1, R(%$q, 38, 1), R(%$x, kx, 1), %$y+1
+        jend
+        gmul    %$y, %$y, R(%$d, kr, 1)
+        gmad    %$y, %$y+1, R(%$e, kr, 1), %$y
+  %if %1
+        jset    kx, J(kc), I(2), I(0)
+        gmul    %$y+1, R(%$sx, kx, 1), R(%$m, kr, 1)
+        jset    kx, J(kc), I(2), I(1)
+        gmad    %$y+1, R(%$sx, kx, 1), R(%$n, kr, 1), %$y+1
+        gsub    %$y, %$y, %$y+1
+  %endif
+        ADD_SUM %$y
+        jend
+%endmacro
+
+; Q4_K, Q5_K: blocks of 256 weights begin with two floats of 16 bits and 8 + 8 numbers of 6 bits.  An item is a
+; quarter of a block.  %1 = words of a block
+%macro BLOCK_SCALES 1
+        gshr    %$t, %$i, I(2)
+        gand    %$k, %$i, I(3)
+        gmul    %$t, %$t, I(%1)
+        jrep    kr, J(2)
+        gadd    %$u, R(%$wb, kr, 1), %$t
+        gmov    R(%$b, kr, 1), %$u
+        gld     %$y, PTR(0), %$u
+        gadd    %$v, %$u, I(1)
+        gld     %$y+1, PTR(0), %$v
+        gadd    %$v, %$u, I(2)
+        gld     %$y+2, PTR(0), %$v
+        gadd    %$v, %$u, I(3)
+        gld     %$y+3, PTR(0), %$v
+        gint    %$y+4, 0x3F3F3F3F
+        gand    %$y+5, %$y+1, %$y+4        ; scales of the first half,
+        gand    %$y+6, %$y+2, %$y+4        ;   and what is subtracted
+        gint    %$y+4, 0x0F0F0F0F
+        gint    %$y+7, 0x30303030
+        gand    %$y+8, %$y+3, %$y+4        ; of the second half
+        gshr    %$y+9, %$y+1, I(2)
+        gand    %$y+9, %$y+9, %$y+7
+        gor     %$y+8, %$y+8, %$y+9
+        gshr    %$y+10, %$y+3, I(4)
+        gand    %$y+10, %$y+10, %$y+4
+        gshr    %$y+9, %$y+2, I(2)
+        gand    %$y+9, %$y+9, %$y+7
+        gor     %$y+10, %$y+10, %$y+9
+        gcmp    LT, %$ok, %$k, I(2)
+        gsel    %$y+5, %$ok, %$y+5, %$y+8
+        gsel    %$y+6, %$ok, %$y+6, %$y+10
+        gand    %$y+7, %$k, I(1)
+        gshl    %$y+7, %$y+7, I(4)
+        gun     HALF, %$y+11, %$y
+        gun     HALFHI, %$y+12, %$y
+        gubits  %$y+8, %$y+5, %$y+7, I(8)
+        gun     UTOF, %$y+8, %$y+8
+        gmul    R(%$d, kr, 1), %$y+8, %$y+11
+        gubits  %$y+8, %$y+6, %$y+7, I(8)
+        gun     UTOF, %$y+8, %$y+8
+        gmul    R(%$m, kr, 1), %$y+8, %$y+12
+        gadd    %$y+7, %$y+7, I(8)
+        gubits  %$y+8, %$y+5, %$y+7, I(8)
+        gun     UTOF, %$y+8, %$y+8
+        gmul    R(%$e, kr, 1), %$y+8, %$y+11
+        gubits  %$y+8, %$y+6, %$y+7, I(8)
+        gun     UTOF, %$y+8, %$y+8
+        gmul    R(%$n, kr, 1), %$y+8, %$y+12
+        jend
+%endmacro
+
+; The other kinds: an item is 64 weights as well, and a step takes four from its first half (their bytes in %$y) and
+; four from its second (in %$y+1).
+%macro STEPS 0
+        gshl    %$t, %$i, I(6)
+        gvar    %$k, I(0)
+        gloop
+        gcmp    GE, %$ok, %$k, I(8)
+        gbreakif %$ok
+%endmacro
+%macro STEP 0-1                         ; after what is done once for four steps.  1 = the sums of x are needed
+        jrep    kj, I(4)
+        LOAD_X8
+  %if %0
+        SUM_X8
+  %endif
+        jrep    kr, J(2)
+%endmacro
+%macro STEPS_END 0
+        jend
+        jend
+        gadd    %$k, %$k, I(4)
+        gendloop
+        gret
+%endmacro
+%macro FOUR 2                           ; words %2.. of the block of row kr go to %$w[row*16 + %1..]
+        gadd    %$v, R(%$b, kr, 1), %2
+        jset    kx, J(kr), I(16), I(%1)
+        gld4    R(%$w, kx, 1), PTR(0), %$v, I(4)
+%endmacro
+%macro TAKE 2                           ; %1 = number %2 + step of them
+        jset    kx, J(kr), I(16), J(kj)
+        jset    kx, J(kx), I(1), I(%2)
+        gmov    %1, R(%$w, kx, 1)
+%endmacro
+%macro BYTES 1                          ; to floats %$q[0..7]; 1 = they have signs
+        jrep    kw, I(4)
+        jset    kx, J(kw), I(8), I(0)
+        jset    38, J(kw), I(1), I(4)
+  %if %1
+        gsbits  %$v, %$y, J(kx), I(8)
+        gun     ITOF, R(%$q, kw, 1), %$v
+        gsbits  %$v, %$y+1, J(kx), I(8)
+        gun     ITOF, R(%$q, 38, 1), %$v
+  %else
+        gubits  %$v, %$y, J(kx), I(8)
+        gun     UTOF, R(%$q, kw, 1), %$v
+        gubits  %$v, %$y+1, J(kx), I(8)
+        gun     UTOF, R(%$q, 38, 1), %$v
+  %endif
+        jend
+%endmacro
+%macro BLOCK_WORD 2                           ; word %2 of the block of row kr
+        gadd    %$v, R(%$b, kr, 1), %2
+        gld     %1, PTR(0), %$v
+%endmacro
+%macro BLOCK_AT 1                       ; items that are blocks of %1 words
+        gmul    %$t, %$i, I(%1)
+        jrep    kr, J(2)
+        gadd    %$u, R(%$wb, kr, 1), %$t
+        gmov    R(%$b, kr, 1), %$u
+%endmacro
+%macro QUARTER_AT 1                     ; items that are quarters of blocks of %1 words: %$zx = which one
+        gand    %$zx, %$i, I(3)
+        gshr    %$t, %$i, I(2)
+        gmul    %$t, %$t, I(%1)
+        jrep    kr, J(2)
+        gadd    %$u, R(%$wb, kr, 1), %$t
+        gmov    R(%$b, kr, 1), %$u
+%endmacro
+%macro SCALES16 0                       ; a scale for every 16 weights: which ones hold for this step
+        gcmp    LT, %$ok, %$k, I(4)
+        gsel    R(%$d, kr, 1), %$ok, R(%$da, kr, 1), R(%$db, kr, 1)
+        gsel    R(%$e, kr, 1), %$ok, R(%$ea, kr, 1), R(%$eb, kr, 1)
+%endmacro
+%macro MINS16 0
+        gsel    R(%$m, kr, 1), %$ok, R(%$ma, kr, 1), R(%$mb, kr, 1)
+        gsel    R(%$n, kr, 1), %$ok, R(%$na, kr, 1), R(%$nb, kr, 1)
+%endmacro
+%macro NIBBLES 0                        ; the bytes of the four weights of the first half, of the second: the steps 0-3
+        TAKE    %$y, 0                  ;   take the lower halves of the bytes of four words, 4-7 the upper ones
+        TAKE    %$y+1, 4
+        gshr    %$y, %$y, %$k
+        gand    %$y, %$y, %$y+15
+        gshr    %$y+1, %$y+1, %$k
+        gand    %$y+1, %$y+1, %$y+15
+%endmacro
+%macro NIBBLES2 0                       ; the same with both in one word
+        TAKE    %$y+2, 0
+        gand    %$y, %$y+2, %$y+15
+        gshr    %$y+1, %$y+2, I(4)
+        gand    %$y+1, %$y+1, %$y+15
+%endmacro
+%macro UPPER 3                          ; more bits for them: %1 = their word, already shifted; %2 = how many for each, of
+        gand    %$y+3, %1, %$y+14       ;   which %$y+14 has the mask; they go to bit %3
+        gshl    %$y+3, %$y+3, I(%3)
+        gor     %$y, %$y, %$y+3
+        gshr    %$y+4, %1, I(%2)
+        gand    %$y+3, %$y+4, %$y+14
+        gshl    %$y+3, %$y+3, I(%3)
+        gor     %$y+1, %$y+1, %$y+3
+%endmacro
+
+part_q4_k:
+        BLOCK_SCALES 36
+        gmad    %$zx, %$k, I(8), I(4)     ; the words of this quarter, in the block
+        gint    %$y+15, 0x0F0F0F0F
+        STEPS
+        gadd    %$o, %$zx, %$k
+        jrep    kr, J(2)
+        FOUR    0, %$o
+        jend
+        STEP    1
+        NIBBLES2
+        BYTES   0
+        ADD_X8  1
+        STEPS_END
+
+part_q5_k:
+        BLOCK_SCALES 44
+        gmad    %$zx, %$k, I(8), I(12)
+        gshl    %$zw, %$k, I(1)           ; which bits of the bytes from word 4 on
+        gint    %$y+15, 0x0F0F0F0F
+        gint    %$y+14, 0x01010101
+        STEPS
+        gadd    %$o, %$zx, %$k
+        gadd    %$y+5, %$k, I(4)
+        jrep    kr, J(2)
+        FOUR    0, %$o
+        FOUR    4, %$y+5
+        jend
+        STEP    1
+        NIBBLES2
+        TAKE    %$y+2, 4
+        gshr    %$y+2, %$y+2, %$zw
+        UPPER   %$y+2, 1, 4
+        BYTES   0
+        ADD_X8  1
+        STEPS_END
+
+; words of a block: 0-31 lower 4 bits, 32-47 upper 2 bits, 48-51 scales, 52 what they are multiplied with
+part_q6_k:
+        QUARTER_AT 53
+        gadd    %$zw, %$zx, I(48)
+        BLOCK_WORD    %$y, %$zw
+        BLOCK_WORD    %$y+1, I(52)
+        gun     HALF, %$y+1, %$y+1
+        gsbits  %$y+2, %$y, I(0), I(8)
+        gun     ITOF, %$y+2, %$y+2
+        gmul    R(%$da, kr, 1), %$y+2, %$y+1
+        gsbits  %$y+2, %$y, I(8), I(8)
+        gun     ITOF, %$y+2, %$y+2
+        gmul    R(%$db, kr, 1), %$y+2, %$y+1
+        gsbits  %$y+2, %$y, I(16), I(8)
+        gun     ITOF, %$y+2, %$y+2
+        gmul    R(%$ea, kr, 1), %$y+2, %$y+1
+        gsbits  %$y+2, %$y, I(24), I(8)
+        gun     ITOF, %$y+2, %$y+2
+        gmul    R(%$eb, kr, 1), %$y+2, %$y+1
+        jend
+        gshr    %$o, %$zx, I(1)
+        gshl    %$o, %$o, I(3)          ; words of the upper bits
+        gand    %$zw, %$zx, I(1)
+        gshl    %$zw, %$zw, I(2)
+        gint    %$y+15, 0x0F0F0F0F
+        gint    %$y+14, 0x03030303
+        gfloat  %$y+13, 32.0
+        gshl    %$zx, %$o, I(1)           ; words of the lower ones
+        STEPS
+        gadd    %$y+4, %$zx, %$k
+        gadd    %$y+5, %$y+4, I(8)
+        gadd    %$y+6, %$o, %$k
+        gadd    %$y+6, %$y+6, I(32)
+        jrep    kr, J(2)
+        SCALES16
+        gmul    R(%$m, kr, 1), R(%$d, kr, 1), %$y+13
+        gmul    R(%$n, kr, 1), R(%$e, kr, 1), %$y+13
+        FOUR    0, %$y+4
+        FOUR    4, %$y+5
+        FOUR    8, %$y+6
+        jend
+        STEP    1
+        TAKE    %$y, 0
+        TAKE    %$y+1, 4
+        TAKE    %$y+2, 8
+        gshr    %$y, %$y, %$zw
+        gand    %$y, %$y, %$y+15
+        gshr    %$y+1, %$y+1, %$zw
+        gand    %$y+1, %$y+1, %$y+15
+        gshr    %$y+2, %$y+2, %$zw
+        UPPER   %$y+2, 2, 4
+        BYTES   0
+        ADD_X8  1
+        STEPS_END
+
+; words of a block: 0-7 upper bit, 8-23 lower 2 bits, 24-26 scales, 27 what they are multiplied with
+part_q3_k:
+        QUARTER_AT 28
+        gint    %$y+15, 0x0F0F0F0F
+        gint    %$y+14, 0x03030303
+        gand    %$zw, %$zx, I(1)
+        gadd    %$zw, %$zw, I(24)
+        BLOCK_WORD    %$y, %$zw
+        gshr    %$zw, %$zx, I(1)
+        gshl    %$zw, %$zw, I(2)
+        gshr    %$y, %$y, %$zw
+        gand    %$y, %$y, %$y+15
+        BLOCK_WORD    %$y+1, I(26)
+        gshl    %$zw, %$zx, I(1)
+        gshr    %$y+1, %$y+1, %$zw
+        gand    %$y+1, %$y+1, %$y+14
+        gshl    %$y+1, %$y+1, I(4)
+        gor     %$y, %$y, %$y+1
+        BLOCK_WORD    %$y+1, I(27)
+        gun     HALF, %$y+1, %$y+1
+  %assign Q3 0
+  %rep 4
+        gubits  %$y+2+Q3, %$y, I(Q3*8), I(8)
+        gsub    %$y+2+Q3, %$y+2+Q3, I(32)
+        gun     ITOF, %$y+2+Q3, %$y+2+Q3
+    %assign Q3 Q3+1
+  %endrep
+        gmul    R(%$da, kr, 1), %$y+2, %$y+1
+        gmul    R(%$db, kr, 1), %$y+3, %$y+1
+        gmul    R(%$ea, kr, 1), %$y+4, %$y+1
+        gmul    R(%$eb, kr, 1), %$y+5, %$y+1
+        jend
+        gshl    %$o, %$zx, I(1)          ; which of the upper bits
+        gand    %$zw, %$zx, I(1)
+        gshl    %$zw, %$zw, I(2)          ;   and of the lower ones,
+        gshr    %$zx, %$zx, I(1)
+        gmad    %$zx, %$zx, I(8), I(8)    ;   in which words
+        gint    %$y+14, 0x01010101
+        gfloat  %$y+12, 4.0
+        STEPS
+        gadd    %$y+4, %$zx, %$k
+        jrep    kr, J(2)
+        SCALES16
+        gmul    R(%$m, kr, 1), R(%$d, kr, 1), %$y+12
+        gmul    R(%$n, kr, 1), R(%$e, kr, 1), %$y+12
+        FOUR    0, %$y+4
+        FOUR    4, %$k
+        jend
+        gint    %$y+11, 0x03030303
+        STEP    1
+        TAKE    %$y+2, 0
+        gshr    %$y+2, %$y+2, %$zw
+        gand    %$y, %$y+2, %$y+11
+        gshr    %$y+2, %$y+2, I(2)
+        gand    %$y+1, %$y+2, %$y+11
+        TAKE    %$y+2, 4
+        gshr    %$y+2, %$y+2, %$o
+        UPPER   %$y+2, 1, 2
+        BYTES   0
+        ADD_X8  1
+        STEPS_END
+
+; words of a block: 0-3 scales and what is subtracted, 4-19 weights, 20 the two that those are multiplied with
+part_q2_k:
+        QUARTER_AT 21
+        BLOCK_WORD    %$y, %$zx
+        BLOCK_WORD    %$y+1, I(20)
+        gun     HALF, %$y+2, %$y+1
+        gun     HALFHI, %$y+3, %$y+1
+  %assign Q2 0
+  %rep 4
+        gubits  %$y+4+Q2, %$y, I(Q2*8), I(4)
+        gun     UTOF, %$y+4+Q2, %$y+4+Q2
+        gmul    %$y+4+Q2, %$y+4+Q2, %$y+2
+        gubits  %$y+8+Q2, %$y, I(Q2*8+4), I(4)
+        gun     UTOF, %$y+8+Q2, %$y+8+Q2
+        gmul    %$y+8+Q2, %$y+8+Q2, %$y+3
+    %assign Q2 Q2+1
+  %endrep
+        gmov    R(%$da, kr, 1), %$y+4
+        gmov    R(%$db, kr, 1), %$y+5
+        gmov    R(%$ea, kr, 1), %$y+6
+        gmov    R(%$eb, kr, 1), %$y+7
+        gmov    R(%$ma, kr, 1), %$y+8
+        gmov    R(%$mb, kr, 1), %$y+9
+        gmov    R(%$na, kr, 1), %$y+10
+        gmov    R(%$nb, kr, 1), %$y+11
+        jend
+        gand    %$zw, %$zx, I(1)
+        gshl    %$zw, %$zw, I(2)
+        gshr    %$zx, %$zx, I(1)
+        gmad    %$zx, %$zx, I(8), I(4)
+        gint    %$y+14, 0x03030303
+        STEPS
+        gadd    %$y+4, %$zx, %$k
+        jrep    kr, J(2)
+        SCALES16
+        MINS16
+        FOUR    0, %$y+4
+        jend
+        STEP    1
+        TAKE    %$y+2, 0
+        gshr    %$y+2, %$y+2, %$zw
+        gand    %$y, %$y+2, %$y+14
+        gshr    %$y+2, %$y+2, I(2)
+        gand    %$y+1, %$y+2, %$y+14
+        BYTES   0
+        ADD_X8  1
+        STEPS_END
+
+; Kinds with blocks of 32 weights: two of them are an item.  Word 0 has both scales, then come the weights
+%macro TWO_SCALES 0
+        gld     %$y, PTR(0), %$u
+        gun     HALF, %$y+1, %$y
+        gmov    R(%$d, kr, 1), %$y+1
+        gun     HALFHI, %$y+1, %$y
+        gmov    R(%$e, kr, 1), %$y+1
+%endmacro
+%macro BELOW_ZERO 1                     ; numbers begin at -%1
+        gfloat  %$y+2, %1
+        gmul    R(%$m, kr, 1), R(%$d, kr, 1), %$y+2
+        gmul    R(%$n, kr, 1), R(%$e, kr, 1), %$y+2
+%endmacro
+%macro SCALES_AND_FIRSTS 0              ; word 0: scale of the first and what is added; word 1: the same of the second
+        gld     %$y, PTR(0), %$u
+        gun     HALF, %$y+1, %$y
+        gmov    R(%$d, kr, 1), %$y+1
+        gun     HALFHI, %$y+1, %$y
+        gun     NEG, %$y+1, %$y+1
+        gmov    R(%$m, kr, 1), %$y+1
+        gadd    %$v, %$u, I(1)
+        gld     %$y, PTR(0), %$v
+        gun     HALF, %$y+1, %$y
+        gmov    R(%$e, kr, 1), %$y+1
+        gun     HALFHI, %$y+1, %$y
+        gun     NEG, %$y+1, %$y+1
+        gmov    R(%$n, kr, 1), %$y+1
+%endmacro
+%macro FIFTH_BIT 2                      ; to the bytes of %2, from number %1 of %$w: four bits, from (%$k + step) * 4 on
+        jset    kx, J(kr), I(16), I(%1)
+        jset    38, J(kj), I(4), I(0)
+        gshl    %$v, %$k, I(2)
+        gadd    %$v, %$v, J(38)
+        gshr    %$y+2, R(%$w, kx, 1), %$v
+        gand    %$y+2, %$y+2, I(15)
+        gmul    %$y+2, %$y+2, %$y+13    ; one for each byte
+        gand    %$y+2, %$y+2, %$y+14
+        gshl    %$y+2, %$y+2, I(4)
+        gor     %2, %2, %$y+2
+%endmacro
+%macro ONE 2                            ; word %2 of the block goes to %$w[row*16 + %1]
+        BLOCK_WORD %$y, I(%2)
+        jset    kx, J(kr), I(16), I(%1)
+        gmov    R(%$w, kx, 1), %$y
+%endmacro
+
+part_q8_0:                              ; 1 + 16 words
+        BLOCK_AT 17
+        TWO_SCALES
+        jend
+        STEPS
+        gadd    %$y+4, %$k, I(1)
+        gadd    %$y+5, %$k, I(9)
+        jrep    kr, J(2)
+        FOUR    0, %$y+4
+        FOUR    4, %$y+5
+        jend
+        STEP
+        TAKE    %$y, 0
+        TAKE    %$y+1, 4
+        BYTES   1
+        ADD_X8  0
+        STEPS_END
+
+part_q4_0:                              ; 1 + 8
+        BLOCK_AT 9
+        TWO_SCALES
+        BELOW_ZERO 8.0
+        FOUR    0, I(1)
+        FOUR    4, I(5)
+        jend
+        gint    %$y+15, 0x0F0F0F0F
+        STEPS
+        STEP    1
+        NIBBLES
+        BYTES   0
+        ADD_X8  1
+        STEPS_END
+
+part_q4_1:                              ; 2 + 8
+        BLOCK_AT 10
+        SCALES_AND_FIRSTS
+        FOUR    0, I(2)
+        FOUR    4, I(6)
+        jend
+        gint    %$y+15, 0x0F0F0F0F
+        STEPS
+        STEP    1
+        NIBBLES
+        BYTES   0
+        ADD_X8  1
+        STEPS_END
+
+part_q5_0:                              ; 1 + 5 + 5: the fifth bits, then the others
+        BLOCK_AT 11
+        TWO_SCALES
+        BELOW_ZERO 16.0
+        FOUR    0, I(2)
+        FOUR    4, I(7)
+        ONE     8, 1
+        ONE     9, 6
+        jend
+        gint    %$y+15, 0x0F0F0F0F
+        gint    %$y+14, 0x01010101
+        gint    %$y+13, 0x00204081
+        STEPS
+        STEP    1
+        NIBBLES
+        FIFTH_BIT 8, %$y
+        FIFTH_BIT 9, %$y+1
+        BYTES   0
+        ADD_X8  1
+        STEPS_END
+
+part_q5_1:                              ; 2 + 5 + 5
+        BLOCK_AT 12
+        SCALES_AND_FIRSTS
+        FOUR    0, I(3)
+        FOUR    4, I(8)
+        ONE     8, 2
+        ONE     9, 7
+        jend
+        gint    %$y+15, 0x0F0F0F0F
+        gint    %$y+14, 0x01010101
+        gint    %$y+13, 0x00204081
+        STEPS
+        STEP    1
+        NIBBLES
+        FIFTH_BIT 8, %$y
+        FIFTH_BIT 9, %$y+1
+        BYTES   0
+        ADD_X8  1
+        STEPS_END
+
+; 4 bits that stand for numbers from a table
+%macro IQ4_TABLE 0
+        gint    %$sx, 0xBFAD9881        ; -127 -104 -83 -65
+        gint    %$sx+1, 0xF6EADDCF      ;  -49  -35 -22 -10
+        gint    %$sx+2, 0x26190D01      ;    1   13  25  38
+        gint    %$sx+3, 0x71594535      ;   53   69  89 113
+%endmacro
+%macro IQ4_NUMBERS 0                    ; %$q[0..7] of the bytes
+        jrep    kw, I(4)
+        jset    kx, J(kw), I(8), I(0)
+        jset    38, J(kw), I(1), I(4)
+        gubits  %$v, %$y, J(kx), I(8)
+        IQ4_NUMBER
+        gmov    R(%$q, kw, 1), %$v
+        gubits  %$v, %$y+1, J(kx), I(8)
+        IQ4_NUMBER
+        gmov    R(%$q, 38, 1), %$v
+        jend
+%endmacro
+%macro IQ4_NUMBER 0
+        gand    %$y+4, %$v, I(4)
+        gcmp    EQ, %$ok, %$y+4, I(0)
+        gsel    %$y+5, %$ok, %$sx, %$sx+1
+        gsel    %$y+6, %$ok, %$sx+2, %$sx+3
+        gcmp    LT, %$ok, %$v, I(8)
+        gsel    %$y+5, %$ok, %$y+5, %$y+6
+        gand    %$y+4, %$v, I(3)
+        gshl    %$y+4, %$y+4, I(3)
+        gsbits  %$v, %$y+5, %$y+4, I(8)
+        gun     ITOF, %$v, %$v
+%endmacro
+
+part_iq4_nl:                            ; like Q4_0
+        BLOCK_AT 9
+        TWO_SCALES
+        FOUR    0, I(1)
+        FOUR    4, I(5)
+        jend
+        gint    %$y+15, 0x0F0F0F0F
+        IQ4_TABLE
+        STEPS
+        STEP
+        NIBBLES
+        IQ4_NUMBERS
+        ADD_X8  0
+        STEPS_END
+
+; words of a block: 0 what the scales are multiplied with, and their upper bits; 1 their lower ones; 2-33 weights
+part_iq4_xs:
+        QUARTER_AT 34
+        gld     %$y, PTR(0), %$u
+        gun     HALF, %$y+1, %$y
+        BLOCK_WORD    %$y+2, I(1)
+  %assign IQ 0
+  %rep 2
+        gmad    %$zw, %$zx, I(8), I(IQ*4)
+        gubits  %$y+3+IQ, %$y+2, %$zw, I(4)
+        gmad    %$zw, %$zx, I(4), I(16+IQ*2)
+        gubits  %$y+5, %$y, %$zw, I(2)
+        gshl    %$y+5, %$y+5, I(4)
+        gor     %$y+3+IQ, %$y+3+IQ, %$y+5
+        gsub    %$y+3+IQ, %$y+3+IQ, I(32)
+        gun     ITOF, %$y+3+IQ, %$y+3+IQ
+        gmul    %$y+3+IQ, %$y+3+IQ, %$y+1
+    %assign IQ IQ+1
+  %endrep
+        gmov    R(%$d, kr, 1), %$y+3
+        gmov    R(%$e, kr, 1), %$y+4
+        jend
+        gint    %$y+15, 0x0F0F0F0F
+        gmul    %$zx, %$zx, I(8)
+        IQ4_TABLE
+        gadd    %$o, %$zx, I(2)
+        gadd    %$zx, %$zx, I(6)
+        jrep    kr, J(2)
+        FOUR    0, %$o
+        FOUR    4, %$zx
+        jend
+        STEPS
+        STEP
+        NIBBLES
+        IQ4_NUMBERS
+        ADD_X8  0
+        STEPS_END
+
+%macro MXFP4_NUMBER 0                   ; 0 1 2 3 4 6 8 12 (halves), and the same below zero
+        gand    %$y+4, %$v, I(7)
+        gshl    %$y+4, %$y+4, I(2)
+        gubits  %$y+4, %$y+12, %$y+4, I(4)
+        gun     UTOF, %$y+4, %$y+4
+        gun     NEG, %$y+5, %$y+4
+        gcmp    LT, %$ok, %$v, I(8)
+        gsel    %$v, %$ok, %$y+4, %$y+5
+%endmacro
+part_mxfp4:                             ; 1 + 8; the scales are powers of 2: their exponents, 8 bits each
+        BLOCK_AT 9
+        gld     %$y, PTR(0), %$u
+        gubits  %$y+1, %$y, I(0), I(8)
+        gshl    %$y+1, %$y+1, I(23)
+        gun     ASF, %$y+2, %$y+1
+        gmov    R(%$d, kr, 1), %$y+2
+        gubits  %$y+1, %$y, I(8), I(8)
+        gshl    %$y+1, %$y+1, I(23)
+        gun     ASF, %$y+2, %$y+1
+        gmov    R(%$e, kr, 1), %$y+2
+        FOUR    0, I(1)
+        FOUR    4, I(5)
+        jend
+        gint    %$y+15, 0x0F0F0F0F
+        gint    %$y+12, 0xC8643210
+        STEPS
+        STEP
+        NIBBLES
+        jrep    kw, I(4)
+        jset    kx, J(kw), I(8), I(0)
+        jset    38, J(kw), I(1), I(4)
+        gubits  %$v, %$y, J(kx), I(8)
+        MXFP4_NUMBER
+        gmov    R(%$q, kw, 1), %$v
+        gubits  %$v, %$y+1, J(kx), I(8)
+        MXFP4_NUMBER
+        gmov    R(%$q, 38, 1), %$v
+        jend
+        ADD_X8  0
+        STEPS_END
+
+; ---- numbers of a column one by one ------------------------------------------
+; For each of m times: n numbers of a (every "step") and of b.  J(2) = what is done, J(3) = the activation
+%assign EA 0
+%macro EACH 1-*
+  %rep %0
+EA_%1           equ EA
+    %assign EA EA+1
+    %rotate 1
+  %endrep
+%endmacro
+        EACH    ADD, ADDF, MUL, COPY, SCALE, SHIFT, MULP, ADDP, DIVP, CLAMP, SOFTCAP, ACT, GATE, HEADS, SPREAD
+
+%macro WHEN_IS 1                            ; for the operation J(2)
+        jwhen   J(2), EQ, I(EA_%1)
+%endmacro
+        GPROG   sh_each, 3, 10          ; PTR: a, b, numbers of the plan
+%define ea_n        PAR(0)
+%define ea_m        PAR(1)
+%define ea_step     PAR(2)              ; from one time to the next: in a,
+%define ea_bstep    PAR(3)              ;   in b,
+%define ea_pstep    PAR(4)              ;   in the numbers of the plan
+%define ea_a        PAR(5)              ; from one column to the next
+%define ea_b        PAR(6)
+        GREG    %$t
+        GREG    %$w
+        GREG    %$i
+        GREG    %$p
+        GREG    %$x
+        GREG    %$y
+        GREG    %$f
+        GREG    %$g
+        GREG    %$u
+        GREG    %$v
+        GREG    %$ok
+        gmul    %$t, ea_n, ea_m
+        gcmp    LT, %$ok, SELF_X, %$t
+        gif     %$ok
+        gdiv    %$t, SELF_X, ea_n
+        gmul    %$w, %$t, ea_n
+        gsub    %$w, SELF_X, %$w
+        gmad    %$i, %$t, ea_step, %$w
+        gmad    %$i, SELF_Y, ea_a, %$i
+        gldf    %$x, PTR(0), %$i
+        gun     ASF, %$f, PAR(7)
+        gun     ASF, %$g, PAR(8)
+        ; the other number
+        jwhen   J(4), EQ, I(1)          ;   of a column,
+        gmad    %$p, %$t, ea_bstep, %$w
+        gmad    %$p, SELF_Y, ea_b, %$p
+        gldf    %$y, PTR(1), %$p
+        jfi
+        jwhen   J(4), EQ, I(2)          ;   of the plan
+        gmad    %$p, %$t, ea_pstep, %$w
+        gldf    %$y, PTR(2), %$p
+        jfi
+        jwhen   J(4), EQ, I(3)          ;   of a column, one for each time,
+        gmad    %$p, SELF_Y, ea_b, %$t
+        gldf    %$y, PTR(1), %$p
+        gmul    %$x, %$x, %$y
+        jfi
+        jwhen   J(4), EQ, I(4)          ;   of a column, with zeros behind PAR(9) of them
+        gmad    %$p, %$t, ea_bstep, %$w
+        gmad    %$p, SELF_Y, ea_b, %$p
+        gldf    %$y, PTR(1), %$p
+        gfloat  %$x, 0.0
+        gcmp    LT, %$ok, %$w, PAR(9)
+        gsel    %$x, %$ok, %$y, %$x
+        jfi
+        WHEN_IS ADD
+        gadd    %$x, %$x, %$y
+        jfi
+        WHEN_IS ADDF
+        gmad    %$x, %$y, %$f, %$x
+        jfi
+        WHEN_IS MUL
+        gmul    %$x, %$x, %$y
+        jfi
+        WHEN_IS COPY
+        gmov    %$x, %$y
+        jfi
+        WHEN_IS SCALE
+        gmul    %$x, %$x, %$f
+        jfi
+        WHEN_IS SHIFT
+        gadd    %$x, %$x, %$g
+        gmul    %$x, %$x, %$f
+        jfi
+        WHEN_IS MULP
+        gmul    %$x, %$x, %$y
+        jfi
+        WHEN_IS ADDP
+        gadd    %$x, %$x, %$y
+        jfi
+        WHEN_IS DIVP
+        gdiv    %$x, %$x, %$y
+        jfi
+        WHEN_IS CLAMP
+        gun     ASF, %$f, PAR(7)
+        dw      G_CLAMP, %$x, %$x, %$f, %$g
+        jfi
+        WHEN_IS SOFTCAP
+        gmul    %$x, %$x, %$g
+        gun     TANH, %$x, %$x
+        gmul    %$x, %$x, %$f
+        jfi
+        WHEN_IS ACT
+        guse    I(0)
+        jfi
+        WHEN_IS GATE
+        guse    I(0)
+        gmul    %$x, %$x, %$y
+        jfi
+        gst     PTR(0), %$i, %$x
+        gendif
+        GEND
+
+; %$x = activation of %$x; changes %$u %$v %$g
+%macro GSIGMOID 2
+        gfloat  %$u, 1.0
+        gun     NEG, %$v, %2
+        gun     EXP, %$v, %$v
+        gadd    %$v, %$v, %$u
+        gdiv    %1, %$u, %$v
+%endmacro
+act_silu_g:
+        GSIGMOID %$v, %$x
+        gmul    %$x, %$x, %$v
+        gret
+act_sigmoid_g:
+        GSIGMOID %$x, %$x
+        gret
+act_gelu_g:                             ; x/2 (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3)))
+        gmul    %$u, %$x, %$x
+        gfloat  %$v, 0.044715
+        gmul    %$u, %$u, %$v
+        gfloat  %$v, 1.0
+        gadd    %$u, %$u, %$v
+        gfloat  %$v, 0.7978845608
+        gmul    %$u, %$u, %$v
+        gmul    %$u, %$u, %$x
+        gfloat  %$v, 20.0                ; (large ones are no number in some drivers)
+        gbin    MIN, %$u, %$u, %$v
+        gfloat  %$v, -20.0
+        gbin    MAX, %$u, %$u, %$v
+        gun     TANH, %$u, %$u
+        gfloat  %$v, 1.0
+        gadd    %$u, %$u, %$v
+        gfloat  %$v, 0.5
+        gmul    %$u, %$u, %$v
+        gmul    %$x, %$x, %$u
+        gret
+act_relu_g:
+        gfloat  %$u, 0.0
+        gbin    MAX, %$x, %$x, %$u
+        gret
+act_relu2_g:
+        gfloat  %$u, 0.0
+        gbin    MAX, %$x, %$x, %$u
+        gmul    %$x, %$x, %$x
+        gret
+
+; ---- norms -------------------------------------------------------------------
+; A group for every time and column: a = norm(b) * p + q.  J(1) = room for the sums, J(2) = 1: without the mean,
+; J(3) = 1: there are weights p, J(4) = 1: and numbers q
+        GPROG   sh_norm, 4, 7           ; PTR: a, b, p, q
+%define no_n        PAR(0)
+%define no_step     PAR(1)
+%define no_pstep    PAR(2)
+%define no_a        PAR(3)
+%define no_b        PAR(4)
+%define no_eps      PAR(5)
+        GREG    %$i
+        GREG    %$ia
+        GREG    %$ib
+        GREG    %$s
+        GREG    %$mean
+        GREG    %$t
+        GREG    %$x
+        GREG    %$ok
+        GREG    %$k
+        GREG    %$n
+        GREG    %$u
+        gmul    %$t, GROUP_X, no_step
+        gmad    %$ia, GROUP_Y, no_a, %$t
+        gmad    %$ib, GROUP_Y, no_b, %$t
+        gun     UTOF, %$n, no_n
+%macro GROUP_SUM 1                      ; %1 = the sum of what the invocations have there; changes %$t %$k %$ok
+        gun     SGADD, %$t, %1
+        gsst    SUB_N, %$t
+        gbarrier
+        gfloat  %$t, 0.0
+        gmov    %1, %$t
+        gvar    %$k, I(0)
+        gloop
+        gcmp    GE, %$ok, %$k, SUB_MANY
+        gbreakif %$ok
+        gsld    %$t, %$k
+        gadd    %1, %1, %$t
+        gadd    %$k, %$k, I(1)
+        gendloop
+        gbarrier
+%endmacro
+%macro EACH_MINE 0                      ; for the numbers of this invocation, %$i < n
+        gvar    %$i, IN_X
+        gloop
+        gcmp    GE, %$ok, %$i, no_n
+        gbreakif %$ok
+%endmacro
+%macro EACH_NEXT 0
+        gadd    %$i, %$i, J(0)
+        gendloop
+%endmacro
+        gfloat  %$t, 0.0
+        gvar    %$s, %$t
+        gvar    %$mean, %$t
+        jwhen   J(2), EQ, I(1)
+        EACH_MINE
+        gadd    %$t, %$ib, %$i
+        gldf    %$t, PTR(1), %$t
+        gadd    %$mean, %$mean, %$t
+        EACH_NEXT
+        GROUP_SUM %$mean
+        gdiv    %$mean, %$mean, %$n
+        jfi
+        EACH_MINE
+        gadd    %$t, %$ib, %$i
+        gldf    %$t, PTR(1), %$t
+        jwhen   J(2), EQ, I(1)
+        gsub    %$t, %$t, %$mean
+        jfi
+        gmad    %$s, %$t, %$t, %$s
+        EACH_NEXT
+        GROUP_SUM %$s
+        gdiv    %$t, %$s, %$n
+        gun     ASF, %$u, no_eps
+        gadd    %$t, %$t, %$u
+        gun     RSQRT, %$n, %$t
+        EACH_MINE
+        gadd    %$t, %$ib, %$i
+        gldf    %$x, PTR(1), %$t
+        jwhen   J(2), EQ, I(1)
+        gsub    %$x, %$x, %$mean
+        jfi
+        gmul    %$x, %$x, %$n
+        jwhen   J(3), EQ, I(1)
+        gmad    %$t, GROUP_X, no_pstep, %$i
+        gldf    %$t, PTR(2), %$t
+        gmul    %$x, %$x, %$t
+        jfi
+        jwhen   J(4), EQ, I(1)
+        gldf    %$t, PTR(3), %$i
+        gadd    %$x, %$x, %$t
+        jfi
+        gadd    %$t, %$ia, %$i
+        gst     PTR(0), %$t, %$x
+        EACH_NEXT
+        GEND
+
+; ---- rotary positions --------------------------------------------------------
+; Pairs of every head (m, step) turn.  The cosines and sines of the tokens of the batch are in the memory that we
+; write.  J(2) = 1: neighbours, 0: of the two halves
+        GPROG   sh_rope, 2, 6           ; PTR: a, table
+%define ro_n        PAR(0)              ; floats that turn
+%define ro_m        PAR(1)
+%define ro_step     PAR(2)
+%define ro_a        PAR(3)
+%define ro_row      PAR(4)              ; floats of a row of the table
+%define ro_first    PAR(5)              ; its row for the first column
+        GREG    %$p
+        GREG    %$t
+        GREG    %$i
+        GREG    %$j
+        GREG    %$x
+        GREG    %$y
+        GREG    %$c
+        GREG    %$s
+        GREG    %$u
+        GREG    %$v
+        GREG    %$ok
+        GREG    %$half
+        gshr    %$half, ro_n, I(1)
+        gmul    %$t, %$half, ro_m
+        gcmp    LT, %$ok, SELF_X, %$t
+        gif     %$ok
+        gdiv    %$t, SELF_X, %$half
+        gmul    %$p, %$t, %$half
+        gsub    %$p, SELF_X, %$p          ; the pair
+        gmul    %$t, %$t, ro_step
+        gmad    %$t, SELF_Y, ro_a, %$t
+        gadd    %$v, SELF_Y, ro_first
+        gmul    %$v, %$v, ro_row
+        jwhen   J(2), EQ, I(1)
+        gshl    %$u, %$p, I(1)
+        gadd    %$i, %$t, %$u
+        gadd    %$j, %$i, I(1)
+        gadd    %$v, %$v, %$u
+        gldf    %$c, PTR(1), %$v
+        gadd    %$v, %$v, ro_n
+        gadd    %$v, %$v, I(1)
+        gldf    %$s, PTR(1), %$v
+        jelse
+        gadd    %$i, %$t, %$p
+        gadd    %$j, %$i, %$half
+        gadd    %$v, %$v, %$p
+        gldf    %$c, PTR(1), %$v
+        gadd    %$v, %$v, %$half
+        gldf    %$s, PTR(1), %$v
+        jfi
+        gldf    %$x, PTR(0), %$i
+        gldf    %$y, PTR(0), %$j
+        gmul    %$u, %$x, %$c
+        gmul    %$t, %$y, %$s
+        gsub    %$u, %$u, %$t
+        gst     PTR(0), %$i, %$u
+        gmul    %$u, %$x, %$s
+        gmad    %$u, %$y, %$c, %$u
+        gst     PTR(0), %$j, %$u
+        gendif
+        GEND
+
+; ---- the cache of keys and values ------------------------------------------------
+; Floats of a head and column, two of them in a word:  cache[head][position mod ring][float]
+        GPROG   sh_store, 3, 5          ; PTR: a, cache, what changes with every batch
+%define st_hk       PAR(0)              ; floats of a head
+%define st_heads    PAR(1)
+%define st_ring     PAR(2)
+%define st_a        PAR(3)
+        GREG    %$t
+        GREG    %$h
+        GREG    %$w
+        GREG    %$ok
+        GREG    %$x
+        GREG    %$y
+        GREG    %$i
+        GREG    %$pos
+        gshr    %$w, st_hk, I(1)
+        gmul    %$t, %$w, st_heads
+        gcmp    LT, %$ok, SELF_X, %$t
+        gif     %$ok
+        gdiv    %$h, SELF_X, %$w
+        gmul    %$i, SELF_X, I(2)
+        gmad    %$i, SELF_Y, st_a, %$i
+        gldf    %$x, PTR(0), %$i
+        gadd    %$i, %$i, I(1)
+        gldf    %$y, PTR(0), %$i
+        jwhen   J(2), EQ, I(0)
+        gbin    PACK, %$x, %$x, %$y
+        jfi
+        gld     %$pos, PTR(2), I(0)
+        gadd    %$pos, %$pos, SELF_Y
+        gmod    %$pos, %$pos, st_ring
+        gmad    %$pos, %$h, st_ring, %$pos
+        gmul    %$t, %$h, %$w
+        gsub    %$t, SELF_X, %$t
+        gmad    %$t, %$pos, %$w, %$t
+        gshl    %$t, %$t, J(2)
+        gst     PTR(1), %$t, %$x
+        jwhen   J(2), EQ, I(1)          ; as they are
+        gadd    %$t, %$t, I(1)
+        gst     PTR(1), %$t, %$y
+        jfi
+        gendif
+        GEND
+
+; ---- attention -------------------------------------------------------------------
+; A group for every head and block of J(3) columns.  It goes through the cells of the cache in pieces of J(2) = AT_CELLS:
+; scores, softmax with the largest score so far, and what the values add.  J(4) = words of values that an
+; invocation takes care of.  J(5) = 1: scores are held below a number.  J(6) = 1: the caches hold floats of 32 bits
+AT_CELLS        equ 512
+%macro PAIR 5                           ; the two floats at base (3) + number (4) of the cache 5
+        jwhen   J(6), EQ, I(1)
+        gshl    %$d, %4, I(1)
+        gadd    %$d, %$d, %3
+        gldf    %1, %5, %$d
+        gadd    %$d, %$d, I(1)
+        gldf    %2, %5, %$d
+        jelse
+        gadd    %$d, %4, %3
+        gld     %$d, %5, %$d
+        gun     HALF, %1, %$d
+        gun     HALFHI, %2, %$d
+        jfi
+%endmacro
+AT_ROWS         equ 4                   ; cells that an invocation looks at together
+        GPROG   sh_attn, 5, 14          ; PTR: queries, keys, values, out, what changes with every batch
+%define an_hk       PAR(0)
+%define an_hv       PAR(1)
+%define an_ring     PAR(2)
+%define an_window   PAR(3)              ; 0 = none
+%define an_share    PAR(4)              ; heads that share keys
+%define an_q        PAR(5)              ; from one column to the next
+%define an_out      PAR(6)
+%define an_scale    PAR(7)
+%define an_cells    PAR(8)              ; cells that hold something
+%define an_cols     PAR(9)
+%define an_first    PAR(10)             ; the first column is this token of the batch
+%define an_cap      PAR(11)
+        GREG    %$c0
+        GREG    %$qb, 8                  ; where the queries of a column begin
+        GREG    %$pos, 8
+        GREG    %$acc, 32
+        GREG    %$new, 32
+        GREG    %$m, 8                   ; the largest score
+        GREG    %$l, 8                   ; sum of the weights
+        GREG    %$mn, 8
+        GREG    %$ln, 8
+        GREG    %$kb
+        GREG    %$vb
+        GREG    %$base
+        GREG    %$j
+        GREG    %$t
+        GREG    %$u
+        GREG    %$v
+        GREG    %$w
+        GREG    %$ok
+        GREG    %$s, 32
+        GREG    %$r, 4
+        GREG    %$k
+        GREG    %$x, 8
+        GREG    %$y, 16
+        GREG    %$last
+        GREG    %$hw
+        GREG    %$vw
+        GREG    %$see
+        GREG    %$p, 8
+        GREG    %$d
+        GREG    %$big
+        GREG    %$ago
+        GREG    %$kw
+        GREG    %$base_r
+        gmul    %$c0, GROUP_Y, J(3)
+        gdiv    %$t, GROUP_X, an_share
+        gshr    %$hw, an_hk, I(1)
+        gshr    %$vw, an_hv, I(1)
+        gmul    %$t, %$t, an_ring
+        gmul    %$kb, %$t, %$hw
+        gmul    %$vb, %$t, %$vw
+        gshl    %$kb, %$kb, J(6)
+        gshl    %$vb, %$vb, J(6)
+        gshl    %$kw, %$hw, J(6)
+        gld     %$u, PTR(4), I(0)
+        gld     %$t, PTR(4), I(1)
+        gadd    %$last, %$u, %$t           ; position behind the last one that is stored
+        gsub    %$last, %$last, I(1)
+        gfloat  %$big, -1.0e30
+        jrep    kc, J(3)
+        gadd    %$t, %$c0, J(kc)
+        gsub    %$v, an_cols, I(1)
+        gbin    MIN, %$t, %$t, %$v
+        gmul    %$v, %$t, an_q
+        gmad    R(%$qb, kc, 1), GROUP_X, an_hk, %$v
+        gadd    %$t, %$t, an_first
+        gadd    R(%$pos, kc, 1), %$u, %$t
+        gvar    R(%$m, kc, 1), %$big
+        gfloat  %$t, 0.0
+        gvar    R(%$l, kc, 1), %$t
+        jend
+        gfloat  %$t, 0.0
+        jset    ks, J(3), J(4), I(0)
+        jset    ks, J(ks), I(2), I(0)
+        jrep    kx, J(ks)
+        gvar    R(%$acc, kx, 1), %$t
+        jend
+        gvar    %$base, I(0)
+        gloop
+        gcmp    GE, %$t, %$base, an_cells
+        gbreakif %$t
+        ; the scores of my cells:  shared[column * AT_CELLS + cell]
+        jrep    kc, J(3)
+        gvar    R(%$mn, kc, 1), R(%$m, kc, 1)
+        jend
+        gmul    %$t, IN_X, I(AT_ROWS)
+        gvar    %$j, %$t
+        gloop
+        gcmp    GE, %$t, %$j, I(AT_CELLS)
+        gbreakif %$t
+        gadd    %$t, %$base, %$j
+        gcmp    LT, %$ok, %$t, an_cells
+        gif     %$ok
+        gfloat  %$u, 0.0
+        jset    ks, J(3), I(AT_ROWS), I(0)
+        jrep    kx, J(ks)
+        gvar    R(%$s, kx, 1), %$u
+        jend
+        jrep    kr, I(AT_ROWS)
+        gadd    %$u, %$t, J(kr)
+        gmad    R(%$r, kr, 1), %$u, %$kw, %$kb
+        jend
+        gvar    %$k, I(0)
+        gloop
+        gcmp    GE, %$u, %$k, %$hw
+        gbreakif %$u
+        gshl    %$v, %$k, I(1)
+        jrep    kc, J(3)
+        gadd    %$u, R(%$qb, kc, 1), %$v
+        gldf    R(%$y, kc, 2), PTR(0), %$u
+        gadd    %$u, %$u, I(1)
+        jset    kx, J(kc), I(2), I(1)
+        gldf    R(%$y, kx, 1), PTR(0), %$u
+        jend
+        jrep    kr, I(AT_ROWS)
+        gmov    %$base_r, R(%$r, kr, 1)
+        PAIR    %$w, %$u, %$base_r, %$k, PTR(1)
+        jrep    kc, J(3)
+        jset    ks, J(kr), J(3), J(kc)
+        jset    kx, J(kc), I(2), I(1)
+        gmul    %$d, %$w, R(%$y, kc, 2)
+        gmad    %$d, %$u, R(%$y, kx, 1), %$d
+        gadd    R(%$s, ks, 1), R(%$s, ks, 1), %$d
+        jend
+        jend
+        gadd    %$k, %$k, I(1)
+        gendloop
+        gun     ASF, %$d, an_scale
+        jrep    kr, I(AT_ROWS)
+        gadd    %$u, %$t, J(kr)
+        gcmp    LT, %$ok, %$u, an_cells   ; how many tokens ago was this cell written?
+        gadd    %$v, %$last, an_ring
+        gsub    %$v, %$v, %$u
+        gmod    %$ago, %$v, an_ring
+        gcmp    LE, %$see, %$ago, %$last
+        gand    %$ok, %$ok, %$see
+        gsub    %$ago, %$last, %$ago       ; its position
+        gadd    %$w, %$j, J(kr)
+        jrep    kc, J(3)
+        gcmp    LE, %$see, %$ago, R(%$pos, kc, 1)
+        gand    %$see, %$see, %$ok
+        gadd    %$u, %$ago, an_window
+        gcmp    GT, %$v, %$u, R(%$pos, kc, 1)
+        gcmp    EQ, %$u, an_window, I(0)
+        gor     %$v, %$v, %$u
+        gand    %$see, %$see, %$v
+        jset    ks, J(kr), J(3), J(kc)
+        gmul    %$u, R(%$s, ks, 1), %$d
+        jwhen   J(5), EQ, I(1)          ; cap * tanh(score / cap)
+        gun     ASF, %$v, an_cap
+        gdiv    %$u, %$u, %$v
+        gun     TANH, %$u, %$u
+        gmul    %$u, %$u, %$v
+        jfi
+        gsel    %$u, %$see, %$u, %$big
+        gbin    MAX, R(%$mn, kc, 1), R(%$mn, kc, 1), %$u
+        jset    kx, J(kc), I(AT_CELLS), I(0)
+        gadd    %$v, %$w, J(kx)
+        gsst    %$v, %$u
+        jend
+        jend
+        gelse
+        gfloat  %$u, -1.0e30
+        jrep    kr, I(AT_ROWS)
+        jrep    kc, J(3)
+        jset    kx, J(kc), I(AT_CELLS), J(kr)
+        gadd    %$v, %$j, J(kx)
+        gsst    %$v, %$u
+        jend
+        jend
+        gendif
+        gmul    %$t, J(0), I(AT_ROWS)
+        gadd    %$j, %$j, %$t
+        gendloop
+        ; the largest of all.  Behind the scores there is room for a number of each subgroup and column
+%define AT_MORE     38                  ; J(38) = J(3) * AT_CELLS
+        jset    AT_MORE, J(3), I(AT_CELLS), I(0)
+        jrep    kc, J(3)
+        gun     SGMAX, %$t, R(%$mn, kc, 1)
+        gmad    %$u, SUB_N, J(3), J(kc)
+        gadd    %$u, %$u, J(AT_MORE)
+        gsst    %$u, %$t
+        jend
+        gbarrier
+        jrep    kc, J(3)
+        gvar    %$k, I(0)
+        gloop
+        gcmp    GE, %$t, %$k, SUB_MANY
+        gbreakif %$t
+        gmad    %$u, %$k, J(3), J(kc)
+        gadd    %$u, %$u, J(AT_MORE)
+        gsld    %$u, %$u
+        gbin    MAX, R(%$mn, kc, 1), R(%$mn, kc, 1), %$u
+        gadd    %$k, %$k, I(1)
+        gendloop
+        gfloat  %$t, 0.0
+        gvar    R(%$ln, kc, 1), %$t
+        jend
+        gbarrier
+        ; weights
+        gvar    %$j, IN_X
+        gloop
+        gcmp    GE, %$t, %$j, I(AT_CELLS)
+        gbreakif %$t
+        jrep    kc, J(3)
+        jset    kx, J(kc), I(AT_CELLS), I(0)
+        gadd    %$u, %$j, J(kx)
+        gsld    %$v, %$u
+        gsub    %$w, %$v, R(%$mn, kc, 1)
+        gun     EXP, %$w, %$w
+        gfloat  %$t, -1.0e29
+        gcmp    GT, %$ok, %$v, %$t
+        gfloat  %$t, 0.0
+        gsel    %$w, %$ok, %$w, %$t
+        gsst    %$u, %$w
+        gadd    R(%$ln, kc, 1), R(%$ln, kc, 1), %$w
+        jend
+        gadd    %$j, %$j, J(0)
+        gendloop
+        jrep    kc, J(3)
+        gun     SGADD, %$t, R(%$ln, kc, 1)
+        gmad    %$u, SUB_N, J(3), J(kc)
+        gadd    %$u, %$u, J(AT_MORE)
+        gsst    %$u, %$t
+        jend
+        gbarrier
+        ; what was there before counts less now
+        jrep    kc, J(3)
+        gsub    %$t, R(%$m, kc, 1), R(%$mn, kc, 1)
+        gun     EXP, %$t, %$t
+        gmov    R(%$m, kc, 1), R(%$mn, kc, 1)
+        gmul    R(%$l, kc, 1), R(%$l, kc, 1), %$t
+        gvar    %$k, I(0)
+        gloop
+        gcmp    GE, %$v, %$k, SUB_MANY
+        gbreakif %$v
+        gmad    %$u, %$k, J(3), J(kc)
+        gadd    %$u, %$u, J(AT_MORE)
+        gsld    %$u, %$u
+        gadd    R(%$l, kc, 1), R(%$l, kc, 1), %$u
+        gadd    %$k, %$k, I(1)
+        gendloop
+        jset    37, J(4), I(2), I(0)
+        jrep    kr, J(37)
+        jset    kx, J(kc), J(37), J(kr)
+        gmul    R(%$acc, kx, 1), R(%$acc, kx, 1), %$t
+        jend
+        jend
+        ; the values
+        gvar    %$j, I(0)
+        gloop
+        gadd    %$t, %$base, %$j
+        gcmp    GE, %$u, %$t, an_cells
+        gcmp    GE, %$v, %$j, I(AT_CELLS)
+        gor     %$u, %$u, %$v
+        gbreakif %$u
+        gshl    %$w, %$vw, J(6)
+        gmad    %$w, %$t, %$w, %$vb
+        jrep    kc, J(3)
+        jset    kx, J(kc), I(AT_CELLS), I(0)
+        gadd    %$u, %$j, J(kx)
+        gsld    R(%$p, kc, 1), %$u
+        jend
+        jrep    kr, J(4)
+        gmad    %$u, J(0), J(kr), IN_X
+        gsub    %$v, %$vw, I(1)
+        gbin    MIN, %$u, %$u, %$v
+        PAIR    %$v, %$u, %$w, %$u, PTR(2)
+        jrep    kc, J(3)
+        jset    kx, J(kc), J(4), J(kr)
+        jset    kx, J(kx), I(2), I(0)
+        gmad    R(%$acc, kx, 1), %$v, R(%$p, kc, 1), R(%$acc, kx, 1)
+        jset    kx, J(kx), I(1), I(1)
+        gmad    R(%$acc, kx, 1), %$u, R(%$p, kc, 1), R(%$acc, kx, 1)
+        jend
+        jend
+        gadd    %$j, %$j, I(1)
+        gendloop
+        gbarrier
+        gadd    %$base, %$base, I(AT_CELLS)
+        gendloop
+        ; done
+        jrep    kr, J(4)
+        gmad    %$u, J(0), J(kr), IN_X
+        gcmp    LT, %$ok, %$u, %$vw
+        gif     %$ok
+        gshl    %$u, %$u, I(1)
+        gmad    %$u, GROUP_X, an_hv, %$u
+        jrep    kc, J(3)
+        gadd    %$v, %$c0, J(kc)
+        gcmp    LT, %$ok, %$v, an_cols
+        gif     %$ok
+        gmad    %$v, %$v, an_out, %$u
+        jset    kx, J(kc), J(4), J(kr)
+        jset    kx, J(kx), I(2), I(0)
+        gdiv    %$t, R(%$acc, kx, 1), R(%$l, kc, 1)
+        gst     PTR(3), %$v, %$t
+        gadd    %$v, %$v, I(1)
+        jset    kx, J(kx), I(1), I(1)
+        gdiv    %$t, R(%$acc, kx, 1), R(%$l, kc, 1)
+        gst     PTR(3), %$v, %$t
+        gendif
+        jend
+        gendif
+        jend
+        GEND
+
+; ---- only one column matters from here on -------------------------------------------
+        GPROG   sh_pick, 1, 3           ; PTR: a
+        GREG    %$t
+        GREG    %$ok
+        gcmp    LT, %$ok, SELF_X, PAR(0)
+        gif     %$ok
+        gmad    %$t, PAR(1), PAR(2), SELF_X      ; which one, floats of a column
+        gldf    %$t, PTR(0), %$t
+        gst     PTR(0), SELF_X, %$t
+        gendif
+        GEND
+section CODE

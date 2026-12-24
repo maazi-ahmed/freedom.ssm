@@ -74,7 +74,11 @@ batch_shared:   dd      b_mul, b_moe, b_heads_mul, c_norm, c_add, c_addf, c_mul,
                 dd      c_divp, c_clamp, c_softcap, c_act, c_gate, c_heads_mul, c_heads, c_quant, c_query, c_parts
                 dd      c_route, c_regroup, c_or_none, c_mix, c_clip, c_control, c_learned, c_as_long, c_streams_blend
                 dd      c_small_mul, c_sparse, c_hyper, c_turn, c_turn_back, c_addw, c_heads_addw, c_streams_read
-                dd      c_streams_write, c_streams_mean, c_streams_add, c_hrm_load, c_cham_qkbias, c_cham_mask, 0
+                dd      c_streams_write, c_streams_mean, c_streams_add, c_hrm_load, c_cham_qkbias, c_cham_mask
+  %ifdef VULKAN
+                dd      b_gpu                   ; (it knows the runs)
+  %endif
+                dd      0
 
 section CODE
 
@@ -147,7 +151,9 @@ region_new:                             ; -> rax = one more region, empty; when 
         mov     [rbx+RG.base], rax
         add     rax, [kv_total]
         mov     [rbx+RG.ids], rax
+        mov     edi, [regions_n]
         inc     dword [regions_n]
+        call    gpu_region
         mov     rax, rbx
         RESTORE rbx
         ret
@@ -240,6 +246,7 @@ batch_run:
         mov     [ba_runs], rdi
         mov     [ba_n], esi
         mov     dword [ba_cropped], 0
+        mov     dword [ba_active], 1
         mov     dword [d_all], 0
         call    batch_home_keep
         ; the tokens, the snapshots and the angles of every run
@@ -338,6 +345,7 @@ batch_run:
         add     rbx, RUN_size
         dec     ebp
         jnz     .end
+        mov     dword [ba_active], 0
 .ret:
         RESTORE rbx, rbp, r12, r13, r14, r15
         ret

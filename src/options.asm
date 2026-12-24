@@ -48,7 +48,7 @@ opt_nothing     resq 1                  ; for options that change nothing here
 section .data
         align   8, db 0
 opt_ctx         dd 0                    ; 0 = as much as fits, see choose_context
-opt_batch       dd 64
+opt_batch       dd -1                   ; tokens of a batch, -1 = 64, or 512 with a graphics processor
 opt_threads     dd 0
 opt_read        dd 128
 opt_port        dd 0                    ; 0 = 8137, or the next one that is free
@@ -100,6 +100,11 @@ option_table:
         OPT     OK_INT,   opt_batch,       "-b", "--batch-size", "-ub", "--ubatch-size"
         OPT     OK_INT,   opt_threads,     "-t", "--threads"
         OPT     OK_TEXT,  opt_kv,          "--kv"
+        OPT     OK_TEXT,  opt_ngl,         "-ngl", "--gpu-layers", "--n-gpu-layers"
+        OPT     OK_TEXT,  opt_shares,      "-ts", "--tensor-split"
+        OPT     OK_FLAG,  opt_gpu_check,   "--gpu-check"
+        OPT     OK_FLAG,  opt_gpu_times,   "--gpu-times"
+        OPT     OK_TEXT,  opt_dev,         "-dev", "--device"
         OPT     OK_TEXT,  opt_cpu,         "--cpu"
         ; the choice of words
         OPT     OK_LONG,  opt_sp+SMP.seed,  "-s", "--seed"
@@ -197,7 +202,7 @@ option_table:
                                            "--no-display-prompt", "-co", "--color", "-i", "--interactive", "--simple-io", \
                                            "--context-shift", "--no-context-shift", "--models-autoload", \
                                            "--embedding", "--embeddings"
-        OPT     OK_SKIP_VALUE, opt_nothing, "-ngl", "--gpu-layers", "--n-gpu-layers", "-fa", "--flash-attn", "-dev", "--device", \
+        OPT     OK_SKIP_VALUE, opt_nothing, "-fa", "--flash-attn", \
                                            "-sm", "--split-mode", "-ts", "--tensor-split", "-mg", "--main-gpu", "-ctk", \
                                            "--cache-type-k", "-ctv", "--cache-type-v", "-tb", \
                                            "--threads-batch", "--numa", "--prio", "--poll", "-ot", "--override-tensor", \

@@ -146,16 +146,21 @@ seats_after:                            ; and behind that
         je      .ret
         cmp     dword [opt_parallel], 0
         jg      .ret
-        call    plat_memory             ; as many as half of the memory has room for
+        call    gpu_texts_most          ; as many as the graphics processors have room for,
+        mov     [seats_n], eax
+        call    plat_memory             ;   and half of the memory here
         shr     rax, 1
         xor     edx, edx
         mov     rcx, [kv_total]
+        test    rcx, rcx
+        jz      .ret
         div     rcx
         test    rax, rax
         jnz     .some
         inc     eax
 .some:
-        cmp     rax, SEATS_AUTO
+        mov     ecx, [seats_n]
+        cmp     rax, rcx
         jae     .ret
         mov     [seats_n], eax
 .ret:

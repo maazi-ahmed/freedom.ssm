@@ -80,6 +80,7 @@ model_close:
         cmp     dword [model_open_now], 0
         je      .ret
         mov     dword [model_open_now], 0
+        call    gpu_close
         call    keep_clear
         lea     rdi, [tpl_arena]
         call    ar_free
@@ -125,6 +126,10 @@ model_sizes:
         cmp     dword [rc_both], BOTH_NONE
         jne     .batch_high
         mov     ecx, [opt_batch]
+        test    ecx, ecx
+        jns     .batch_said
+        mov     ecx, 64
+.batch_said:
         cmp     ecx, 1
         jge     .batch_low
         mov     ecx, 1
