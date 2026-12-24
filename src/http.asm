@@ -19,6 +19,8 @@ BODY_MAX        equ 64 << 20            ;   and what follows it
 OUT_ROOM        equ 16384
 SEND_PIECE      equ 4096                ; so much fits when a connection takes something at all
 CONN_MAX        equ 200                 ; connections at the same time
+REQUEST_TIME    equ 30000000            ; microseconds in which a request has to be there, and more for what is long:
+REQUEST_RATE    equ 4                   ;   16 for every byte that has come (some 60 KB a second)
 
 struc CN
   .sock         resq 1
@@ -41,6 +43,7 @@ struc CN
   .json_kind    resq 1                  ;   V_DICT, or V_LIST with R_LIST
   .lists        resq 1                  ; 1 = a list is allowed there
   .came         resq 1                  ; when the request was there
+  .deadline     resq 1                  ; a client that sends slower than this is not waited for
   .seat         resq 1                  ; SEAT: it is a reply, and this thread has the engine for it
   .many         resq 1                  ; MN: it is one of the replies to a request (many.asm), and this is no connection
   .index        resd 1                  ;   and which one
@@ -477,12 +480,39 @@ cn_read:
         rep     movsb
         ret
 .net:
-        mov     rsi, rdi
+        SAVE    r12, r13
+        mov     r12, rdi
+        mov     r13d, edx
+        call    cn_late
+        ja      .late
+        mov     rsi, r12
+        mov     edx, r13d
         mov     rdi, [rbx+CN.sock]
-        jmp     plat_recv
+        call    plat_recv
+        test    eax, eax
+        jle     .came
+        mov     ecx, eax
+        shl     rcx, REQUEST_RATE
+        add     [rbx+CN.deadline], rcx
+.came:
+        RESTORE r12, r13
+        ret
+.late:
+        xor     eax, eax
+        jmp     .came
+
+cn_late:                                ; -> flags "above": the request has taken too long
+        call    plat_time_us
+        cmp     rax, [rbx+CN.deadline]
+        ret
 
 read_head:                              ; -> eax = 1: a head is there, and its first line is taken apart
+        call    plat_time_us
+        add     rax, REQUEST_TIME
+        mov     [rbx+CN.deadline], rax
 .read:
+        call    cn_late                 ; (every read gives up after a while, but not a row of them)
+        ja      .none
         mov     eax, [rbx+CN.len]
         mov     edx, HEAD_MAX
         sub     edx, eax
@@ -535,9 +565,24 @@ read_head:                              ; -> eax = 1: a head is there, and its f
         jb      .none
 .end:
         mov     byte [rsi-1], 0
+        ; A body that nobody reads must still be taken from the connection, or closing it can lose the answer
+        LSTR    rdi, esi, "transfer-encoding:"
+        call    header
+        test    rax, rax
+        jnz     .body
+        LSTR    rdi, esi, "content-length:"
+        call    header
+        test    rax, rax
+        jz      .first_line
+        cmp     byte [rax], '0'
+        je      .first_line
+.body:
+        mov     dword [rbx+CN.unread], 1
+.first_line:
         mov     eax, 1
         ret
 .large:
+        mov     dword [rbx+CN.unread], 1
         ERROR_ANSWER 431, "the head of the request is too long"
 .none:
         xor     eax, eax
@@ -1145,7 +1190,12 @@ connection:                             ; a thread begins here, rcx = the socket
         mov     rdi, [rbx+CN.sock]      ; else the answer could be lost: somebody is still sending
         call    plat_no_more
         mov     r12d, 1024
+        call    plat_time_us
+        add     rax, REQUEST_TIME
+        mov     [rbx+CN.deadline], rax
 .drain:
+        call    cn_late
+        ja      .hang_up
         mov     rdi, [rbx+CN.sock]
         lea     rsi, [rbx+CN.in]
         mov     edx, HEAD_MAX

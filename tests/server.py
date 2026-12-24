@@ -1617,6 +1617,144 @@ def adapters():
     check('refused: no number', 'FILE:NUMBER' in run(folder, 'run', 'plain', '-p', 'w300', '-n', 2, '--lora-scaled', loras[0] + ':x')[2])
 
 
+def memory(p):
+    """Bytes of memory that the program has for itself."""
+    if os.name != 'nt':
+        for line in open(f'/proc/{p.pid}/status') if os.path.exists(f'/proc/{p.pid}/status') else []:
+            if line.startswith('VmData:'):
+                return int(line.split()[1]) * 1024
+        return 0
+    import ctypes
+    from ctypes import wintypes
+
+    class Counters(ctypes.Structure):
+        _fields_ = [('cb', wintypes.DWORD), ('faults', wintypes.DWORD)] + [(str(i), ctypes.c_size_t) for i in range(9)]
+    c = Counters(cb=ctypes.sizeof(Counters))
+    ctypes.windll.psapi.GetProcessMemoryInfo(wintypes.HANDLE(int(p._handle)), ctypes.byref(c), c.cb)
+    return getattr(c, '8')              # PrivateUsage
+
+
+def stress():
+    """Many clients, some of them rude: broken and huge requests, random values, clients that leave or do not read.
+    The program goes on, its answers stay the same and its memory does not grow."""
+    folder = WORK / 'stress'
+    folder.mkdir()
+    (folder / 'a.gguf').write_bytes(models.model(1))
+    s = Server(folder, 'a', '-c', 8192, '-np', 4, '--cache-ram', 8, '--kv', 'f32')
+    ask = {'prompt': 'w300 w301 w302', 'n_predict': 12, 'temperature': 0, 'ignore_eos': True}
+    head = b'POST /completion HTTP/1.1\r\nHost: localhost\r\n'
+
+    def send(data, wait=True):
+        with socket.create_connection(('127.0.0.1', s.port), timeout=30) as c:
+            got = b''
+            try:
+                c.sendall(data)
+                if not wait:
+                    return got
+                c.shutdown(socket.SHUT_WR)
+                while piece := c.recv(65536):
+                    got += piece
+            except (ConnectionError, BrokenPipeError):
+                pass
+            return got
+
+    def body(text, length=None):
+        text = text if isinstance(text, bytes) else text.encode()
+        return head + b'Content-Length: %d\r\n\r\n' % (len(text) if length is None else length) + text
+
+    def value(rng, deep=0):
+        kind = rng.randrange(12 if deep < 3 else 9)
+        if kind < 9:
+            return [None, True, False, rng.randrange(-3, 40), -2 ** 63, 2 ** 31, 1e308, rng.choice(['', 'w300', '\0', 'é' * 40, '{{', '<|im_end|>', 'root ::= "a"*', 'x' * 3000]), -0.5][kind]
+        if kind == 9:
+            return [value(rng, deep + 1) for _ in range(rng.randrange(4))]
+        return {rng.choice(['id', 'scale', 'type', 'role', 'content', 'text', 'function', 'name', 'schema', 'image_url', 'include_usage']): value(rng, deep + 1) for _ in range(rng.randrange(4))}
+
+    fields = ('prompt messages n_predict max_tokens temperature top_k top_p min_p seed n best_of echo stop stream logit_bias grammar json_schema samplers lora tools tool_choice '
+              'response_format n_probs logprobs top_logprobs repeat_penalty dry_multiplier mirostat id_slot cache_prompt n_keep ignore_eos return_tokens stream_options '
+              'chat_template_kwargs reasoning_format input model t_max_predict_ms n_discard timings_per_token post_sampling_probs speculative.n_max content tokens with_pieces documents query top_n').split()
+    paths = ('/completion /v1/completions /v1/chat/completions /v1/messages /v1/responses /tokenize /detokenize /apply-template /embeddings /v1/rerank /infill /props /lora-adapters '
+             '/slots/0?action=erase /v1/chat/completions/control /v1/streams/lookup /v1/messages/count_tokens').split()
+
+    def rude(n):
+        rng = random.Random(n)
+        kind = n % 10
+        if kind == 0:           # anything at all
+            send(bytes(rng.randrange(256) for _ in range(rng.randrange(1, 400))) + b'\r\n\r\n' * rng.randrange(2))
+        elif kind == 1:         # JSON that is cut, or changed somewhere
+            t = bytearray(json.dumps({**ask, 'messages': [{'role': 'user', 'content': 'w300'}]}).encode())
+            for _ in range(rng.randrange(1, 6)):
+                t[rng.randrange(len(t))] = rng.choice(b'{}[]",:0e-\\u\x00\xff')
+            send(body(bytes(t[:rng.randrange(len(t) // 2, len(t) + 1)])))
+        elif kind == 2:         # very deep, very long
+            send(body(rng.choice(['[' * 100000, '{"a":' * 50000, '{"prompt":' + '[' * 5000 + ']' * 5000 + '}', '{"prompt":"' + 'w300 ' * 100000 + '"}',
+                                  '{"prompt":[' + '300,' * 100000 + '300]}', '{' + ','.join(f'"k{i}":1' for i in range(20000)) + '}'])))
+        elif kind == 3:         # wrong lengths and pieces
+            send(rng.choice([body('{}', 10 ** 18), body('{"prompt":"w300"}', 5), body('{"prompt":"w3', 500), head + b'Content-Length: -1\r\n\r\n{}',
+                             head + b'Transfer-Encoding: chunked\r\n\r\nfffffff\r\nx', head + b'Transfer-Encoding: chunked\r\n\r\n2\r\n{}', head + b'Transfer-Encoding: chunked\r\n\r\nzz\r\n']))
+        elif kind == 4:         # they go away without waiting
+            send(body(json.dumps({**ask, 'n_predict': 300, 'stream': rng.random() < 0.5})), wait=False)
+        else:                   # every field with every kind of value
+            x = {rng.choice(fields): value(rng) for _ in range(rng.randrange(1, 5))}
+            x.setdefault('n_predict', 3)
+            x.setdefault('max_tokens', 3)
+            if kind == 5:
+                x['messages'] = [{'role': rng.choice(['user', 'system', 'assistant', 'tool', 'x']), 'content': value(rng)} for _ in range(rng.randrange(1, 4))]
+            if kind == 6:
+                x.setdefault('prompt', 'w300')
+            got = s.ask('POST', rng.choice(paths), x)
+            check(f'random request {n}', got[0] in (200, 400, 401, 404, 413, 500, 501), (x, got))
+
+    try:
+        want = s.post('/completion', **ask)[1]['content']
+        long = json.dumps({'x': 'w' * 200000})
+        lost = []
+        for path in ('/slots/0?action=erase', '/v1/streams/lookup', '/nowhere') * 10:
+            try:
+                s.ask('POST', path, long)
+            except (ConnectionError, http.client.HTTPException) as e:
+                lost.append((path, e))
+        check('answers to bodies that are not read', not lost, lost[:3])
+        side_by_side(rude, range(300), 16)
+        check('alive after the first', s.p.poll() is None and s.post('/completion', **ask)[1]['content'] == want, s.log[-900:])
+        for start in (300, 900):        # (the second time all buffers have their sizes)
+            before = memory(s.p)
+            side_by_side(rude, range(start, start + 600), 16)
+        grown = memory(s.p) - before
+        if '-v' in sys.argv: print('memory', before >> 10, 'KB, grown', grown >> 10, 'KB')
+        check('memory stays', grown < 24 << 20, f'{grown >> 20} MB more after 600 requests')
+
+        # one who asks for much and reads nothing does not hold up the others
+        slow = socket.socket()
+        slow.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+        slow.connect(('127.0.0.1', s.port))
+        slow.sendall(body(json.dumps({**ask, 'n_predict': 4000, 'n_probs': 20, 'stream': True})))
+        time.sleep(1)
+        t = time.time()
+        others = [s.post('/completion', **ask)[1]['content'] for _ in range(4)]
+        check('beside one that does not read', others == [want] * 4 and time.time() - t < 20, (time.time() - t, others))
+        slow.close()
+        t = time.time()
+        while any(x['is_processing'] for x in s.get('/slots')) and time.time() < t + 10:
+            time.sleep(0.05)
+        check('its reply ends when it is gone', not any(x['is_processing'] for x in s.get('/slots')), s.get('/slots'))
+
+        # more connections than are served at once: those are hung up, the others are answered
+        idle = [socket.create_connection(('127.0.0.1', s.port), timeout=10) for _ in range(230)]
+        for c in idle:
+            c.close()
+        t = time.time()
+        while time.time() < t + 10:
+            try:
+                after = s.post('/completion', **ask)[1]['content']
+                break
+            except (ConnectionError, http.client.HTTPException):
+                time.sleep(0.1)
+        check('after very many connections', after == want, after)
+    finally:
+        check('the program did not end', s.end(), s.log[-900:])
+
+
 def guesses():
     """Speculative decoding: the replies are the same as without, whoever guesses, and however bad the guesses are."""
     folder = WORK / 'guesses'
@@ -1814,7 +1952,7 @@ def manager():
 if __name__ == '__main__':
     start = time.time()
     try:
-        steps = {'downloads': downloads, 'terminal': terminal, 'interface': interface, 'apis': apis, 'vectors': vectors, 'extras': extras, 'turns': taking_turns, 'together': together, 'choices': choices, 'tapes': tapes, 'guesses': guesses, 'adapters': adapters, 'with_key': with_key, 'manager': manager}
+        steps = {'downloads': downloads, 'terminal': terminal, 'interface': interface, 'apis': apis, 'vectors': vectors, 'extras': extras, 'turns': taking_turns, 'together': together, 'choices': choices, 'tapes': tapes, 'guesses': guesses, 'adapters': adapters, 'stress': stress, 'with_key': with_key, 'manager': manager}
         if {'interface', 'apis', 'with_key'} & set(sys.argv):
             terminal()
         for name, step in steps.items():
