@@ -97,6 +97,7 @@
         SOURCE  "infill.asm"
         SOURCE  "keep.asm"
         SOURCE  "batch.asm"
+        SOURCE  "seats.asm"
         SOURCE  "gpu.asm"
         SOURCE  "command.asm"
 

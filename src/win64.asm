@@ -937,6 +937,19 @@ plat_gone:                              ; rdi = socket -> eax = 1: the other sid
         RESTORE rbx
         ret
 
+plat_can_send:                          ; rdi = socket -> eax = 1: some thousand bytes can be sent without waiting
+        push    0x0010                  ; WSAPOLLFD: the socket, POLLWRNORM
+        push    rdi
+        mov     rcx, rsp
+        mov     edx, 1
+        xor     r8d, r8d
+        WCALL   WSAPoll
+        test    eax, eax
+        setne   al                      ; (an error will be found while sending)
+        movzx   eax, al
+        add     rsp, 16
+        ret
+
 plat_no_more:                           ; rdi = socket: nothing more will be sent
         mov     rcx, rdi
         mov     edx, 1

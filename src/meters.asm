@@ -185,8 +185,10 @@ mn_together:
 .ret:
         ret
 mn_filled:                              ; how much of the room for tokens is taken
-        cvtsi2sd xmm0, dword [n_past]
+        call    regions_filled
+        cvtsi2sd xmm0, eax
         mov     eax, [n_ctx]
+        mul     dword [seats_n]
         inc     eax
         cvtsi2sd xmm1, eax
         divsd   xmm0, xmm1

@@ -151,6 +151,10 @@ option_table:
         OPT     OK_FLAG,  opt_no_autoload, "--no-models-autoload"
         OPT     OK_INT,   opt_ping,        "--sse-ping-interval"
         OPT     OK_FLAG,  opt_props,       "--props"
+        OPT     OK_INT,   opt_parallel,    "-np", "--parallel"
+        OPT     OK_FLAG,  opt_unified,     "-kvu", "--kv-unified"
+        OPT     OK_ZERO,  opt_unified,     "-no-kvu", "--no-kv-unified"
+        OPT     OK_INT,   opt_share,       "--prompt-share"
         OPT     OK_FLAG,  opt_no_slots,    "--no-slots"
         OPT     OK_ZERO,  opt_no_slots,    "--slots"
         OPT     OK_TEXT,  opt_slot_path,   "--slot-save-path"
@@ -195,7 +199,7 @@ option_table:
                                            "--embedding", "--embeddings"
         OPT     OK_SKIP_VALUE, opt_nothing, "-ngl", "--gpu-layers", "--n-gpu-layers", "-fa", "--flash-attn", "-dev", "--device", \
                                            "-sm", "--split-mode", "-ts", "--tensor-split", "-mg", "--main-gpu", "-ctk", \
-                                           "--cache-type-k", "-ctv", "--cache-type-v", "-np", "--parallel", "-tb", \
+                                           "--cache-type-k", "-ctv", "--cache-type-v", "-tb", \
                                            "--threads-batch", "--numa", "--prio", "--poll", "-ot", "--override-tensor", \
                                            "-to", "--timeout", "--threads-http", "--keep", "-lv", "--verbosity", \
                                            "--models-max", "-ncmoe", "--n-cpu-moe", "-fit", "--fit", "-lm", "--load-mode"

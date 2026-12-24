@@ -1133,7 +1133,7 @@ def taking_turns():
     saved.mkdir()
     talk = lambda n: [{'role': 'user', 'content': ' '.join(f'w{300 + (n * 37 + i * (n + 3)) % 390}' for i in range(90))}]
     few = {'max_tokens': 8, 'temperature': 0, 'ignore_eos': True}
-    s = Server(folder, 'one', '-c', 512, '--slot-save-path', saved)
+    s = Server(folder, 'one', '-c', 512, '-np', 1, '--slot-save-path', saved)
     act = lambda what, body=None, slot=0: (lambda r: (r[0], json.loads(r[2])))(s.ask('POST', f'/slots/{slot}?action={what}', body or {}))
     try:
         first = [s.chat(talk(n), **few)[1] for n in range(6)]
@@ -1176,11 +1176,125 @@ def taking_turns():
         check('the file of another model', status == 400, (status, d))
     finally:
         check('the program did not end', s.end(), s.log[-900:])
-    s = Server(folder, 'one', '-c', 512, '--no-slots', '--cache-ram', 0)
+    s = Server(folder, 'one', '-c', 512, '-np', 1, '--no-slots', '--cache-ram', 0)
     try:
         first = [s.chat(talk(n), **few)[1] for n in (0, 1, 0)]
         check('without room nothing is put aside', first[2]['timings']['cache_n'] < 20 and first[2]['choices'] == first[0]['choices'], first)
         check('no slots', s.ask('GET', '/slots')[0] == 501 and s.ask('POST', '/slots/0?action=erase', '{}')[0] == 501)
+    finally:
+        check('the program did not end', s.end(), s.log[-900:])
+
+
+def together():
+    """Several replies at the same time: nobody may notice anything of the others."""
+    folder = WORK / 'together'
+    folder.mkdir()
+    (folder / 'one.gguf').write_bytes(models.model(3))
+    (folder / 'two.gguf').write_bytes(models.model(4))
+    big = models.model(5, embd=512, ff=1536, heads=8, layers=4, context=4096)
+    (folder / 'big.gguf').write_bytes(big)
+
+    def words(n, seed):
+        return ' '.join(f'w{300 + (seed * 37 + i * (seed % 7 + 3)) % 390}' for i in range(n))
+    asks = [('/v1/chat/completions', {'messages': [{'role': 'user', 'content': words(5 + n * 23 % 90, n)}], 'max_tokens': 10 + n * 7 % 40, 'temperature': 0,
+             'ignore_eos': True}) for n in range(10)]
+    asks += [('/completion', {'prompt': words(30 + n, n), 'n_predict': 25, 'temperature': 1.3, 'top_k': 0, 'seed': n, 'n_probs': 3, 'ignore_eos': True}) for n in range(5)]
+    brief = {'chat_template_kwargs': {'enable_thinking': False}, 'max_tokens': 60}
+    asks += [('/v1/chat/completions', {'messages': [{'role': 'user', 'content': words(9, n)}], 'seed': n, 'temperature': 1.0, **brief, 'response_format': {'type': 'json_schema',
+              'json_schema': {'schema': {'type': 'object', 'required': ['a', 'b'], 'properties': {'a': {'enum': [f'x{n}', f'yy{n}']}, 'b': {'type': 'integer', 'minimum': n, 'maximum': n + 3}}}}}})
+             for n in range(4)]
+    asks += [('/v1/chat/completions', {'messages': [{'role': 'user', 'content': words(12, 3)}], 'max_tokens': 30, 'temperature': 0, 'stop': [f'w{k}' for k in range(330, 600, 7)]})]
+    asks += [('/v1/messages', {'messages': [{'role': 'user', 'content': words(14, 5)}], 'max_tokens': 20, 'temperature': 0}),
+             ('/v1/responses', {'input': words(17, 6), 'max_output_tokens': 20, 'temperature': 0})]
+
+    def heart(path, d):                     # what must be the same
+        if path == '/completion':
+            return d['content'], [(p['id'], [t['id'] for t in p['top_logprobs']]) for p in d['completion_probabilities']]
+        if path == '/v1/messages':
+            return d['content'], d['usage']['output_tokens']
+        if path == '/v1/responses':
+            return [[c['text'] for c in o.get('content') or o.get('summary')] for o in d['output']]
+        return d['choices'], d['usage']['completion_tokens']
+    s = Server(folder, 'one', '-c', 2048, '-np', 1)
+    try:
+        alone = [heart(p, s.post(p, **b)[1]) for p, b in asks]
+    finally:
+        check('the program did not end', s.end(), s.log[-900:])
+    s = Server(folder, 'one', '-c', 8192, '-np', 4)
+    try:
+        check('every slot has a part of the context', [(x['id'], x['n_ctx'], x['is_processing']) for x in s.get('/slots')] == [(n, 2048, False) for n in range(4)]
+              and s.get('/props')['total_slots'] == 4, s.get('/slots'))
+        for turn in range(3):
+            order = [(n * 7 + turn * 5) % len(asks) for n in range(len(asks))]
+            got = {}
+
+            def one(k):
+                p, b = asks[order[k]]
+                if k % 3 == turn and p == '/completion':
+                    e, _ = s.events(p, **b)
+                    got[order[k]] = (''.join(x['content'] for x in e), [(q['id'], [t['id'] for t in q['top_logprobs']]) for x in e for q in x.get('completion_probabilities', [])])
+                else:
+                    got[order[k]] = heart(p, s.post(p, **b)[1])
+            side_by_side(one, range(len(asks)), 8)
+            for n in range(len(asks)):
+                check(f'reply {n} is the same with others beside it, turn {turn}', got.get(n) == alone[n], (got.get(n), alone[n]))
+        m = s.ask('GET', '/metrics')[2].decode()
+        found = re.search(r"^llamacpp:n_busy_slots_per_decode(?:\{.*\})? (\S+)", m, re.M)
+        busy = float(found[1]) if found else m
+        check('they were calculated together', found and busy > 1.5, busy)
+
+        # other work in between: embeddings, slots, another model, counting
+        def mixed(k):
+            if k % 9 == 4:
+                check('erase', s.ask('POST', '/slots/2?action=erase', '{}')[0] == 501)
+            elif k % 9 == 6:
+                got = heart(*(lambda q: (q[0], s.post(q[0], **q[1], model='two')[1]))(asks[2]))
+                check('another model answers', got[0][0]['message']['content'] and got != alone[2], got)
+            elif k % 9 == 8:
+                check('count', s.post('/v1/chat/completions/input_tokens', messages=asks[1][1]['messages'])[1]['input_tokens'] > 20)
+                check('vectors', s.post('/v1/embeddings', input='w300 w301', model='one')[0] in (200, 400, 501))
+            else:
+                n = k % len(asks)
+                p, b = asks[n]
+                got = heart(p, s.post(p, **b, model='one')[1])
+                check(f'reply {n} between other work', got == alone[n], (got, alone[n]))
+        side_by_side(mixed, range(60), 10)
+    finally:
+        check('the program did not end', s.end(), s.log[-900:])
+
+    # a long prompt does not stop the others, and neither does somebody who does not read
+    s = Server(folder, 'big', '-c', 16384, '-np', 4)
+    try:
+        s.post('/completion', prompt='w300', n_predict=2)
+        times = []
+
+        def writer():
+            c = http.client.HTTPConnection('127.0.0.1', s.port, timeout=60)
+            c.request('POST', '/completion', json.dumps({'prompt': 'w300 w301', 'n_predict': 150, 'ignore_eos': True, 'stream': True}))
+            r = c.getresponse()
+            while r.readline():
+                times.append(time.time())
+        t = threading.Thread(target=writer)
+        t.start()
+        while len(times) < 5:
+            time.sleep(0.01)
+        begin = time.time()
+        got = s.post('/completion', prompt=words(1300, 1), n_predict=1)[1]
+        end = time.time()
+        t.join()
+        during = [x for x in times if begin < x < end]
+        check('a long prompt does not stop the others', len(during) > 20 or max(b - a for a, b in zip(times, times[1:])) < (end - begin) / 4,
+              (len(during), end - begin, str(got)[-600:]))
+        lazy = socket.create_connection(('127.0.0.1', s.port))
+        lazy.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 2048)
+        body = json.dumps({'prompt': 'w300 w305', 'n_predict': 3500, 'ignore_eos': True, 'stream': True, 'n_probs': 50}).encode()
+        lazy.sendall(b'POST /completion HTTP/1.1\r\nHost: localhost\r\nContent-Length: %d\r\n\r\n' % len(body) + body)
+        time.sleep(0.5)
+        begin = time.time()
+        for n in range(4):
+            check('somebody who does not read does not stop the others', len(s.post('/completion', prompt=f'w31{n}', n_predict=20, ignore_eos=True)[1]['content']) > 9)
+        check('... nor for long', time.time() - begin < 8, time.time() - begin)
+        lazy.close()
     finally:
         check('the program did not end', s.end(), s.log[-900:])
 
@@ -1299,7 +1413,7 @@ def manager():
 if __name__ == '__main__':
     start = time.time()
     try:
-        steps = {'downloads': downloads, 'terminal': terminal, 'interface': interface, 'apis': apis, 'vectors': vectors, 'extras': extras, 'turns': taking_turns, 'with_key': with_key, 'manager': manager}
+        steps = {'downloads': downloads, 'terminal': terminal, 'interface': interface, 'apis': apis, 'vectors': vectors, 'extras': extras, 'turns': taking_turns, 'together': together, 'with_key': with_key, 'manager': manager}
         if {'interface', 'apis', 'with_key'} & set(sys.argv):
             terminal()
         for name, step in steps.items():

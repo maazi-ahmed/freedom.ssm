@@ -648,8 +648,7 @@ DO_VECTORS      equ 2                   ; the vectors in B_T that scores are mad
 DO_VECTOR       equ 3                   ;   or that of the last one,
 DO_FIRST        equ 4                   ;   or that of the first; both are in the column d_pick, or in the only one
 
-decode:
-decode_alone:                           ; (batch.asm: for one text)
+decode_alone:                           ; (decode is in seats.asm)
         SAVE    rbx, rbp, r12, r13, r14, r15
         mov     [d_tokens], rdi
         mov     [d_n], esi

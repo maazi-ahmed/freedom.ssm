@@ -670,7 +670,10 @@ h_props:                                ; GET /props
         PUT     ',"stream":true},"n_ctx":'
         mov     edi, [n_ctx]
         call    put_int
-        PUT     '},"total_slots":1,"model_alias":'
+        PUT     '},"total_slots":'
+        mov     edi, [seats_n]
+        call    put_int
+        PUT     ',"model_alias":'
         lea     rdi, [cur_id]
         call    put_z_text
         PUT     ',"model_path":'
@@ -1125,6 +1128,13 @@ model_named:
         cmp     dword [cur_state], ST_READY
         je      .open
 .switch:
+        cmp     qword [seat_now], 0
+        je      .switch_now
+        cmp     dword [seat_alone], 0
+        jne     .switch_now
+        mov     dword [seat_wants], 1
+        DIE     "(the reply comes back when it is alone)"
+.switch_now:
         mov     rdi, [r12+ML.path]
         mov     rsi, [r12+ML.id]
         call    model_switch
@@ -2449,7 +2459,9 @@ reply_request:                          ; rax = what makes tokens of the request
         SAVE    r12, r13, r14
         mov     r12, rax
         mov     r13d, esi
-        call    engine_take
+        call    seat_take
+.seat:
+        mov     [rbx+CN.seat], rax
         mov     rdi, [rbx+CN.sock]
         call    plat_gone               ; perhaps nobody waits for it any more
         test    eax, eax
@@ -2460,12 +2472,17 @@ reply_request:                          ; rax = what makes tokens of the request
         call    desk_take
         mov     rax, r12
         mov     rdi, [rbx+CN.json]
+        mov     dword [seat_wants], 0
         call    try
         test    ecx, ecx
         jz      .failed
         mov     [rq_text], rax
         mov     [rq_text+8], rdx
         call    desk_leave
+        cmp     dword [seat_alone], 0
+        je      .shared
+        call    seat_opened             ; the right model is open now
+.shared:
         lea     rcx, [rbx+CN.arena]
         mov     [rp_arena], rcx
         lea     rcx, [reply_piece]
@@ -2504,13 +2521,27 @@ reply_request:                          ; rax = what makes tokens of the request
         call    show_speed
         call    desk_leave
         jmp     .leave
+.alone:                                 ; another model has to be opened: not while others use this one
+        call    desk_leave
+        mov     qword [rbx+CN.seat], 0
+        mov     rdi, [seat_now]
+        call    seat_again
+        jmp     .seat
 .failed:
+        cmp     dword [seat_wants], 0
+        jne     .alone
         call    answer_failed
         jmp     .leave
 .too_long:
         call    answer_too_long
 .leave:
-        call    engine_leave
+        cmp     dword [seat_alone], 0
+        je      .over
+        call    seat_opened
+.over:
+        mov     qword [rbx+CN.seat], 0
+        mov     rdi, [seat_now]
+        call    seat_leave
         RESTORE r12, r13, r14
         ret
 
@@ -2645,8 +2676,6 @@ check_gone:                             ; when nobody listens any more, the repl
         ret
 
 reply_tick:                             ; after every token: a long call of a tool makes no pieces that could be sent
-        inc     qword [mt_batches]
-        inc     qword [mt_busy]
         call    plat_time_us
         call    meter_token
         mov     rcx, rax
@@ -2689,8 +2718,6 @@ reply_progress:                         ; after every batch of the prompt: edi =
         SAVE    rbx, r12, r13
         mov     rbx, [rq_conn]
         mov     r12d, edi
-        inc     qword [mt_batches]
-        inc     qword [mt_busy]
         call    check_gone
         cmp     dword [rq_stream], 0
         je      .ret
@@ -2779,7 +2806,11 @@ reply_piece:                            ; rdi = text, esi = bytes, edx = 1: thou
         mov     rsi, r13
         mov     rdx, r12
         call    put_text
-        PUT     ',"tokens":[],"stop":false,"id_slot":0,"tokens_predicted":'
+        PUT     ',"tokens":[],"stop":false,"id_slot":'
+        call    region_number
+        mov     edi, eax
+        call    put_int
+        PUT     ',"tokens_predicted":'
         mov     edi, [count_reply]
         call    put_int
         PUT     ',"tokens_evaluated":'
@@ -3044,7 +3075,11 @@ reply_finish:                           ; the end of a stream, or the whole answ
         lea     rdx, [no_answer]
 .own_text:
         call    put_grown
-        PUT     ',"tokens":[],"id_slot":0,"stop":true,"model":'
+        PUT     ',"tokens":[],"id_slot":'
+        call    region_number
+        mov     edi, eax
+        call    put_int
+        PUT     ',"stop":true,"model":'
         mov     rsi, [rq_model]
         mov     rdx, [rq_model+8]
         call    put_text

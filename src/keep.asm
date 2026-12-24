@@ -876,35 +876,53 @@ h_slots:                                ; GET /slots
         test    eax, eax
         jz      .list
         call    replies_now
-        test    eax, eax
-        jz      .list
+        cmp     eax, [seats_n]
+        jb      .list
         mov     dword [rbx+CN.status], 503
         DIE     "no slot available"
 .list:
+        SAVE    r12, r13, r14
+        call    replies_now
+        mov     r14d, edx
         SB_BEGIN
-        PUT     '[{"id":0,"n_ctx":'
+        PUT     '['
+        lea     r12, [regions]
+        xor     r13d, r13d
+.slot:
+        PUT     '{"id":'
+        mov     edi, r13d
+        call    put_int
+        PUT     ',"n_ctx":'
         mov     edi, [n_ctx]
         call    put_int
         PUT     ',"speculative":false,"is_processing":'
-        call    replies_now
-        push    rdx
-        mov     edi, eax
+        mov     edi, [r12+RG.busy]
         call    put_bool
         PUT     ',"waiting":'
-        mov     edi, [rsp]
+        mov     edi, r14d
         call    put_int
-        pop     rax
         PUT     ',"n_prompt_tokens_cache":'
-        mov     edi, [n_past]
+        mov     edi, [r12+RG.past]
+        cmp     r12, [region_now]
+        cmove   edi, [n_past]
         call    put_int
-        PUT     '}]'
+        PUT     '}'
+        add     r12, RG_size
+        inc     r13d
+        cmp     r13d, [seats_n]
+        jae     .end
+        PUT     ','
+        jmp     .slot
+.end:
+        PUT     ']'
         SB_END
+        RESTORE r12, r13, r14
         ret
 
 section .bss
         alignb  8
-sl_way          resd 1                  ; what is done: 0 = save, 1 = restore, 2 = erase
-sl_began        resd 1
+sl_id           resd 1                  ; the slot, that is the region
+                resd 1
 sl_name         resb VAL_size
 sl_path         resb 4096
 section .rdata
@@ -949,8 +967,6 @@ h_slot:                                 ; POST /slots/N?action=save|restore|eras
         call    need_model
         call    keep_can
         jz      .cannot
-        mov     rsi, [rbx+CN.path]
-        add     rsi, 7                  ; "/slots/"
         call    slot_in_path
         QUERY   "action"
         cmp     eax, V_STR
@@ -982,7 +998,27 @@ h_slot:                                 ; POST /slots/N?action=save|restore|eras
         mov     dword [rbx+CN.status], 501
         DIE     "this model reads every text at once, there is nothing to save"
 
-slot_in_path:                            ; rsi = text -> eax = the slot of this number, or an error
+slot_region:                            ; with the engine: the slot becomes the text in the cache; rdi kept
+        push    rdi
+        call    slot_in_path
+        mov     [sl_id], eax
+.more:
+        mov     ecx, [sl_id]
+        cmp     ecx, [regions_n]
+        jb      .there
+        call    region_new
+        jmp     .more
+.there:
+        imul    ecx, ecx, RG_size
+        lea     rdi, [regions]
+        add     rdi, rcx
+        call    region_enter
+        pop     rdi
+        ret
+
+slot_in_path:                           ; -> eax = the slot in the path of the request, or an error
+        mov     rsi, [rbx+CN.path]
+        add     rsi, 7                  ; "/slots/"
         xor     eax, eax
         cmp     byte [rsi], 0
         je      .bad
@@ -1000,8 +1036,8 @@ slot_in_path:                            ; rsi = text -> eax = the slot of this 
         ja      .bad
         jmp     .digit
 .end:
-        test    eax, eax
-        jnz     .bad
+        cmp     eax, [seats_n]
+        jae     .bad
         ret
 .bad:
         DIE     "Invalid slot ID"
@@ -1071,7 +1107,10 @@ slot_path.never: db '/\:*?"<>|', 127, 0
 section CODE
 
 slot_front:                             ; what every answer begins with, in a text that is begun with it
-        PUT     '{"id_slot":0,'
+        PUT     '{"id_slot":'
+        mov     edi, [sl_id]
+        call    put_int
+        PUT     ','
         ret
 slot_name:
         PUT     '"filename":'
@@ -1081,6 +1120,7 @@ slot_name:
 
 slot_save:                              ; with the engine and the desk; rdi = the request
         SAVE    rbx, r12, r13, r14
+        call    slot_region
         call    slot_path
         call    plat_time_us
         mov     r14, rax
@@ -1131,6 +1171,7 @@ slot_ms:                                ; the milliseconds since r14
 
 slot_restore:
         SAVE    rbx, r12, r13, r14
+        call    slot_region
         call    slot_path
         call    plat_time_us
         mov     r14, rax
@@ -1175,6 +1216,7 @@ slot_restore:
 
 slot_erase:
         SAVE    r12
+        call    slot_region
         mov     r12d, [n_past]
         xor     edi, edi
         call    cache_rewind

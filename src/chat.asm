@@ -48,6 +48,7 @@ turn_count      resd 1                  ; tokens of the prompt in tokens[]
 turn_begin      resd 1                  ; the reply begins here, before that the messages
 turn_kept       resd 1                  ; tokens the cache had already
 turn_since      resq 1                  ; when the prompt began to be read
+turn_vars_end:
 rf_at           resq 1
 rf_left         resd 1
 
@@ -1730,6 +1731,7 @@ turn_run:
         mov     dword [tokens], 0
         inc     dword [turn_count]
 .some:
+        call    region_choose
         call    reuse_cache
         mov     ecx, [turn_count]
         sub     ecx, eax
@@ -1738,6 +1740,10 @@ turn_run:
         cmp     ecx, [n_ctx]
         mov     eax, -1
         jae     .ret
+        lea     rsi, [tokens]           ; another reply can need that place
+        mov     rdi, [cache_ids]
+        mov     ecx, [turn_count]
+        rep     movsd
         mov     rax, r12
         mov     rdx, r13
         call    reply_begin
@@ -1748,7 +1754,7 @@ turn_run:
         mov     rbx, rax
         mov     [turn_since], rax
         mov     eax, [turn_kept]
-        lea     rdi, [tokens]
+        mov     rdi, [cache_ids]
         lea     rdi, [rdi+rax*4]
         mov     esi, [turn_begin]
         sub     esi, eax
@@ -1759,7 +1765,7 @@ turn_run:
         jne     .stopped
         mov     eax, [turn_begin]
 .rest:
-        lea     rdi, [tokens]
+        mov     rdi, [cache_ids]
         lea     rdi, [rdi+rax*4]
         mov     esi, [turn_count]
         sub     esi, eax
@@ -1878,6 +1884,7 @@ rp_len          resd 1
 rp_trim         resd 1                  ; 1 = white space is left out until something else comes
 RP_ROOM         equ 65536
 rp_buf          resb RP_ROOM + 4096
+rp_vars_end:
 section CODE
 
 ; When the model may not think any longer, the mark that ends its thoughts is written in its place.
@@ -3093,6 +3100,7 @@ stop_word       resb VAL_size           ; the one that was found
 stop_hold       resd 1                  ; bytes at the end of rp_buf that can be the beginning of one
 stop_found      resd 1
 stop_cut        resd 1                  ; bytes that have been taken away with it
+stop_vars_end:
 section CODE
 reply_stops:
         mov     dword [stop_hold], 0

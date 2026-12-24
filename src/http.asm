@@ -6,7 +6,7 @@
 ; in server.asm rbx is always the connection.  Two locks keep the threads apart:
 ;
 ;   the engine   the calculation and what belongs to a reply: tokens, cache, choice, rp_*.
-;                A request holds it until its reply is over, the others wait in a queue.
+;                One thread has it at a time; how several replies share it stands in seats.asm.
 ;   the desk     what the program has only once and needs for moments: the arena in use,
 ;                the text builder, JSON, templates, the tokenizer, PRINT and errors.
 ;
@@ -17,6 +17,7 @@
 HEAD_MAX        equ 65536               ; longest head of a request
 BODY_MAX        equ 64 << 20            ;   and what follows it
 OUT_ROOM        equ 16384
+SEND_PIECE      equ 4096                ; so much fits when a connection takes something at all
 CONN_MAX        equ 200                 ; connections at the same time
 
 struc CN
@@ -38,6 +39,7 @@ struc CN
   .body_n       resq 1
   .json         resq 1                  ; LS of the object in the body
   .came         resq 1                  ; when the request was there
+  .seat         resq 1                  ; SEAT: it is a reply, and this thread has the engine for it
   .arena        resb AR_size            ; what the request needs
   .scratch      resb AR_size            ; what one piece of a stream needs
   .out          resb OUT_ROOM
@@ -88,37 +90,6 @@ desk_leave:                             ; rax, rcx, rdx kept
 .ret:
         ret
 
-engine_take:
-        mov     eax, 1
-        lock xadd [engine_next], eax
-        push    rax
-.look:
-        mov     esi, [engine_turn]
-        cmp     esi, [rsp]
-        je      .mine
-        lea     rdi, [engine_turn]
-        call    plat_wait
-        jmp     .look
-.mine:
-        pop     rax
-        ret
-
-replies_now:                            ; -> eax = requests that have the engine, edx = those that wait for it
-        mov     edx, [engine_next]
-        sub     edx, [engine_turn]
-        xor     eax, eax
-        test    edx, edx
-        jle     .ret
-        inc     eax
-        dec     edx
-.ret:
-        ret
-
-engine_leave:
-        lock inc dword [engine_turn]
-        lea     rdi, [engine_turn]
-        jmp     plat_wake_all
-
 ; ---- sending -----------------------------------------------------------
 
 rs_flush:
@@ -130,6 +101,9 @@ rs_flush:
 send_now:                               ; rsi, edx = data
         cmp     dword [rbx+CN.gone], 0
         jne     .ret
+        cmp     qword [rbx+CN.seat], 0
+        jne     .reply
+.send:
         mov     rdi, [rbx+CN.sock]
         call    plat_send
         test    eax, eax
@@ -137,6 +111,40 @@ send_now:                               ; rsi, edx = data
         mov     dword [rbx+CN.gone], 1
 .ret:
         ret
+.reply:                                 ; others wait: they must not wait for somebody who takes his time to read this
+        SAVE    r12, r13
+        mov     r12, rsi
+        mov     r13d, edx
+.piece:
+        test    r13d, r13d
+        jz      .sent
+        mov     rdi, [rbx+CN.sock]
+        call    plat_can_send
+        test    eax, eax
+        jz      .slow
+        mov     rsi, r12
+        mov     edx, SEND_PIECE
+        cmp     edx, r13d
+        cmova   edx, r13d
+        add     r12, rdx
+        sub     r13d, edx
+        call    .send
+        cmp     dword [rbx+CN.gone], 0
+        je      .piece
+.sent:
+        RESTORE r12, r13
+        ret
+.slow:
+        call    seat_away
+        push    rax
+        push    rax
+        mov     rsi, r12
+        mov     edx, r13d
+        call    .send
+        pop     rdi
+        pop     rdi
+        RESTORE r12, r13
+        jmp     seat_back
 rs_flush.ret    equ send_now.ret
 
 rs_str:                                 ; rdi = text, rsi = bytes
