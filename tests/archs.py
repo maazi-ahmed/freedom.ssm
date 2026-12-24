@@ -2,7 +2,8 @@
 
     python tests/archs.py --tools DIR [--exe bin/freedom.exe] [--work DIR] [names...]
 
-DIR holds the two helpers built from tests/tiny.c and tests/ref_logits.c (see there), and
+DIR holds the two helpers built from tests/tiny.c and tests/ref_logits.c (see there), for T5 also
+the one from tests/ref_t5.c, and
 the llama.cpp libraries they need are found through PATH.  For each architecture a model
 file is made with random weights and every optional tensor that llama.cpp knows, and more
 of them without some of those tensors or with quantised weights.  Both programs then
@@ -96,6 +97,7 @@ MOE = set('''llama4 cohere2moe grok qwen2moe qwen3moe qwen3next qwen3vlmoe qwen3
     minimax-01 minimax-m2 minimax-m3 rnd1 mimo2 kimi-linear kimi-k3 kimi-k31 glm5-next step35 mistral4 mistral-large4 mellum laguna
     maple granitemoe inkling2 inkling2_loop minicpm5_moe flint muse-spark maion-coder bienenelfe1 kolibri1 ergo
     beam nemochonk zaya1 raon1 xing4_0 metis16 clover_moe deepseek2-ocr'''.split())
+SEQ = {'t5', 't5encoder'}      # one half of the model reads, the other one writes (or there is only the first one)
 MLA = set('deepseek2 deepseek32 glm-dsa dots3note kimi-linear bailingmoe3 kimi-k3 kimi-k31 glm5-next mistral4 mistral-large4 hy_v4 hy_v4_flash raon1 xing4_0'.split())
 HYBRID = set('plamo2 jamba nemotron_h nemotron_h_moe granitehybrid lfm2 lfm2moe lfm3 kimi-linear bailingmoe3 kimi-k3 kimi-k31'.split())
 # llama.cpp lets it choose blocks only with the fast attention; that rounds the caches of layers without an index to F16
@@ -189,6 +191,7 @@ def meta(arch, moe):
         m.update({'hyper_connection.count': 4, 'hyper_connection.epsilon': 1e-6, 'hyper_connection.magnitude': 2.0, 'swiglu_clamp_exp': 10.0,
                   'expert_weights_scale': 1.0, 'expert_weights_norm': True, 'attention.indexer.types': [1 - i % 2 for i in range(layers)]})
     if arch == 'sensenova_u1': m['rope.freq_base_spatial'] = 10000.0
+    if arch in SEQ: m.update({'decoder_block_count': layers, 'decoder_start_token_id': 0})
     if arch == 'xing4_0': m.update({'hyper_connection.count': 4, 'hyper_connection.sinkhorn_iterations': 20, 'hyper_connection.epsilon': 1e-6})
     if arch in ('deepseek4', 'deepseek41'):
         m.update({'attention.key_length': head, 'attention.value_length': head, 'rope.dimension_count': head // 2,
@@ -294,7 +297,7 @@ def meta(arch, moe):
 # a scale for each of its rows, "ones" a single one, "experts" one for every expert.
 PLAIN = ['', '-bias', '-output.weight -rope']
 # some graphs of llama.cpp forget a bias that their files never have
-GELU = set('phi2 gpt2 starcoder starcoder2 codeshell falcon bloom mpt gemma4 gemma3n bert nomic-bert-moe jina-bert-v2 jina-bert-v3 gemma-embedding gemma-embedding2'.split())  # llama.cpp uses a rough table (--rough-gelu)
+GELU = set('phi2 gpt2 starcoder starcoder2 codeshell falcon bloom mpt gemma4 gemma3n bert nomic-bert-moe jina-bert-v2 jina-bert-v3 gemma-embedding gemma-embedding2 t5 t5encoder'.split())  # llama.cpp uses a rough table (--rough-gelu)
 ONLY_PLAIN = ['-bias', '-bias -output.weight -rope']
 NO_QKV = ' -attn_q.bias -attn_k.bias -attn_v.bias'
 TEXT_VL = ' rope.dimension_sections=[24,20,20,0] rope.freq_base=5000000.0'  # the last pairs do not turn in llama.cpp
@@ -417,6 +420,11 @@ TESTS = {
     'cogvlm': ['', '-output.weight rope.freq_base=500.0 rope.scaling.type=yarn rope.scaling.factor=4.0 rope.scaling.original_context_length=64', 'attention.head_count=4 attention.head_count_kv=4 attention.layer_norm_rms_epsilon=0.1 -rope', 'attention.head_count=16 attention.head_count_kv=16'],
     'deepseek2-ocr': ['', 'expert_count=5 expert_used_count=3 expert_weights_scale=2.5 expert_weights_norm=true', '-output.weight -exp_probs_b leading_dense_block_count=0 attention.head_count=4 attention.head_count_kv=4', 'expert_gating_func=1 expert_count=5 expert_used_count=2 block_count=3 leading_dense_block_count=2'],
     'sensenova_u1': ['', '-output.weight attention.head_count=4 attention.head_count_kv=2 rope.freq_base=5000000.0', 'attention.key_length=96 attention.value_length=96 attention.layer_norm_rms_epsilon=0.1', 'attention.key_length=32 attention.value_length=32 attention.head_count=4 attention.head_count_kv=1 rope.scaling.type=linear rope.scaling.factor=4.0'],
+    't5': ['', '-output.weight -ffn_gate', 'attention.head_count=4 attention.head_count_kv=4 attention.relative_buckets_count=32',
+           'block_count=4 decoder_block_count=2 decoder_start_token_id=5', 'block_count=3 decoder_block_count=1 -enc.blk.1.attn_rel_b -dec.blk.1.attn_rel_b',
+           'attention.key_length=64 attention.value_length=64 attention.head_count=3 attention.head_count_kv=3 attention.relative_buckets_count=20'],
+    't5encoder': ['pool=none', 'pool=mean -ffn_gate', 'pool=last attention.head_count=4 attention.head_count_kv=4 attention.relative_buckets_count=16',
+                  'pool=none block_count=3 -enc.blk.2.attn_rel_b'],
     'dream': ['-output.bias', '-output.bias -output.weight attention.head_count=4 attention.head_count_kv=2 rope.freq_base=1000000.0', '-output.bias rope.scaling.type=linear rope.scaling.factor=4.0'],
     'llada': ['-bias', '-bias -output.weight attention.head_count=4 attention.head_count_kv=2 rope.scaling.type=linear rope.scaling.factor=4.0', '-bias attention.key_length=64 attention.value_length=64'],
     'llada-moe': ['', 'expert_count=5 expert_used_count=3 attention.head_count=4 attention.head_count_kv=2'],
@@ -634,6 +642,9 @@ def make(args, arch, variant, path):
         rng, experts = random.Random(4), max((t[1][1] for t in tensors if 'ffn_gate_inp.weight' in t[0]), default=0)      # a table: which experts a token asks
         tensors = [(n, d, 26, struct.pack(f'<{d[0] * d[1]}i', *(x for _ in range(d[1]) for x in rng.sample(range(experts), d[0])))) if 'tid2eid' in n else (n, d, k, data)
                    for n, d, k, data in tensors]
+        # (T5 does not divide its scores by anything: with random weights all attention would be on one token, and the
+        # last bit of a score would decide what comes out.  Trained ones have small queries.)
+        if arch in SEQ: tensors = [(n, d, k, array('f', (x / 16 for x in array('f', data))).tobytes() if 'attn_q' in n else data) for n, d, k, data in tensors]
         if 'joined' in words: tensors = joined(tensors)
         if 'glu' in words: tensors = glued(tensors)
         pattern = re.compile('|'.join(names.get(d, re.escape(d)) for d in drops))
@@ -665,7 +676,7 @@ def one(args, arch, variant, number):
     label = f'{arch} {variant}'.strip()
     path = os.path.join(args.work, f'{arch}-{number}.gguf')
     fast = arch in FAST and 'top_k' in variant
-    tool = args.ref_fast if fast else args.ref
+    tool = args.ref_fast if fast else args.ref_t5 if arch == 't5' else args.ref
     if args.cache:      # models and scores of llama.cpp from an earlier run
         key = '|'.join([arch, variant, str(args.count)] + [str(os.path.getmtime(t)) for t in (args.tiny, tool)])
         path = os.path.join(args.cache, f'{arch}-{hashlib.md5(key.encode()).hexdigest()[:12]}.gguf')
@@ -687,6 +698,7 @@ def one(args, arch, variant, number):
                 full = path + '.full' if lora and not direct else path
                 if pool: run([args.ref_embed, full, args.ids, ref + '.new', pool[1], '1', 'f32'])
                 # (it holds the picture tokens of Chameleon back in the first scores of a batch only)
+                elif arch == 't5': run([tool, full, ids, ref + '.new', '32'])
                 else: run([tool, full, ids, ref + '.new', '1' if arch == 'chameleon' else str(count) if arch in DIFFUSE else '32', '1', 'f32'] + ['0', path + '.lora'] * bool(direct))
                 os.replace(ref + '.new', ref)
             except RuntimeError as e:
@@ -696,6 +708,7 @@ def one(args, arch, variant, number):
         more = args.more + ['--lora', path + '.lora'] * lora
         if args.together:   # several texts in one batch, and each of them alone
             if pool: return label, 'skip', 'no scores'
+            if arch in SEQ | DIFFUSE: return label, 'skip', 'it reads a text whole: one at a time'
             try: said = run([args.exe, '-m', path, '--ids', args.ids, '--seats-test', '5', '--kv', args.kv, '-b', str(args.batch),
                              '-t', str(args.threads), '-c', '256'] + ['--rough-gelu'] * rough + more)
             except RuntimeError as e: return label, 'FAIL', str(e)
@@ -740,7 +753,7 @@ def main():
     p.add_argument('--together', action='store_true', help='does it matter whether other texts are in the same batch?')
     args = p.parse_args()
     end = '.exe' if os.name == 'nt' else ''
-    args.tiny, args.ref, args.ref_fast, args.ref_embed = (os.path.join(args.tools, n + end) for n in ('tiny', 'ref_logits', 'ref_fast', 'ref_embed'))
+    args.tiny, args.ref, args.ref_fast, args.ref_embed, args.ref_t5 = (os.path.join(args.tools, n + end) for n in ('tiny', 'ref_logits', 'ref_fast', 'ref_embed', 'ref_t5'))
     args.exe = os.path.abspath(args.exe)
     args.ids = os.path.join(args.work, f'ids{os.getpid()}.txt')
     x, ids = 12345, []

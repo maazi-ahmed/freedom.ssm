@@ -20,6 +20,7 @@ ropes_n         resd 1
         alignb  8
 plan_base       resq 1
 plan_end        resq 1
+plan_text       resq 1                  ; the first one for every batch: those before are done once for a text, see t5.asm
 plan_keep       resq 1                  ; after the last operation that remembers something
 plan_embd       resq 1                  ; after the vector that the scores are made from
 run_from        resq 1                  ; the operations of the job that is running
@@ -676,7 +677,7 @@ decode_alone:                           ; (decode is in seats.asm)
         rep     movsd
         call    state_save
         call    rope_prepare
-        mov     r12, [plan_base]
+        mov     r12, [plan_text]
         call    plan_run
         mov     eax, [d_n]
         add     eax, [n_past]

@@ -65,7 +65,7 @@ section CODE
 
 keep_can:                               ; ZF set: this model forgets every text at once, there is nothing to keep
         xor     eax, eax
-        cmp     dword [rc_both], BOTH_NONE
+        cmp     dword [rc_whole], 0
         sete    al
         test    eax, eax
         ret

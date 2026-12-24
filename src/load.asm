@@ -109,7 +109,7 @@ model_sizes:
 .auto:
         mov     dword [ctx_auto], 1
         mov     eax, CTX_WHOLE
-        cmp     dword [rc_both], BOTH_NONE
+        cmp     dword [rc_whole], 0
         jne     .least
         mov     eax, CTX_AUTO
 .least:
@@ -127,7 +127,7 @@ model_sizes:
 .ctx:
         mov     [n_ctx], eax
         mov     ecx, eax
-        cmp     dword [rc_both], BOTH_NONE
+        cmp     dword [rc_whole], 0
         jne     .batch_high
         mov     ecx, [opt_batch]
         test    ecx, ecx

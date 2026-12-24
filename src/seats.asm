@@ -107,7 +107,7 @@ seats_want:                             ; -> eax = replies at the same time that
         mov     eax, 1
         cmp     dword [serving], 0
         je      .ret
-        cmp     dword [rc_both], BOTH_NONE
+        cmp     dword [rc_whole], 0
         jne     .ret
         mov     eax, [opt_parallel]
         test    eax, eax

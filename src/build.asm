@@ -221,11 +221,18 @@ out_slot:
         mov     ecx, LY_size
         div     rcx
         mov     rbx, rdx
-        push    rax
+        mov     edi, eax
+        cmp     dword [t5_buckets], 0
+        jne     .halves
+        push    rdi
         PRINT   "blk."
         pop     rdi
         call    out_dec
         PRINT   "."
+        jmp     .in_layer
+.halves:                                ; reader and writer have layers of their own
+        call    t5_layer_name
+.in_layer:
         lea     r12, [layer_names]
         jmp     .find
 .model:
@@ -2274,6 +2281,7 @@ plan_build:                             ; after bind_tensors; n_ctx and n_batch 
         mov     [plan_base], rax
         mov     [plan_end], rax
         mov     [plan_keep], rax
+        mov     [plan_text], rax
         xor     eax, eax
         mov     [mats_n], eax
         mov     [wide_x], eax

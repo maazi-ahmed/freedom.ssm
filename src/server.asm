@@ -2524,6 +2524,10 @@ reply_request:                          ; rax = what makes tokens of the request
         mov     dword [ids_told], 0
         mov     ecx, [rq_budget]
         mov     [rp_budget], ecx
+        lea     rax, [seq_allows]
+        call    try
+        test    ecx, ecx
+        jz      .failed
         mov     rax, [rq_text]
         mov     rdx, [rq_text+8]
         call    turn_run

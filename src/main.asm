@@ -91,6 +91,7 @@
         SOURCE  "graniteswitch.asm"
         SOURCE  "metis.asm"
         SOURCE  "diffuse.asm"
+        SOURCE  "t5.asm"
         SOURCE  "zaya1.asm"
         SOURCE  "engine.asm"
         SOURCE  "load.asm"
@@ -558,6 +559,7 @@ test_logits:
         jne     embed_test
         cmp     dword [opt_seats_test], 0
         jne     batch_test
+        call    seq_ids
         xor     r12d, r12d              ; tokens done
         xor     r13d, r13d              ; append after the first batch
 .batch:
@@ -649,6 +651,8 @@ bench:
 .fill_next:
         dec     ecx
         jnz     .fill
+        mov     ebx, [opt_read]
+        call    seq_ids
         ; once to bring the model into memory
         lea     rdi, [tokens]
         mov     esi, 1

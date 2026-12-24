@@ -83,6 +83,8 @@ rc_gate_act     resd 1                  ; what the gates of attention go through
 rc_gate_beta    resd 1                  ;   or f(b x) / b
 rc_both         resd 1                  ; what a token sees: BOTH_*
 rc_diffuse      resd 1                  ; not 0: it fills in blanks everywhere, so many at a time (1 = all), see diffuse.asm
+rc_seq          resd 1                  ; 1 = one half of the model reads a text, the other one writes, see t5.asm
+rc_whole        resd 1                  ; 1 = a text has to be read at once
 rc_vector       resd 1                  ; floats of the vector that the layers leave, 0 = as many as the embedding has
 rc_causal       resd 1
 rc_cls_from     resd 1                  ; for scores of documents: POOL_MEAN when the file does not say it, see embed.asm
@@ -200,6 +202,8 @@ arch_table:
   ARCH "modern-bert",   F_LN | F_SWA | F_DENSE1,        ACT_GELU_ERF, GATE_SOFTMAX, su_modern_bert
   ARCH "eurobert",      0,                              ACT_SILU,  GATE_SOFTMAX, su_both
   ARCH "llama-embed",   F_ADJ | F_MNORM,                ACT_SILU,  GATE_SOFTMAX, su_both
+  ARCH "t5",            F_NOROPE,                       ACT_GELU,  GATE_SOFTMAX, su_t5
+  ARCH "t5encoder",     F_NOROPE,                       ACT_GELU,  GATE_SOFTMAX, su_t5encoder
   ARCH "dream",         0,                              ACT_SILU,  GATE_SOFTMAX, su_dream
   ARCH "llada",         F_ADJ,                          ACT_SILU,  GATE_SOFTMAX, su_llada
   ARCH "llada-moe",     0,                              ACT_SILU,  GATE_SOFTMAX, su_llada_moe
@@ -648,6 +652,11 @@ arch_load:                              ; after gguf_open: everything up to the 
         call    rax
 .set_up:
         call    both_settings
+        xor     eax, eax
+        cmp     dword [rc_both], BOTH_NONE
+        setne   al
+        or      eax, [rc_seq]
+        mov     [rc_whole], eax
         ; the vocabulary is as large as the table of embeddings
         mov     rax, [model_slots + G_EMBD + SL.w]
         test    rax, rax
@@ -682,6 +691,8 @@ arch_load:                              ; after gguf_open: everything up to the 
         DIE     "the sizes given in the model file are not supported"
 
 both_settings:                          ; do the tokens see those that follow?
+        cmp     dword [rc_seq], 0
+        jne     .halves
         cmp     dword [rc_diffuse], 0
         jne     .blanks
         xor     ecx, ecx
@@ -709,6 +720,8 @@ both_settings:                          ; do the tokens see those that follow?
         mov     eax, BOTH_ALL
 .set:
         mov     [rc_both], eax
+        ret
+.halves:                                ; one half does, the other one does not
         ret
 .blanks:                                ; always, whatever the file says
         mov     dword [rc_causal], 0

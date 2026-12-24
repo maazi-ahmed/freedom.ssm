@@ -1,7 +1,8 @@
 /* Reference for the tests: the vectors of llama.cpp for a text of given tokens.
  *   ref_embed MODEL IDS_FILE OUT_FILE [none|mean|cls|last|rank] [threads] [f32|bf16 cache]
  * Writes the floats as they come out of the model, like freedom embed --ids --dump: one vector, or one for
- * every token, or the scores of a model that judges documents.
+ * every token, or the scores of a model that judges documents.  A T5 encoder is asked with llama_encode, where
+ * every token sees all the others; llama_decode would let it look backwards only.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -44,7 +45,8 @@ int main(int argc, char **argv) {
     for (int i = 0; i < n; i++) {
         b.token[i] = ids[i]; b.pos[i] = i; b.n_seq_id[i] = 1; b.seq_id[i][0] = 0; b.logits[i] = 1;
     }
-    if (llama_decode(ctx, b)) { fprintf(stderr, "decode failed\n"); return 1; }
+    int encodes = llama_model_has_encoder(model) && !llama_model_has_decoder(model);
+    if (encodes ? llama_encode(ctx, b) : llama_decode(ctx, b)) { fprintf(stderr, "decode failed\n"); return 1; }
     pooling = llama_pooling_type(ctx);
     int width = pooling == LLAMA_POOLING_TYPE_RANK ? (int)llama_model_n_cls_out(model) : llama_model_n_embd_out(model);
     f = fopen(argv[3], "wb"); if (!f) return 1;

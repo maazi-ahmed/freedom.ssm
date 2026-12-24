@@ -62,7 +62,7 @@ engine_init:                            ; after model_load; n_ctx, n_batch, n_th
         call    plat_memory
         shr     rax, 2                  ; a quarter of the memory for what the model keeps in mind
         mov     rcx, [kv_total]
-        cmp     dword [rc_both], BOTH_NONE
+        cmp     dword [rc_whole], 0
         je      .compare
         mov     rcx, [rsp]              ; all of it grows with the text that is read at once
 .compare:
@@ -81,7 +81,7 @@ engine_init:                            ; after model_load; n_ctx, n_batch, n_th
         cmp     eax, ecx
         cmovb   eax, ecx
         mov     [n_ctx], eax
-        cmp     dword [rc_both], BOTH_NONE
+        cmp     dword [rc_whole], 0
         je      .smaller
         mov     [n_batch], eax
 .smaller:
@@ -100,10 +100,11 @@ engine_init:                            ; after model_load; n_ctx, n_batch, n_th
         call    engine_layout
         mov     rax, [bufs + B_L*BF_size + BF.ptr]
         mov     [logits], rax
+        call    seq_batch
         call    rope_init
         jmp     gpu_ready
 .kv_unsaid:                             ; what is forgotten after every text needs little room
-        cmp     dword [rc_both], BOTH_NONE
+        cmp     dword [rc_whole], 0
         jne     .kv_exact
         jmp     .kv_set
 .kv_bad:
@@ -295,6 +296,9 @@ engine_layout:                          ; rdi = address of the memory (0 to meas
         mov     [r15+LY.ring], eax
         cmp     dword [r15+LY.same], 0
         jne     .same
+        cmp     dword [r15+LY.sees], SEES_TEXT
+        je      .text
+.own:
         cmp     dword [r15+LY.dev], 0
         je      .cells_here
         cmp     dword [opt_gpu_check], 0
@@ -361,6 +365,18 @@ engine_layout:                          ; rdi = address of the memory (0 to meas
         imul    rax, rcx
         mov     rdi, rax
         ret
+.text:                                  ; the layers of an encoder take turns with the memory of the first one
+        lea     rcx, [layers]
+        cmp     r15, rcx
+        je      .own
+        mov     edx, [rcx+LY.kv_heads]
+        cmp     [r15+LY.kv_heads], edx
+        jne     .own
+        mov     rax, [rcx+LY.kcache]
+        mov     [r15+LY.kcache], rax
+        mov     rax, [rcx+LY.vcache]
+        mov     [r15+LY.vcache], rax
+        jmp     .cached
 .both:                                  ; a text is read at once and then forgotten,
         cmp     dword [rc_shared], 0
         jne     .ring
