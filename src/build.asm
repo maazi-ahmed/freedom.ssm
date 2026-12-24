@@ -1047,7 +1047,9 @@ layer_crop:                             ; edi = buffers that are still needed.  
 %endmacro
 
 head_norms:                             ; every query and key by itself; those without weights only
-        call    .queries                ;   where positions rotate
+        cmp     dword [rc_norm_halves], 0       ;   where positions rotate
+        jne     head_halves
+        call    .queries
         cmp     dword [r15+LY.caches], 0
         je      .ret
         test    dword [rc_flags], F_BAREV

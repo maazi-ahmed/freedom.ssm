@@ -71,6 +71,8 @@ rc_rope_when    resd 1                  ; which layers rotate: ROPE_*
 rc_rope_skip    resd 1
 rc_rope_kv      resq 1                  ; a list that says it for every layer, or 0
 rc_swa_plain    resd 1                  ; 1 = sliding window layers rotate without scaling
+rc_rope_plain   resd 1                  ; 1 = factors for angles in the file do not count
+rc_norm_halves  resd 1                  ; 1 = the two halves of a query or key are normed one by one
 rc_rope_first   resd 1                  ; the first layers that rotate in any case
 rc_vocab        resd 1                  ; tokens, if the matrices have rows for more
 rc_groups       resd 1                  ; the experts stand in this many groups,
@@ -268,6 +270,9 @@ arch_table:
   ARCH "qwen35",        F_POSTFFN,                      ACT_SILU,  GATE_SOFTMAX, su_qwen35
   ARCH "qwen35moe",     F_POSTFFN | F_MNORM,            ACT_SILU,  GATE_SOFTMAX, su_qwen35
   ARCH "clover_moe",    F_POSTFFN | F_MNORM,            ACT_SILU,  GATE_SOFTMAX, su_clover
+  ARCH "cogvlm",        0,                              ACT_SILU,  GATE_SOFTMAX, su_cogvlm
+  ARCH "deepseek2-ocr", F_KEXPERT,                      ACT_SILU,  GATE_SOFTMAX, su_deepseek2_ocr
+  ARCH "sensenova_u1",  0,                              ACT_SILU,  GATE_SOFTMAX, su_sensenova
   ARCH "qwen3next",     F_POSTFFN | F_MNORM,            ACT_SILU,  GATE_SOFTMAX, su_qwen35
   ARCH "qwen4exp",      F_MNORM,                        ACT_SILU,  GATE_SOFTMAX, su_qwen4
   ARCH "inkling2",      F_NOROPE | F_SWA | F_KSCALE,    ACT_SITU,  GATE_SIGMOID, su_inkling2
@@ -869,6 +874,7 @@ layer_rope:                             ; r15 = layer, r14d = its number: how it
 rope_factors:                           ; -> rax = factors for the angles of this layer, or 0; xmm0-2 kept
         mov     eax, [rc_swa_plain]
         and     eax, [r15+LY.swa]
+        or      eax, [rc_rope_plain]
         jnz     .plain
         sub     rsp, 24
         movsd   [rsp], xmm0

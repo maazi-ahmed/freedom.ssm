@@ -856,3 +856,97 @@ c_other_ways:
         cmp     ebp, [r15+OP.m]
         jb      .head
         ret
+
+; ---- text parts of models that look at pictures ---------------------------------------------
+
+rope_unscaled:                          ; positions rotate without anything that makes texts longer
+        mov     dword [rc_rope_plain], 1
+        SETF    rope_scale, f_one
+        SETF    rope_mul, f_one
+        mov     dword [rope_yarn], 0
+        ret
+
+su_cogvlm:                              ; always the usual angles, whatever the file says
+        SETF    rope_base, f_1e4
+        SETFN   rc_shape, .shape
+        jmp     rope_unscaled
+.shape:
+        UNUSED  S_VIS_QKV, S_VIS_O, S_VIS_GATE, S_VIS_DOWN, S_VIS_UP
+        jmp     shape_std
+
+su_deepseek2_ocr:                       ; the layers of DeepSeek 2 with the usual attention
+        cmp     dword [rc_gating], 0
+        jne     .gating
+        mov     dword [rc_gating], GATE_SOFTMAX
+.gating:
+        mov     eax, [rope_base]
+        cmp     eax, [f_1e4]
+        jne     .bad
+        movss   xmm0, [f_one]
+        ucomiss xmm0, [rope_scale]
+        jne     .bad
+        ucomiss xmm0, [rope_mul]
+        jne     .bad
+        mov     eax, [hp_hk]
+        mov     [hp_rot], eax
+        jmp     rope_unscaled
+.bad:
+        DIE     "the angles of the positions in this model file are not supported"
+
+; The first half of a head turns with the position in the text, the second one with the place in a
+; picture: for text it stays as it is
+su_sensenova:
+        KEY_FLT ".rope.freq_base_spatial", var_eps
+        mov     dword [rc_norm_halves], 1
+        mov     eax, [hp_hk]
+        cmp     eax, [hp_hv]
+        jne     .bad
+        test    eax, 31                 ; both halves have to begin at a multiple of 16
+        jnz     .bad
+        shr     eax, 1
+        mov     [hp_rot], eax
+        jmp     rope_unscaled
+.bad:
+        DIE     "the sizes of the heads in this model file are not supported"
+
+head_halves:                            ; every half of a query and a key has a length of its own
+        SAVE    rbx, r12, r13
+        lea     rbx, [r15+S_Q_NORM]
+        QHEADS
+        call    .both
+        cmp     dword [r15+LY.caches], 0
+        je      .done
+        lea     rbx, [r15+S_K_NORM]
+        KHEADS
+        call    .both
+.done:
+        RESTORE rbx, r12, r13
+        ret
+.both:                                  ; rbx = slot, esi = the heads, r8d of them, one every r9d floats
+        mov     r12d, esi
+        mov     r13d, r8d
+        mov     rdi, [rbx+SL.w]
+        test    rdi, rdi
+        jz      .missing
+        mov     esi, [r15+LY.hk]
+        call    vec_data
+        mov     rbx, rax
+        call    .half
+        mov     eax, [r15+LY.hk]
+        shr     eax, 1
+        add     r12d, eax
+        lea     rbx, [rbx+rax*4]
+.half:
+        xor     edi, edi
+        mov     esi, r12d
+        mov     edx, r12d
+        mov     ecx, [r15+LY.hk]
+        shr     ecx, 1
+        mov     r8d, r13d
+        mov     r9d, [r15+LY.hkp]
+        call    e_norm
+        mov     [rax+OP.p], rbx
+        ret
+.missing:
+        mov     rdi, rbx
+        jmp     slot_missing

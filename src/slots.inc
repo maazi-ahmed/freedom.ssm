@@ -210,6 +210,11 @@
         SLOT    S_LAUREL_L,     "laurel_l"
         SLOT    S_LAUREL_R,     "laurel_r"
         SLOT    S_LAUREL_NORM,  "laurel_post_norm"
+        SLOT    S_VIS_QKV,      "vis_attn_qkv"          ; CogVLM: the same for pictures
+        SLOT    S_VIS_O,        "vis_attn_output"
+        SLOT    S_VIS_GATE,     "vis_gate"
+        SLOT    S_VIS_DOWN,     "vis_down"
+        SLOT    S_VIS_UP,       "vis_up"
         SLOT    S_ROPE_FREQS,   "rope_freqs"
         SLOT    S_ROPE_LONG,    "rope_factors_long"
         SLOT    S_ROPE_SHORT,   "rope_factors_short"
