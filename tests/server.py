@@ -452,7 +452,7 @@ def interface():
                            'no messages': '{"stream":false}', 'messages no list': '{"messages":5}', 'empty list': '{"messages":[]}',
                            'bad escape': '{"messages":[{"role":"user","content":"\\q"}]}', 'list': '[1]',
                            'no role': '{"messages":[{"content":"a"}]}', 'picture': '{"messages":[{"role":"user","content":[{"type":"image_url"}]}]}',
-                           'several': '{"messages":[{"role":"user","content":"a"}],"n":2}',
+                           'no replies': '{"messages":[{"role":"user","content":"a"}],"n":0}', 'too many': '{"messages":[{"role":"user","content":"a"}],"n":5000}',
                            'deep': '{"a":' + '[' * 100000}.items():
             status, h, d = s.ask('POST', '/v1/chat/completions', body)
             check('bad request: ' + name, status == 400 and json.loads(d)['error']['type'] == 'invalid_request_error', (status, d[:200]))
@@ -605,7 +605,7 @@ def interface():
         check('top_logprobs alone', status == 400 and 'requires logprobs' in d['error']['message'], d)
         check('no logprobs', 'logprobs' not in s.chat(user, max_tokens=2)[1]['choices'][0])
 
-        for body in ({}, {'prompt': []}, {'prompt': ['a', 'b'], 'n': 2}, {'prompt': [99999]}, {'prompt': [[1], [2]]}):
+        for body in ({}, {'prompt': []}, {'prompt': [99999]}, {'prompt': [[1], [99999]]}, {'prompt': [{}]}):
             check(f'no prompt: {body}', s.post('/v1/completions', **body)[0] == 400)
         t = s.post('/tokenize', content='w300<|im_end|>é', with_pieces=True)[1]['tokens']
         check('tokenize', '<|im_end|>' in [x['piece'] for x in t] and [195] in [x['piece'] for x in t], t)
@@ -1299,6 +1299,91 @@ def together():
         check('the program did not end', s.end(), s.log[-900:])
 
 
+def choices():
+    """Several replies to a request, lists of prompts, the prompt in the answer, and how likely its tokens are."""
+    folder = WORK / 'choices'
+    folder.mkdir()
+    (folder / 'one.gguf').write_bytes(models.model(3))
+    import numpy as np
+    long = ' '.join(f'w{300 + i * 7 % 390}' for i in range(150))
+    texts = ['w300 w301 w302', 'w410', long, 'w500 w300']
+    for args in (('-np', 4), ('-np', 1), ('-np', 4, '--cache-ram', 0)):
+        s = Server(folder, 'one', '-c', 4096, *args)
+        try:
+            def text(prompt, path='/v1/completions', **more):
+                return s.post(path, **{'prompt': prompt, 'max_tokens': 12, 'temperature': 0, 'ignore_eos': True, **more})[1]
+            one = [text(t) for t in texts]
+            words = [a['choices'][0]['text'] for a in one]
+            a = text(texts)
+            check('several prompts', [c['text'] for c in a['choices']] == words and [c['index'] for c in a['choices']] == [0, 1, 2, 3], (a, words))
+            check('... their tokens are counted together', a['usage']['prompt_tokens'] == sum(x['usage']['prompt_tokens'] for x in one)
+                  and a['usage']['completion_tokens'] == 48 and a['usage']['total_tokens'] == a['usage']['prompt_tokens'] + 48, a['usage'])
+            ids = [s.post('/tokenize', content=t, add_special=True)[1]['tokens'] for t in texts]
+            check('... as tokens', [c['text'] for c in text(ids)['choices']] == words and text(ids[0])['choices'][0]['text'] == words[0])
+            check('... mixed', [c['text'] for c in text([texts[0], ids[1], {'prompt_string': texts[3]}])['choices']] == [words[0], words[1], words[3]])
+            a = text(texts, '/completion')
+            check('... in the form of llama.cpp', [(x['index'], x['content'], x['prompt']) for x in a] == [(n, w, t) for n, (w, t) in enumerate(zip(words, texts))], a)
+            check('a list with one text', text(texts[:1], '/completion')['content'] == words[0] and text(texts[:1])['choices'][0]['text'] == words[0])
+
+            a = text(texts[:2], n=3, temperature=1.0, seed=7, max_tokens=20)
+            each = [text(texts[k // 3], temperature=1.0, seed=7 + k % 3, max_tokens=20)['choices'][0]['text'] for k in range(6)]
+            check('n for every prompt', [c['text'] for c in a['choices']] == each and len(set(each)) == 6 and [c['index'] for c in a['choices']] == list(range(6)), (a, each))
+            chat = {'messages': [{'role': 'user', 'content': long}], 'max_tokens': 20, 'temperature': 1.0, 'ignore_eos': True, 'seed': 3}
+            a = s.post('/v1/chat/completions', n=5, **chat)[1]
+            each = [s.post('/v1/chat/completions', **{**chat, 'seed': 3 + k})[1] for k in range(5)]
+            check('n for a conversation', [c['message'] for c in a['choices']] == [x['choices'][0]['message'] for x in each]
+                  and a['usage']['prompt_tokens'] == each[0]['usage']['prompt_tokens'] and a['usage']['completion_tokens'] == 100, (a, each))
+
+            e, done = s.events('/v1/chat/completions', n=5, stream_options={'include_usage': True}, **chat)
+            got = [''.join(x['choices'][0]['delta'].get('content') or '' for x in e if x['choices'] and x['choices'][0]['index'] == k) for k in range(5)]
+            check('the same as a stream', done and got == [x['choices'][0]['message']['content'] for x in each] and len({x['id'] for x in e}) == 1, (got, e[:3]))
+            check('... with the sums at its end', e[-1]['choices'] == [] and {k: e[-1]['usage'][k] for k in ('prompt_tokens', 'completion_tokens')} == {
+                  k: a['usage'][k] for k in ('prompt_tokens', 'completion_tokens')} and sum('usage' in x for x in e) == 1, e[-2:])
+            e, done = s.events('/completion', prompt=texts, n_predict=12, temperature=0, ignore_eos=True)
+            check('several prompts as a stream', [''.join(x['content'] for x in e if x['index'] == k) for k in range(4)] == words and sum(x['stop'] for x in e) == 4, e[-3:])
+
+            a = text(texts[0], n=2, best_of=6, temperature=1.5, seed=1)
+            each = [text(texts[0], temperature=1.5, seed=1 + k, logprobs=0 + 1)['choices'][0] for k in range(6)]
+            each.sort(key=lambda c: -np.mean([t['logprob'] for t in c['logprobs']['content']]))
+            check('the best of six', [c['text'] for c in a['choices']] == [c['text'] for c in each[:2]] and a['choices'][0]['logprobs'] is None
+                  and [c['index'] for c in a['choices']] == [0, 1] and a['usage']['completion_tokens'] == 72, (a, each))
+
+            a = text(texts[0], echo=True)
+            check('the prompt in the answer', a['choices'][0]['text'] == texts[0] + words[0], a)
+            e, done = s.events('/v1/completions', prompt=texts[:2], echo=True, max_tokens=12, temperature=0, ignore_eos=True)
+            check('... in a stream', [''.join(x['choices'][0]['text'] for x in e if x['choices'][0]['index'] == k) for k in (0, 1)] == [t + w for t, w in zip(texts[:2], words)], e[:3])
+            a = text(long, echo=True, logprobs=2, max_tokens=0)
+            l = a['choices'][0]['logprobs']
+            check('how likely the prompt is', a['usage']['completion_tokens'] == 0 and len(l['tokens']) == len(ids[2]) == len(l['token_logprobs']) == len(l['top_logprobs']) == len(l['text_offset'])
+                  and l['token_logprobs'][0] is None and l['top_logprobs'][0] is None and all(x < 0 and len(t) <= 2 and x <= max(t.values()) + 1e-6 for x, t in zip(l['token_logprobs'][1:], l['top_logprobs'][1:])), a)
+            check('... the places of its tokens', ''.join(l['tokens']).strip() == long and l['text_offset'] == [len(''.join(l['tokens'][:k])) for k in range(len(l['tokens']))], l['text_offset'][:9])
+            for k in (1, 2, 5, 149):            # the same numbers as when it is asked after every token
+                p = text(ids[2][:k], logprobs=400)['choices'][0]['logprobs']['content'][0]['top_logprobs']
+                want = next((x['logprob'] for x in p if x['id'] == ids[2][k]), None)
+                check(f'... as after {k} tokens', want is None or abs(want - l['token_logprobs'][k]) < 2e-3, (want, l['token_logprobs'][k]))
+            a = text(texts[:2], n=2, echo=True, logprobs=1, max_tokens=3)
+            check('... for several', len(a['choices']) == 4 and all(c['logprobs']['token_logprobs'][0] is None and c['logprobs']['tokens'][-3:] and
+                  len(c['logprobs']['tokens']) == len(ids[k // 2]) + 3 for k, c in enumerate(a['choices'])), a)
+
+            for more, what in (({'n': 3, 'best_of': 2}, 'less than n'), ({'best_of': 2, 'stream': True}, 'no stream'), ({'n': 0}, 'whole numbers'), ({'n': 'x'}, 'whole numbers'),
+                               ({'n': 600, 'prompt': ['a', 'b']}, 'at most 1024'), ({'prompt': [texts[0], {'x': 1}]}, "'prompt' is missing"), ({'prompt': []}, "'prompt' is missing"),
+                               ({'prompt': ['a', [100000000]]}, 'does not know')):
+                status, a = s.post('/v1/completions', **{'prompt': 'w300', 'max_tokens': 2, **more})
+                check(f'refused: {what}', status == 400 and what in a['error']['message'], (status, a))
+            a = text([texts[0]] * 40, max_tokens=5)
+            check('many prompts', len(a['choices']) == 40 and len({c['text'] for c in a['choices']}) == 1, a)
+            # somebody goes away in the middle
+            c = socket.create_connection(('127.0.0.1', s.port))
+            body = json.dumps({'prompt': texts, 'n': 8, 'max_tokens': 3000, 'ignore_eos': True, 'stream': True}).encode()
+            c.sendall(b'POST /v1/completions HTTP/1.1\r\nHost: localhost\r\nContent-Length: %d\r\n\r\n' % len(body) + body)
+            c.recv(2000)
+            c.close()
+            t = time.time()
+            check('after a hang-up', text(texts[0])['choices'][0]['text'] == words[0] and time.time() - t < 6, time.time() - t)
+        finally:
+            check('the program did not end', s.end(), s.log[-900:])
+
+
 def with_key():
     s = Server(WORK / 'files', 'a', '--api-key', 'one,two', '--host', '127.0.0.1')
     try:
@@ -1413,7 +1498,7 @@ def manager():
 if __name__ == '__main__':
     start = time.time()
     try:
-        steps = {'downloads': downloads, 'terminal': terminal, 'interface': interface, 'apis': apis, 'vectors': vectors, 'extras': extras, 'turns': taking_turns, 'together': together, 'with_key': with_key, 'manager': manager}
+        steps = {'downloads': downloads, 'terminal': terminal, 'interface': interface, 'apis': apis, 'vectors': vectors, 'extras': extras, 'turns': taking_turns, 'together': together, 'choices': choices, 'with_key': with_key, 'manager': manager}
         if {'interface', 'apis', 'with_key'} & set(sys.argv):
             terminal()
         for name, step in steps.items():

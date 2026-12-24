@@ -2249,14 +2249,6 @@ rq_common:
         jne     .several
         mov     dword [rq_plain], 1
 .several:
-        mov     esi, V_DICT
-        mov     rdx, r12
-        FIELD   "n"
-        cmp     eax, V_INT
-        jne     .able
-        cmp     rdx, 1
-        jg      .one_only
-.able:
         mov     rdi, r12
         call    form_fields
         call    probs_fields
@@ -2266,6 +2258,7 @@ rq_common:
         lea     rdi, [rq_id]
         mov     esi, 24
         call    id_new
+        call    many_begin
         RESTORE r12
         ret
 .one_stop:                              ; rax, rdx = text -> rdx = LS with only this in it
@@ -2277,8 +2270,6 @@ rq_common:
         call    list_add
         pop     rdx
         ret
-.one_only:
-        DIE     "only one reply at a time is possible (n = 1)"
 
 ; How likely the tokens are: "logprobs": true with "top_logprobs", or "n_probs"; also "logprobs": 5 of older programs.  r12 = request
 probs_fields:
@@ -2371,6 +2362,7 @@ text_prepare:
         mov     esi, V_DICT
         mov     rdx, r12
         FIELD   "prompt"
+        call    prompt_of
         mov     [rq_prompt], rax
         mov     [rq_prompt+8], rdx
         cmp     eax, V_STR
@@ -2381,8 +2373,6 @@ text_prepare:
         mov     r14d, [rdx+LS.n]
         test    r14d, r14d
         jz      .none
-        cmp     dword [r13], V_LIST     ; several prompts
-        je      .several
         cmp     dword [r13], V_STR
         jne     .part
         call    .bos
@@ -2417,6 +2407,10 @@ text_prepare:
         call    .add
 .done:
         call    text_form
+        cmp     dword [rq_kind], RK_TEXT
+        jne     .no_echo
+        call    echo_wanted
+.no_echo:
         xor     eax, eax
         RESTORE r12, r13, r14
         ret
@@ -2436,8 +2430,6 @@ text_prepare:
         jmp     turn_add
 .none:
         DIE     "'prompt' is missing: a text, or a list of tokens"
-.several:
-        DIE     "only one prompt at a time is possible"
 .no_token:
         DIE     "the prompt has a token that the model does not know"
 
@@ -2446,14 +2438,15 @@ text_prepare:
 h_chat:                                 ; POST /v1/chat/completions
         xor     esi, esi                ; RK_CHAT
         lea     rax, [chat_prepare]
-        jmp     reply_request
+        jmp     many_request
 h_text:                                 ; POST /v1/completions
         mov     esi, RK_TEXT
         lea     rax, [text_prepare]
-        jmp     reply_request
+        jmp     many_request
 h_own:                                  ; POST /completion
         mov     esi, RK_OWN
         lea     rax, [text_prepare]
+        jmp     many_request
 
 reply_request:                          ; rax = what makes tokens of the request, esi = RK_*
         SAVE    r12, r13, r14
@@ -2622,7 +2615,9 @@ put_frame:                              ; what all pieces of the forms of OpenAI
         ret
 
 put_chat_piece:                         ; the frame around a piece of a conversation: put_chat_piece ... put_chat_end
-        PUT     '{"choices":[{"finish_reason":null,"index":0,"delta":'
+        PUT     '{"choices":[{"finish_reason":null,"index":'
+        call    put_rq_index
+        PUT     ',"delta":'
         ret
 put_chat_end:
         call    probs_new
@@ -2638,7 +2633,20 @@ put_logprobs:                           ; {"content":[...]}, or null when there 
         call    probs_new
         jz      .none
         PUT     '{"content":'
+        mov     edi, [pb_told]
+        push    rdi
         call    put_probs
+        pop     rdi
+        cmp     dword [rq_kind], RK_TEXT
+        jne     .end
+        cmp     dword [pb_post], 0
+        jne     .end
+        mov     [pb_told], edi
+        call    put_old_probs
+        mov     rax, [pb_rows]
+        mov     eax, [rax+LS.n]
+        mov     [pb_told], eax
+.end:
         PUT     '}'
         ret
 .none:
@@ -2652,7 +2660,7 @@ reply_first:                            ; before the first piece of a conversati
         jne     .ret
         inc     dword [rq_begun]
         cmp     dword [rq_kind], RK_CHAT
-        jne     .ret
+        jne     .echo
         PIECE_BEGIN
         call    put_chat_piece
         PUT     '{"role":"assistant","content":null}'
@@ -2661,14 +2669,41 @@ reply_first:                            ; before the first piece of a conversati
         PIECE_END
 .ret:
         ret
+.echo:                                  ; the prompt belongs to the answer
+        cmp     dword [rq_echo], V_UNDEF
+        je      .ret
+        PIECE_BEGIN
+        PUT     '{"choices":[{"text":'
+        mov     rsi, [rq_echo]
+        mov     rdx, [rq_echo+8]
+        call    put_text
+        call    put_text_end
+        PUT     '}'
+        PIECE_END
+        ret
+put_text_end:                           ; behind the text of a piece for /v1/completions
+        PUT     ',"index":'
+        call    put_rq_index
+        PUT     ',"logprobs":'
+        call    put_logprobs
+        PUT     ',"finish_reason":null}]'
+        LSTR    rdi, esi, 'text_completion'
+        jmp     put_frame
 
 check_gone:                             ; when nobody listens any more, the reply ends
         cmp     dword [rbx+CN.gone], 0
         jne     .stop
+        mov     rax, [rbx+CN.many]
+        test    rax, rax
+        jz      .look
+        cmp     dword [rax+MN.stop], 0
+        jne     .gone
+.look:
         mov     rdi, [rbx+CN.sock]
         call    plat_gone
         test    eax, eax
         jz      .ret
+.gone:
         mov     dword [rbx+CN.gone], 1
 .stop:
         mov     dword [stop_flag], 1
@@ -2734,7 +2769,9 @@ reply_progress:                         ; after every batch of the prompt: edi =
         call    put_chat_end
         jmp     .numbers
 .own:
-        PUT     '{"index":0,"content":"","stop":false'
+        PUT     '{"index":'
+        call    put_rq_index
+        PUT     ',"content":"","stop":false'
 .numbers:
         call    put_progress
         PUT     '}'
@@ -2802,7 +2839,9 @@ reply_piece:                            ; rdi = text, esi = bytes, edx = 1: thou
         je      .chat
         cmp     eax, RK_TEXT
         je      .text
-        PUT     '{"index":0,"content":'
+        PUT     '{"index":'
+        call    put_rq_index
+        PUT     ',"content":'
         mov     rsi, r13
         mov     rdx, r12
         call    put_text
@@ -2826,11 +2865,7 @@ reply_piece:                            ; rdi = text, esi = bytes, edx = 1: thou
         mov     rsi, r13
         mov     rdx, r12
         call    put_text
-        PUT     ',"index":0,"logprobs":'
-        call    put_logprobs
-        PUT     ',"finish_reason":null}]'
-        LSTR    rdi, esi, 'text_completion'
-        call    put_frame
+        call    put_text_end
         jmp     .timings
 .chat:
         call    put_chat_piece
@@ -2938,20 +2973,28 @@ put_timings:                            ; ,"timings":{...}
         PUT     '}'
         ret
 put_usage:                              ; ,"usage":{...}
+        mov     edi, [turn_count]
+        mov     esi, [turn_kept]
+        mov     edx, [count_reply]
+put_usage_of:                           ; the same for: edi = tokens of the prompt, esi = those the cache had, edx = tokens written
+        SAVE    r12, r13, r14
+        mov     r12d, edi
+        mov     r13d, esi
+        mov     r14d, edx
         PUT     ',"usage":{"completion_tokens":'
-        mov     edi, [count_reply]
+        mov     edi, r14d
         call    put_int
         PUT     ',"prompt_tokens":'
-        mov     edi, [turn_count]
+        mov     edi, r12d
         call    put_int
         PUT     ',"total_tokens":'
-        mov     edi, [turn_count]
-        add     edi, [count_reply]
+        lea     edi, [r12+r14]
         call    put_int
         PUT     ',"prompt_tokens_details":{"cached_tokens":'
-        mov     edi, [turn_kept]
+        mov     edi, r13d
         call    put_int
         PUT     '}}'
+        RESTORE r12, r13, r14
         ret
 
 put_reason:                             ; why the reply is over
@@ -2983,11 +3026,15 @@ reply_finish:                           ; the end of a stream, or the whole answ
         jne     .last_text
         PUT     '{"choices":[{"finish_reason":'
         call    put_reason
-        PUT     ',"index":0,"delta":{}'
+        PUT     ',"index":'
+        call    put_rq_index
+        PUT     ',"delta":{}'
         call    put_chat_end
         jmp     .last
 .last_text:
-        PUT     '{"choices":[{"text":"","index":0,"logprobs":'
+        PUT     '{"choices":[{"text":"","index":'
+        call    put_rq_index
+        PUT     ',"logprobs":'
         call    put_logprobs
         PUT     ',"finish_reason":'
         call    put_reason
@@ -3009,6 +3056,8 @@ reply_finish:                           ; the end of a stream, or the whole answ
         jne     .over
         cmp     dword [rq_usage], 0
         je      .over
+        call    many_usage              ; with several replies the last one sends the sums
+        je      .ret
         PIECE_BEGIN
         PUT     '{"choices":[]'
         LSTR    rdi, esi, 'chat.completion.chunk'
@@ -3018,6 +3067,8 @@ reply_finish:                           ; the end of a stream, or the whole answ
         PUT     '}'
         PIECE_END
 .over:
+        cmp     qword [rbx+CN.many], 0  ; (others follow)
+        jne     .ret
         VTEXT   "[DONE]"
         jmp     event_send
 .ret:
@@ -3031,7 +3082,9 @@ reply_finish:                           ; the end of a stream, or the whole answ
         jne     .whole_text
         PUT     '{"choices":[{"finish_reason":'
         call    put_reason
-        PUT     ',"index":0,"message":{'
+        PUT     ',"index":'
+        call    put_rq_index
+        PUT     ',"message":{'
         call    put_message
         PUT     '}'
         call    probs_new
@@ -3044,9 +3097,10 @@ reply_finish:                           ; the end of a stream, or the whole answ
         jmp     .frame
 .whole_text:
         PUT     '{"choices":[{"text":'
-        lea     rdx, [rp_answer]
-        call    put_grown
-        PUT     ',"index":0,"logprobs":'
+        call    .echo_answer
+        PUT     ',"index":'
+        call    put_rq_index
+        PUT     ',"logprobs":'
         call    put_logprobs
         PUT     ',"finish_reason":'
         call    put_reason
@@ -3054,6 +3108,7 @@ reply_finish:                           ; the end of a stream, or the whole answ
         LSTR    rdi, esi, 'text_completion'
 .frame:
         call    put_frame
+        call    many_usage
         call    put_usage
         call    put_timings
         PUT     '}'
@@ -3064,11 +3119,29 @@ reply_finish:                           ; the end of a stream, or the whole answ
         mov     edi, 200
         jmp     answer_json
 
+.echo_answer:                           ; the text of the answer, with the prompt when that is wanted
+        lea     rdx, [rp_answer]
+        cmp     dword [rq_echo], V_UNDEF
+        je      put_grown
+        SB_BEGIN
+        mov     rsi, [rq_echo]
+        mov     rdx, [rq_echo+8]
+        call    put_val
+        lea     rdx, [rp_answer]
+        call    text_value
+        mov     rsi, rax
+        call    put_val
+        SB_END
+        mov     rsi, rax
+        jmp     put_text
+
 .own:                                   ; the form of llama.cpp has all in the last piece, except the text
         lea     rdi, [rbx+CN.arena]
         call    desk_take
         SB_BEGIN
-        PUT     '{"index":0,"content":'
+        PUT     '{"index":'
+        call    put_rq_index
+        PUT     ',"content":'
         lea     rdx, [rp_answer]
         cmp     dword [rq_stream], 0
         je      .own_text

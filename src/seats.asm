@@ -89,6 +89,7 @@ seat_parts:
         PART    pb_rows, pb_piece
         PART    stop_flag, stop_flag + 4
         PART    steer_wish, steer_wish + 4
+        PART    rq_echo, rq_many_end
         dd      0
 
 section CODE
@@ -555,14 +556,15 @@ seats_batch:                            ; one batch for all who wait; with the e
         mov     dword [sh_count], 0
         mov     eax, [n_batch]
         mov     [sh_room], eax
-        ; those who write: all of their tokens
+        inc     dword [seat_first]      ; every time somebody else is the first
+        ; those who write, or want all scores: all of their tokens
         xor     ebp, ebp
 .short:
-        call    .seat
+        call    .turn
         jne     .short_next
-        mov     eax, [rbx+SEAT.run+RUN.n]
-        cmp     eax, 1
+        call    .long_one
         ja      .short_next
+        mov     eax, [rbx+SEAT.run+RUN.n]
         call    .add
 .short_next:
         inc     ebp
@@ -587,7 +589,7 @@ seats_batch:                            ; one batch for all who wait; with the e
 .count:
         call    .seat
         jne     .count_next
-        cmp     dword [rbx+SEAT.run+RUN.n], 1
+        call    .long_one
         jbe     .count_next
         inc     r13d
 .count_next:
@@ -596,20 +598,13 @@ seats_batch:                            ; one batch for all who wait; with the e
         jb      .count
         test    r13d, r13d
         jz      .run
-        inc     dword [seat_first]      ; every time somebody else is the first
         xor     ebp, ebp
 .read:
         cmp     dword [sh_room], 0
         je      .run
-        mov     eax, ebp
-        push    rbp
-        add     eax, [seat_first]
-        and     eax, SEATS_MAX - 1
-        mov     ebp, eax
-        call    .seat
-        pop     rbp
+        call    .turn
         jne     .read_next
-        cmp     dword [rbx+SEAT.run+RUN.n], 1
+        call    .long_one
         jbe     .read_next
         mov     eax, [sh_room]          ; an equal part of what is left, rounded up
         add     eax, r13d
@@ -659,6 +654,20 @@ seats_batch:                            ; one batch for all who wait; with the e
         cmp     ebp, [sh_count]
         jb      .result
         RESTORE rbx, rbp, r12, r13
+        ret
+.long_one:                              ; the reply rbx -> flags as if: is it one that reads?
+        mov     eax, [rbx+SEAT.run+RUN.n]
+        cmp     eax, 1
+        je      .long_ret
+        cmp     eax, [rbx+SEAT.run+RUN.want]
+.long_ret:
+        ret
+.turn:                                  ; the same as .seat, but counted from another one every time
+        push    rbp
+        add     ebp, [seat_first]
+        and     ebp, SEATS_MAX - 1
+        call    .seat
+        pop     rbp
         ret
 .seat:                                  ; ebp = number -> rbx = the reply, ZF set: it waits
         imul    ebx, ebp, SEAT_size

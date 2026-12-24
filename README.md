@@ -87,7 +87,9 @@ A request can name another model that is on the computer; it is loaded for it. W
 
 **Replies in a given form:** `response_format` with `json_schema` or `json_object`, and `json_schema` and `grammar` as in llama-server.
 
-**Probabilities:** `logprobs` with `top_logprobs`, or `n_probs` and `post_sampling_probs`.
+**Several replies:** `n`, `best_of` and lists of prompts. The prompt is read only once for all of its replies.
+
+**Probabilities:** `logprobs` with `top_logprobs`, or `n_probs` and `post_sampling_probs`; with `echo` in `/v1/completions` also those of the prompt.
 
 **Embeddings:** with a model made for that, `/v1/embeddings` gives vectors as OpenAI does (`encoding_format`, texts or tokens, one or many), and `/v1/rerank` puts documents in the order in which they fit a question. How the vectors of the tokens become one is written in the model file; `--pooling` says it for models that are silent about it. Some of these models, like BERT, only make vectors: asked for a reply, the server says so.
 
@@ -163,6 +165,7 @@ The program for ARM64 is made from the same source: a tool translates it, instru
 | `grammar.asm`, `schema.asm`, `forms.asm` | grammars, JSON schemas, replies in a given form |
 | `http.asm`, `server.asm`, `json.asm` | the server |
 | `seats.asm`, `batch.asm` | several replies at the same time: who waits for whom; tokens of several texts in one calculation |
+| `many.asm` | requests for several replies (`n`, `best_of`, lists of prompts), `echo` |
 | `apis.asm` | the forms of Anthropic (Messages) and OpenAI (Responses) |
 | `keep.asm` | conversations that are put aside and taken up again |
 | `infill.asm`, `meters.asm` | text between two others; numbers for Prometheus |

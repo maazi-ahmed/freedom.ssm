@@ -100,6 +100,7 @@
         SOURCE  "keep.asm"
         SOURCE  "batch.asm"
         SOURCE  "seats.asm"
+        SOURCE  "many.asm"
         SOURCE  "gpu.asm"
         SOURCE  "command.asm"
 
