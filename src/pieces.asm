@@ -3,6 +3,11 @@
 ;              Unicode helpers and compact byte trie
 ; ======================================================================
 
+TT_UNUSED       equ 5
+
+PK_COMP_CAP     equ 2048                ; hash table slots for NFC composition (961 entries)
+PK_COMP_MASK    equ PK_COMP_CAP - 1
+
 TRIE_NODE_MAX   equ 0x00FFFF00          ; parent<<8 | byte must fit in 32 bits
 
 struc PKT                               ; compact byte trie with hash-table edges
@@ -19,6 +24,23 @@ endstruc
 section .mbss
         alignb  8
 pk_trie         resb PKT_size           ; main token trie (WPM, UGM, RWKV)
+ugm_user_trie   resb PKT_size           ; user-defined token trie (UGM)
+ugm_xcda        resq 1                  ; XCDA dword array in model file, or 0
+ugm_repl        resq 1                  ; NUL-terminated replacement strings in model file
+ugm_unk_score   resq 1                  ; double: float(min_score - 10.0f)
+ugm_xcda_n      resd 1                  ; number of u32 entries in XCDA array
+ugm_repl_n      resd 1                  ; bytes in replacement strings blob
+ugm_has_byte_fb resd 1                  ; 1 if vocab has all 256 TT_BYTE tokens
+        alignb  4
+ugm_min_f       resd 1
+
+section .rdata
+        align   8, db 0
+d_neg_dbl_max   dq 0xFFEFFFFFFFFFFFFF
+f_ten           dd 10.0
+f_flt_max       dd 0x7F7FFFFF
+utf8_lens       db 1,1,1,1,1,1,1,1,1,1,1,1,2,2,3,4
+utf8_fffd       db 0xEF, 0xBF, 0xBD
 
 section CODE
 
@@ -247,6 +269,361 @@ uni_nfd_base:
 .done:
         mov     eax, ebx
         RESTORE rbx
+        ret
+
+; ---- NFC normalization (for UGM normalizer.nfc) ----------------------
+
+; Builds a 2048-slot hash table of canonical compositions from uni_dec2.
+; Slot: qword = ((a<<17)|b) + 1 (0 = empty) in low 35.. -> better: 16 bytes/slot or
+; pack (a:17 | b:17 | c:17 | used:1) into one qword!
+; -> rax = allocated table (caller must plat_free)
+uni_comp_build:
+        SAVE    rbx, r12, r13, r14
+        mov     rdi, PK_COMP_CAP * 8
+        call    plat_alloc
+        mov     r12, rax
+        mov     rdi, rax
+        mov     ecx, PK_COMP_CAP * 2
+        xor     eax, eax
+        rep     stosd
+        lea     r13, [uni_dec2]
+        xor     ebx, ebx
+.next:
+        cmp     ebx, UNI_DEC2
+        jae     .done
+        mov     r8, [r13+rbx*8]
+        bt      r8, 51                  ; exclusion bit
+        jc      .skip
+        mov     r9, r8
+        and     r9d, 0x1FFFF            ; c
+        mov     r10, r8
+        shr     r10, 17
+        and     r10d, 0x1FFFF           ; a
+        mov     r11, r8
+        shr     r11, 34
+        and     r11d, 0x1FFFF           ; b
+        mov     rax, r10
+        shl     rax, 17
+        or      rax, r11                ; key = (a<<17)|b
+        mov     ecx, 0x9E3779B9
+        imul    rcx, rax
+        shr     rcx, 21
+        mov     rdx, r9
+        shl     rdx, 34
+        or      rdx, rax
+        bts     rdx, 51                 ; used bit
+.probe:
+        and     ecx, PK_COMP_MASK
+        cmp     qword [r12+rcx*8], 0
+        je      .put
+        inc     ecx
+        jmp     .probe
+.put:
+        mov     [r12+rcx*8], rdx
+.skip:
+        inc     ebx
+        jmp     .next
+.done:
+        mov     rax, r12
+        RESTORE rbx, r12, r13, r14
+        ret
+
+; edi = first, esi = second, rdx = comp_tab -> eax = composite, 0 = none
+uni_compose:
+        ; Hangul L + V -> LV
+        lea     eax, [rdi-0x1100]
+        cmp     eax, 19
+        jae     .try_lvt
+        lea     ecx, [rsi-0x1161]
+        cmp     ecx, 21
+        jae     .try_lvt
+        imul    eax, eax, 21
+        add     eax, ecx
+        imul    eax, eax, 28
+        add     eax, 0xAC00
+        ret
+.try_lvt:
+        ; Hangul LV + T -> LVT
+        lea     eax, [rdi-0xAC00]
+        cmp     eax, 11172
+        jae     .table
+        push    rdx
+        xor     edx, edx
+        mov     ecx, 28
+        div     ecx
+        test    edx, edx
+        pop     rdx
+        jnz     .table
+        lea     eax, [rsi-0x11A8]
+        cmp     eax, 27
+        jae     .table
+        lea     eax, [rdi+rsi-0x11A7]
+        ret
+.table:
+        cmp     edi, 0x20000
+        jae     .none
+        cmp     esi, 0x20000
+        jae     .none
+        mov     r8d, edi
+        shl     r8, 17
+        or      r8, rsi                 ; key (34 bits)
+        mov     ecx, 0x9E3779B9
+        imul    rcx, r8
+        shr     rcx, 21
+        mov     r9, (1 << 34) - 1
+.probe:
+        and     ecx, PK_COMP_MASK
+        mov     rax, [rdx+rcx*8]
+        test    rax, rax
+        jz      .none
+        mov     r10, rax
+        and     r10, r9
+        cmp     r10, r8
+        jne     .next
+        shr     rax, 34
+        and     eax, 0x1FFFF
+        ret
+.next:
+        inc     ecx
+        jmp     .probe
+.none:
+        xor     eax, eax
+        ret
+
+; NFC-normalizes UTF-8 bytes into a newly plat_alloc'd buffer.
+; rdi = text, esi = bytes -> rax = normalized UTF-8 buf (caller plat_free's), edx = len
+uni_nfc_utf8:
+        SAVE    rbx, rbp, r12, r13, r14, r15
+        mov     r12, rdi
+        mov     r13d, esi
+        ; max expansion of canonical decomposition is at most 4x codepoints (Hangul=3, others<=4)
+        lea     r14, [r13*4+64]         ; capacity in codepoints
+        mov     rdi, r14
+        shl     rdi, 2
+        call    plat_alloc
+        mov     rbx, rax                ; decomposed codepoints (u32)
+        xor     ebp, ebp                ; decomposed length
+        sub     rsp, 256                ; pending stack (up to 64 codepoints)
+        lea     r15, [r12+r13]          ; end of input
+        mov     rsi, r12
+.dec_char:
+        cmp     rsi, r15
+        jae     .dec_done
+        mov     rdx, r15
+        call    utf8_next
+        ; iterative canonical decomposition using stack at rsp (r12 = pending count)
+        push    rsi
+        mov     [rsp+8], eax
+        mov     r12d, 1
+.pend:
+        test    r12d, r12d
+        jz      .pend_done
+        dec     r12d
+        mov     edi, [rsp+8+r12*4]
+        ; Hangul?
+        lea     eax, [rdi-0xAC00]
+        cmp     eax, 11172
+        jae     .not_hangul
+        xor     edx, edx
+        mov     ecx, 588
+        div     ecx                     ; eax = L, edx = rem
+        add     eax, 0x1100
+        mov     r8d, eax
+        mov     eax, edx
+        xor     edx, edx
+        mov     ecx, 28
+        div     ecx                     ; eax = V, edx = T
+        add     eax, 0x1161
+        mov     r9d, eax
+        mov     r10d, edx
+        call    .ensure3
+        mov     [rbx+rbp*4], r8d
+        inc     ebp
+        mov     [rbx+rbp*4], r9d
+        inc     ebp
+        test    r10d, r10d
+        jz      .pend
+        lea     eax, [r10+0x11A7]
+        mov     [rbx+rbp*4], eax
+        inc     ebp
+        jmp     .pend
+.not_hangul:
+        mov     esi, 0                  ; include Unicode 16.0 entries for NFC
+        call    uni_dec_lookup
+        test    ecx, ecx
+        jz      .emit_cp
+        ; push second (if nonzero), then first (guarded against deep malicious stack)
+        test    edx, edx
+        jz      .only_first
+        cmp     r12d, 60
+        jae     .emit_cp
+        mov     [rsp+8+r12*4], edx
+        inc     r12d
+.only_first:
+        cmp     r12d, 60
+        jae     .emit_cp
+        mov     [rsp+8+r12*4], eax
+        inc     r12d
+        jmp     .pend
+.emit_cp:
+        call    .ensure3
+        mov     [rbx+rbp*4], eax
+        inc     ebp
+        jmp     .pend
+.pend_done:
+        pop     rsi
+        jmp     .dec_char
+.ensure3:                               ; preserves rax, r8-r10
+        SAVE    rax
+        lea     rax, [rbp+4]
+        cmp     rax, r14
+        jbe     .ens_ok
+        SAVE    r8, r9, r10
+        mov     r9, r14
+        add     r14, r14
+        mov     rdi, r14
+        shl     rdi, 2
+        call    plat_alloc
+        mov     r10, rax
+        mov     rdi, rax
+        mov     rsi, rbx
+        mov     rcx, rbp
+        rep     movsd
+        mov     rdi, rbx
+        call    plat_free
+        mov     rbx, r10
+        RESTORE r8, r9, r10
+.ens_ok:
+        RESTORE rax
+        ret
+.dec_done:
+        add     rsp, 256
+        ; stable-sort each combining-mark run by CCC (insertion sort)
+        ; r12 = ccc array (1 byte per codepoint, only for non-empty)
+        mov     edi, ebp
+        inc     rdi
+        call    plat_alloc
+        mov     r12, rax
+        xor     r13d, r13d
+.ccc_fill:
+        cmp     r13d, ebp
+        jae     .ccc_done
+        mov     edi, [rbx+r13*4]
+        call    uni_ccc_of
+        mov     [r12+r13], al
+        inc     r13d
+        jmp     .ccc_fill
+.ccc_done:
+        xor     r13d, r13d
+.run_scan:
+        cmp     r13d, ebp
+        jae     .sorted
+        cmp     byte [r12+r13], 0
+        jne     .run_start
+        inc     r13d
+        jmp     .run_scan
+.run_start:
+        mov     r14d, r13d              ; begin
+.run_end:
+        inc     r13d
+        cmp     r13d, ebp
+        jae     .run_sort
+        cmp     byte [r12+r13], 0
+        jne     .run_end
+.run_sort:
+        ; insertion sort [r14 .. r13) by byte [r12+idx]
+        lea     esi, [r14+1]
+.is_outer:
+        cmp     esi, r13d
+        jae     .run_scan
+        mov     r8d, [rbx+rsi*4]        ; key cp
+        movzx   r9d, byte [r12+rsi]     ; key ccc
+        mov     edi, esi
+.is_inner:
+        cmp     edi, r14d
+        jbe     .is_place
+        movzx   eax, byte [r12+rdi-1]
+        cmp     eax, r9d
+        jbe     .is_place
+        mov     [r12+rdi], al
+        mov     eax, [rbx+rdi*4-4]
+        mov     [rbx+rdi*4], eax
+        dec     edi
+        jmp     .is_inner
+.is_place:
+        mov     [rbx+rdi*4], r8d
+        mov     [r12+rdi], r9b
+        inc     esi
+        jmp     .is_outer
+.sorted:
+        ; canonical composition in-place into rbx[0..r15)
+        call    uni_comp_build
+        mov     r13, rax                ; comp_tab
+        xor     r15d, r15d              ; result len
+        xor     r14d, r14d              ; starter index
+        xor     r8d, r8d                ; previous_class
+        xor     ecx, ecx                ; i
+.comp:
+        cmp     ecx, ebp
+        jae     .comp_done
+        mov     r9d, [rbx+rcx*4]        ; cpt
+        movzx   r10d, byte [r12+rcx]    ; current_class
+        test    r15d, r15d
+        jz      .no_comp
+        test    r8d, r8d
+        jz      .try_comp
+        cmp     r8d, r10d
+        jae     .no_comp
+.try_comp:
+        SAVE    rcx, r8, r9, r10
+        mov     edi, [rbx+r14*4]
+        mov     esi, r9d
+        mov     rdx, r13
+        call    uni_compose
+        RESTORE rcx, r8, r9, r10
+        test    eax, eax
+        jz      .no_comp
+        mov     [rbx+r14*4], eax
+        jmp     .comp_next
+.no_comp:
+        test    r10d, r10d
+        jnz     .push_cp
+        mov     r14d, r15d
+.push_cp:
+        mov     [rbx+r15*4], r9d
+        inc     r15d
+        mov     r8d, r10d
+.comp_next:
+        inc     ecx
+        jmp     .comp
+.comp_done:
+        mov     rdi, r13
+        call    plat_free
+        mov     rdi, r12
+        call    plat_free
+        ; encode rbx[0..r15) to UTF-8
+        lea     rdi, [r15*4+16]
+        call    plat_alloc
+        mov     r12, rax
+        mov     rdi, rax
+        xor     ecx, ecx
+.enc:
+        cmp     ecx, r15d
+        jae     .enc_done
+        mov     eax, [rbx+rcx*4]
+        push    rcx
+        call    utf8_put
+        pop     rcx
+        inc     ecx
+        jmp     .enc
+.enc_done:
+        mov     r13, rdi
+        sub     r13, r12                ; save length across plat_free
+        mov     rdi, rbx
+        call    plat_free
+        mov     rax, r12
+        mov     rdx, r13
+        RESTORE rbx, rbp, r12, r13, r14, r15
         ret
 
 ; ---- compact byte trie -----------------------------------------------
@@ -588,6 +965,12 @@ pieces_load:
         mov     eax, [vt_kind]
         cmp     eax, VK_WPM
         je      .wpm
+        cmp     eax, VK_UGM
+        je      .ugm
+        RESTORE rbx, r12
+        ret
+.ugm:
+        call    ugm_load
         RESTORE rbx, r12
         ret
 .wpm:
@@ -800,4 +1183,565 @@ wpm_encode:
         RESTORE rbx, rsi, r12, r13, r15
         lea     r14, [rbp+3]
 .fw_ret:
+        ret
+
+; ---- Unigram (t5) loader and encoder ---------------------------------
+
+ugm_load:
+        SAVE    rbx, rbp, r12, r13, r14, r15
+        xor     eax, eax
+        mov     [ugm_xcda], rax
+        mov     [ugm_repl], rax
+        mov     [ugm_xcda_n], eax
+        mov     [ugm_repl_n], eax
+        mov     [ugm_has_byte_fb], eax
+        mov     eax, [f_flt_max]
+        mov     [ugm_min_f], eax
+        lea     rdi, [ugm_user_trie]
+        mov     ecx, PKT_size
+        xor     eax, eax
+        rep     stosb
+
+        ; requires tokenizer.ggml.scores
+        cmp     qword [vt_score], 0
+        je      kv_array.bad
+
+        ; load optional precompiled_charsmap (u8 or i8 array)
+        LSTR    rdi, esi, "tokenizer.ggml.precompiled_charsmap"
+        call    kv_find
+        test    rax, rax
+        jz      .no_cm
+        cmp     dword [rax+KV.type], GV_ARR
+        jne     kv_array.bad
+        mov     rcx, [rax+KV.val]
+        mov     edx, [rcx]
+        cmp     edx, GV_U8
+        je      .cm_type_ok
+        cmp     edx, GV_I8
+        jne     kv_array.bad
+.cm_type_ok:
+        mov     rdx, [rcx+4]            ; total bytes
+        add     rcx, 12                 ; data ptr
+        cmp     rdx, 4
+        jb      .bad_cm
+        mov     eax, [rcx]              ; xcda_blob_size
+        lea     r8, [rax+4]
+        cmp     r8, rdx
+        jae     .bad_cm                 ; must leave room for replacement strings
+        lea     r9, [rcx+4]
+        mov     [ugm_xcda], r9
+        shr     eax, 2
+        mov     [ugm_xcda_n], eax
+        lea     r9, [rcx+r8]
+        mov     [ugm_repl], r9
+        sub     rdx, r8
+        mov     [ugm_repl_n], edx
+.no_cm:
+        ; size tries
+        mov     eax, [vt_n]
+        mov     esi, 1024
+.grow:
+        add     esi, esi
+        lea     ecx, [rax*4]
+        cmp     esi, ecx
+        jb      .grow
+        cmp     esi, 1 << 22
+        jbe     .cap_ok
+        mov     esi, 1 << 22
+.cap_ok:
+        lea     rdi, [pk_trie]
+        mov     edx, esi
+        shr     edx, 1
+        call    trie_init
+        lea     rdi, [ugm_user_trie]
+        mov     esi, 1024
+        mov     edx, 512
+        call    trie_init
+
+        xor     ebx, ebx                ; token id
+        xor     ebp, ebp                ; count of TT_BYTE tokens
+.tok:
+        cmp     ebx, [vt_n]
+        jae     .tok_done
+        mov     rax, [vt_type]
+        mov     r12d, [rax+rbx*4]
+        cmp     r12d, TT_BYTE
+        jne     .not_byte
+        inc     ebp
+        jmp     .tok_next
+.not_byte:
+        cmp     r12d, TT_NORMAL
+        jne     .not_norm
+        mov     rax, [vt_score]
+        movss   xmm0, [rax+rbx*4]
+        minss   xmm0, [ugm_min_f]
+        movss   [ugm_min_f], xmm0
+        jmp     .ins_main
+.not_norm:
+        cmp     r12d, TT_USER
+        je      .ins_user
+        cmp     r12d, TT_UNUSED
+        jne     .tok_next
+.ins_main:
+        lea     rdi, [pk_trie]
+        mov     rax, [vt_ptr]
+        mov     rsi, [rax+rbx*8]
+        mov     rax, [vt_len]
+        mov     edx, [rax+rbx*4]
+        mov     ecx, ebx
+        call    trie_insert
+        jmp     .tok_next
+.ins_user:
+        lea     rdi, [ugm_user_trie]
+        mov     rax, [vt_ptr]
+        mov     rsi, [rax+rbx*8]
+        mov     rax, [vt_len]
+        mov     edx, [rax+rbx*4]
+        mov     ecx, ebx
+        call    trie_insert
+        jmp     .ins_main
+.tok_next:
+        inc     ebx
+        jmp     .tok
+.tok_done:
+        lea     rdi, [pk_trie]
+        call    trie_finish
+        lea     rdi, [ugm_user_trie]
+        call    trie_finish
+        cmp     ebp, 256
+        sete    al
+        movzx   eax, al
+        mov     [ugm_has_byte_fb], eax
+        ; unknown_token_score = double(min_score - 10.0f)
+        movss   xmm1, [ugm_min_f]
+        subss   xmm1, [f_ten]
+        cvtss2sd xmm0, xmm1
+        movsd   [ugm_unk_score], xmm0
+        RESTORE rbx, rbp, r12, r13, r14, r15
+        ret
+.bad_cm:
+        DIE     "the precompiled charsmap of the model file is damaged"
+
+; edi = byte -> eax = utf8 length (1..4)
+ugm_utf8_len:
+        and     edi, 0xFF
+        shr     edi, 4
+        lea     rcx, [utf8_lens]
+        movzx   eax, byte [rcx+rdi]
+        ret
+
+; XCDA helper: edi = node_index -> eax = packed u32 (bounds-checked)
+ugm_xcda_get:
+        cmp     edi, [ugm_xcda_n]
+        jae     ugm_load.bad_cm
+        mov     rax, [ugm_xcda]
+        mov     eax, [rax+rdi*4]
+        ret
+
+; Normalize one prefix at rsi (up to rdx bytes remaining).
+; -> rax = replacement ptr, ecx = replacement len, edx = consumed input bytes
+ugm_norm_prefix:
+        SAVE    rbx, rbp, r12, r13, r14, r15
+        mov     r12, rsi
+        mov     r13d, edx
+        ; 1. user-defined tokens pass unchanged
+        cmp     dword [ugm_user_trie+PKT.n_nodes], 1
+        jbe     .try_xcda
+        lea     rdi, [ugm_user_trie]
+        mov     rsi, r12
+        mov     edx, r13d
+        call    trie_longest
+        test    edx, edx
+        jz      .try_xcda
+        mov     rax, r12
+        mov     ecx, edx
+        jmp     .ret
+.try_xcda:
+        cmp     dword [ugm_xcda_n], 0
+        je      .try_utf8
+        xor     edi, edi
+        call    ugm_xcda_get            ; root packed node
+        mov     ecx, eax
+        shr     eax, 10
+        bt      ecx, 9
+        jnc     .root_ok
+        shl     eax, 8
+.root_ok:
+        mov     ebx, eax                ; node_index = get_base(0)
+        xor     r14d, r14d              ; longest_prefix_length
+        xor     r15d, r15d              ; longest_prefix_offset
+        xor     ebp, ebp                ; offset from r12
+.xcda_loop:
+        cmp     ebp, r13d
+        jae     .xcda_done
+        movzx   r8d, byte [r12+rbp]
+        test    r8d, r8d
+        jz      .xcda_done
+        xor     ebx, r8d                ; node_index ^= c
+        mov     edi, ebx
+        call    ugm_xcda_get
+        mov     r9d, eax                ; packed node
+        and     eax, 0x800000FF         ; lcheck
+        cmp     eax, r8d
+        jne     .xcda_done
+        mov     r10d, r9d
+        shr     r10d, 8
+        and     r10d, 1                 ; is_leaf
+        mov     eax, r9d
+        shr     eax, 10
+        bt      r9d, 9
+        jnc     .base_ok
+        shl     eax, 8
+.base_ok:
+        xor     ebx, eax                ; node_index ^= get_base(node_index)
+        test    r10d, r10d
+        jz      .xcda_next
+        lea     r14d, [rbp+1]
+        mov     edi, ebx
+        call    ugm_xcda_get
+        and     eax, 0x7FFFFFFF         ; get_value(node_index)
+        mov     r15d, eax
+.xcda_next:
+        inc     ebp
+        jmp     .xcda_loop
+.xcda_done:
+        test    r14d, r14d
+        jz      .try_utf8
+        cmp     r15d, [ugm_repl_n]
+        jae     ugm_load.bad_cm
+        mov     rax, [ugm_repl]
+        add     rax, r15
+        mov     r8d, [ugm_repl_n]
+        sub     r8d, r15d               ; max_len
+        xor     ecx, ecx
+.scan_nul:
+        cmp     ecx, r8d
+        jae     ugm_load.bad_cm
+        cmp     byte [rax+rcx], 0
+        je      .got_repl
+        inc     ecx
+        jmp     .scan_nul
+.got_repl:
+        mov     edx, r14d
+        jmp     .ret
+.try_utf8:
+        mov     rsi, r12
+        lea     rdx, [r12+r13]
+        call    utf8_next
+        mov     rcx, rsi
+        sub     rcx, r12                ; consumed bytes
+        cmp     eax, 0xFFFD
+        jne     .valid_utf8
+        ; distinguish literal U+FFFD (EF BF BD) from invalid UTF-8
+        cmp     ecx, 3
+        jne     .bad_utf8
+        cmp     word [r12], 0xBFEF
+        jne     .bad_utf8
+        cmp     byte [r12+2], 0xBD
+        jne     .bad_utf8
+.valid_utf8:
+        mov     rax, r12
+        mov     edx, ecx
+        jmp     .ret
+.bad_utf8:
+        lea     rax, [utf8_fffd]
+        mov     ecx, 3
+        mov     edx, 1
+.ret:
+        RESTORE rbx, rbp, r12, r13, r14, r15
+        ret
+
+; Normalizes text for UGM into a dynamically grown plat_alloc buffer.
+; rdi = text, esi = bytes -> rax = normalized buf (caller plat_free's), edx = len
+ugm_normalize:
+        SAVE    rbx, rbp, r12, r13, r14, r15
+        mov     r12, rdi
+        mov     r13d, esi
+        lea     r14, [r13*3+64]         ; out capacity
+        mov     rdi, r14
+        call    plat_alloc
+        mov     rbx, rax                ; out buf
+        xor     ebp, ebp                ; out len
+        xor     r15d, r15d              ; input_offset
+        ; state flags in stack locals: [rsp] = is_space_prepended, [rsp+4] = processing_non_ws
+        sub     rsp, 16
+        mov     dword [rsp], 0
+        mov     dword [rsp+4], 0
+.loop:
+        cmp     r15d, r13d
+        jae     .after
+        lea     rsi, [r12+r15]
+        mov     edx, r13d
+        sub     edx, r15d
+        call    ugm_norm_prefix         ; rax=ptr, ecx=len, edx=consumed
+        mov     r8, rax
+        mov     r9d, ecx
+        add     r15d, edx
+        xor     r10d, r10d
+.byte:
+        cmp     r10d, r9d
+        jae     .loop
+        movzx   r11d, byte [r8+r10]
+        inc     r10d
+        cmp     r11d, ' '
+        je      .is_space
+        cmp     dword [rsp+4], 0
+        jne     .put_c
+        mov     dword [rsp+4], 1
+        ; prepend space if (!ws_suffix && add_space && !is_space_prepended) || extra_ws
+        cmp     dword [extra_ws], 0
+        jne     .emit_sp
+        cmp     dword [ws_suffix], 0
+        jne     .put_c
+        cmp     dword [add_space], 0
+        je      .put_c
+        cmp     dword [rsp], 0
+        jne     .put_c
+.emit_sp:
+        call    .append_space
+        mov     dword [rsp], 1
+.put_c:
+        call    .ensure4
+        mov     [rbx+rbp], r11b
+        inc     rbp
+        jmp     .byte
+.is_space:
+        mov     dword [rsp+4], 0
+        cmp     dword [extra_ws], 0
+        jne     .byte
+        call    .append_space
+        jmp     .byte
+.after:
+        cmp     dword [ws_suffix], 0
+        je      .done
+        cmp     dword [add_space], 0
+        je      .done
+        call    .append_space
+.done:
+        add     rsp, 16
+        mov     rax, rbx
+        mov     edx, ebp
+        RESTORE rbx, rbp, r12, r13, r14, r15
+        ret
+.append_space:
+        call    .ensure4
+        cmp     dword [esc_ws], 0
+        je      .raw_sp
+        mov     word [rbx+rbp], 0x96E2
+        mov     byte [rbx+rbp+2], 0x81
+        add     rbp, 3
+        ret
+.raw_sp:
+        mov     byte [rbx+rbp], ' '
+        inc     rbp
+        ret
+.ensure4:                               ; preserves r8-r11
+        lea     rax, [rbp+8]
+        cmp     rax, r14
+        jbe     .e_ok
+        SAVE    r8, r9, r10, r11
+        mov     r9, r14
+        add     r14, r14
+        mov     rdi, r14
+        call    plat_alloc
+        mov     r10, rax
+        mov     rdi, rax
+        mov     rsi, rbx
+        mov     rcx, rbp
+        rep     movsb
+        mov     rdi, rbx
+        call    plat_free
+        mov     rbx, r10
+        RESTORE r8, r9, r10, r11
+.e_ok:
+        ret
+
+; Unigram (t5) Viterbi encoder: rdi = text, esi = bytes
+; Emits tokens via tok_emit.
+ugm_encode:
+        test    esi, esi
+        jz      .empty
+        SAVE    rbx, rbp, r12, r13, r14, r15
+        xor     r14, r14                ; optional NFC temp buffer
+        cmp     dword [norm_nfc], 0
+        je      .no_nfc
+        call    uni_nfc_utf8            ; rax=buf, edx=len
+        mov     r14, rax
+        mov     rdi, rax
+        mov     esi, edx
+.no_nfc:
+        call    ugm_normalize           ; rax=norm, edx=norm_len
+        mov     r12, rax
+        mov     r13d, edx
+        test    r14, r14
+        jz      .freed_nfc
+        push    r12
+        mov     rdi, r14
+        call    plat_free
+        pop     r12
+.freed_nfc:
+        test    r13d, r13d
+        jz      .free_norm
+
+        ; allocate DP array: (r13d + 1) * 16 bytes
+        ; entry: [0]=double score_sum, [8]=i32 token_id, [12]=u32 input_offset
+        lea     edi, [r13d+1]
+        shl     rdi, 4
+        call    plat_alloc
+        mov     rbp, rax                ; dp
+        movsd   xmm0, [d_neg_dbl_max]
+        mov     r8d, [tok_unk]
+        xor     ecx, ecx
+.init_dp:
+        cmp     ecx, r13d
+        ja      .dp_ready
+        mov     eax, ecx
+        shl     rax, 4
+        movsd   [rbp+rax], xmm0
+        mov     [rbp+rax+8], r8d
+        mov     dword [rbp+rax+12], 0
+        inc     ecx
+        jmp     .init_dp
+.dp_ready:
+        mov     qword [rbp], 0          ; dp[0].score_sum = 0.0
+
+        ; forward Viterbi pass
+        xor     ebx, ebx                ; input_offset
+.viterbi:
+        cmp     ebx, r13d
+        jae     .backtrack
+        movzx   edi, byte [r12+rbx]
+        call    ugm_utf8_len
+        mov     ecx, r13d
+        sub     ecx, ebx
+        cmp     eax, ecx
+        cmova   eax, ecx
+        mov     r14d, eax               ; n_utf8
+        xor     r15d, r15d              ; single_codepoint_token_found
+        mov     eax, ebx
+        shl     rax, 4
+        movsd   xmm2, [rbp+rax]         ; current_best.score_sum
+
+        ; traverse pk_trie from normalized[ebx]
+        xor     esi, esi                ; trie node
+        mov     r8d, ebx                ; prefix_offset
+.walk:
+        cmp     r8d, r13d
+        jae     .walk_done
+        lea     rdi, [pk_trie]
+        movzx   edx, byte [r12+r8]
+        push    r8
+        call    trie_step
+        pop     r8
+        test    eax, eax
+        jz      .walk_done
+        mov     esi, eax
+        inc     r8d
+        mov     rcx, [pk_trie+PKT.vals]
+        mov     r9d, [rcx+rsi*4]        ; token_id
+        test    r9d, r9d
+        js      .walk
+        mov     eax, r8d
+        sub     eax, ebx
+        cmp     eax, r14d
+        jne     .not_single
+        mov     r15d, 1
+.not_single:
+        mov     rax, [vt_type]
+        cmp     dword [rax+r9*4], TT_USER
+        jne     .norm_sc
+        pxor    xmm0, xmm0
+        jmp     .cmp_sc
+.norm_sc:
+        mov     rax, [vt_score]
+        cvtss2sd xmm0, [rax+r9*4]
+.cmp_sc:
+        addsd   xmm0, xmm2
+        mov     eax, r8d
+        shl     rax, 4
+        comisd  xmm0, [rbp+rax]
+        jbe     .walk
+        movsd   [rbp+rax], xmm0
+        mov     [rbp+rax+8], r9d
+        mov     [rbp+rax+12], ebx
+        jmp     .walk
+.walk_done:
+        test    r15d, r15d
+        jnz     .vit_next
+        movsd   xmm0, xmm2
+        addsd   xmm0, [ugm_unk_score]
+        lea     r8d, [rbx+r14]
+        mov     eax, r8d
+        shl     rax, 4
+        comisd  xmm0, [rbp+rax]
+        jbe     .vit_next
+        movsd   [rbp+rax], xmm0
+        mov     ecx, [tok_unk]
+        mov     [rbp+rax+8], ecx
+        mov     [rbp+rax+12], ebx
+.vit_next:
+        add     ebx, r14d
+        jmp     .viterbi
+
+.backtrack:
+        lea     edi, [r13d+1]
+        shl     rdi, 2
+        call    plat_alloc
+        mov     r14, rax                ; reversed tokens buffer
+        xor     r15d, r15d              ; count
+        mov     ebx, r13d               ; span_end
+        xor     r8d, r8d                ; is_prev_unknown
+.bt_loop:
+        mov     eax, ebx
+        shl     rax, 4
+        mov     r9d, [rbp+rax+8]        ; token_id
+        mov     r10d, [rbp+rax+12]      ; input_offset
+        xor     r11d, r11d
+        cmp     r9d, [tok_unk]
+        sete    r11b                    ; is_unknown
+        test    r11d, r11d
+        jz      .bt_not_unk
+        cmp     dword [ugm_has_byte_fb], 0
+        je      .bt_not_unk
+        ; emit byte fallback tokens backwards
+        mov     ecx, ebx
+.bt_byte:
+        cmp     ecx, r10d
+        jbe     .bt_step
+        dec     ecx
+        movzx   eax, byte [r12+rcx]
+        lea     rdx, [byte_tok]
+        mov     eax, [rdx+rax*4]
+        mov     [r14+r15*4], eax
+        inc     r15d
+        jmp     .bt_byte
+.bt_not_unk:
+        mov     eax, r8d
+        and     eax, r11d
+        jnz     .bt_step                ; merge consecutive unknowns
+        mov     [r14+r15*4], r9d
+        inc     r15d
+.bt_step:
+        test    r10d, r10d
+        jz      .bt_emit
+        mov     r8d, r11d
+        mov     ebx, r10d
+        jmp     .bt_loop
+.bt_emit:
+        test    r15d, r15d
+        jz      .bt_done
+        dec     r15d
+        mov     edi, [r14+r15*4]
+        call    tok_emit
+        jmp     .bt_emit
+.bt_done:
+        mov     rdi, r14
+        call    plat_free
+        mov     rdi, rbp
+        call    plat_free
+.free_norm:
+        mov     rdi, r12
+        call    plat_free
+        RESTORE rbx, rbp, r12, r13, r14, r15
+.empty:
         ret

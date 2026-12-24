@@ -235,11 +235,35 @@ vocab_load:
         call    kv_find
         test    rax, rax
         jz      .no_scores
-        mov     rdi, rax
-        mov     esi, GV_F32
-        call    kv_array
+        cmp     dword [rax+KV.type], GV_ARR
+        jne     kv_array.bad
+        mov     rcx, [rax+KV.val]
+        mov     edx, [rcx]
+        cmp     edx, GV_F32
+        je      .scores_f32
+        cmp     edx, GV_I32
+        jne     kv_array.bad
+        mov     rdx, [rcx+4]
         cmp     rdx, r13
         jb      kv_array.bad
+        lea     rbp, [rcx+12]
+        mov     rdi, r13
+        shl     rdi, 2
+        call    mem_alloc
+        mov     [vt_score], rax
+        xor     ecx, ecx
+.conv_sc:
+        cmp     ecx, r13d
+        jae     .no_scores
+        cvtsi2ss xmm0, dword [rbp+rcx*4]
+        movss   [rax+rcx*4], xmm0
+        inc     ecx
+        jmp     .conv_sc
+.scores_f32:
+        mov     rdx, [rcx+4]
+        cmp     rdx, r13
+        jb      kv_array.bad
+        lea     rax, [rcx+12]
         mov     [vt_score], rax
 .no_scores:
         cmp     dword [vt_kind], VK_SCORES
@@ -485,6 +509,11 @@ vocab_kind:
         LSTR    rdx, ecx, "bert"
         call    str_eq
         je      .wpm
+        mov     rdi, r12
+        mov     esi, r13d
+        LSTR    rdx, ecx, "t5"
+        call    str_eq
+        je      .ugm
         mov     dword [tok_bos], -1
         mov     dword [tok_eos], -1
         mov     dword [tok_unk], -1
@@ -507,8 +536,21 @@ vocab_kind:
         mov     rdi, r12
         mov     esi, r13d
         call    out_str
-        PRINT   "', which is not supported (only llama, gpt2, gemma4 and bert are)"
+        PRINT   "', which is not supported (only llama, gpt2, gemma4, bert and t5 are)"
         jmp     fail_end
+.ugm:
+        mov     dword [vt_kind], VK_UGM
+        mov     dword [tok_bos], -1
+        mov     dword [tok_eos], 1
+        mov     dword [tok_unk], 2
+        mov     dword [tok_sep], -1
+        mov     dword [add_bos], 0
+        mov     dword [add_eos], 1
+        mov     dword [add_sep], 0
+        mov     dword [add_space], 0
+        mov     dword [esc_ws], 1
+        mov     dword [norm_nfc], 0
+        jmp     .ret
 .wpm:
         mov     dword [vt_kind], VK_WPM
         mov     dword [tok_bos], 101
@@ -905,6 +947,66 @@ special_tokens:
         dec     ecx
         jnz     .lens
         mov     dword [rdi], 0
+        ; LSTRIP on <mask> or [MASK] for specific models/architectures (upstream llama-vocab.cpp)
+        LSTR    rdi, esi, "general.architecture"
+        call    kv_find
+        test    rax, rax
+        jz      .chk_pre_ls
+        mov     rdi, rax
+        call    kv_text
+        mov     rbx, rax
+        mov     r12d, edx
+        mov     rdi, rbx
+        mov     esi, r12d
+        LSTR    rdx, ecx, "nomic-bert-moe"
+        call    text_find
+        test    eax, eax
+        jns     .ls_mask
+        mov     rdi, rbx
+        mov     esi, r12d
+        LSTR    rdx, ecx, "jina-bert-v3"
+        call    text_find
+        test    eax, eax
+        jns     .ls_mask
+.chk_pre_ls:
+        LSTR    rdi, esi, "tokenizer.ggml.pre"
+        call    kv_find
+        test    rax, rax
+        jz      .chk_name_ls
+        mov     rdi, rax
+        call    kv_text
+        mov     rbx, rax
+        mov     r12d, edx
+        mov     rdi, rbx
+        mov     esi, r12d
+        LSTR    rdx, ecx, "jina-v2-de"
+        call    text_find
+        test    eax, eax
+        jns     .ls_mask
+        mov     rdi, rbx
+        mov     esi, r12d
+        LSTR    rdx, ecx, "jina-v2-es"
+        call    text_find
+        test    eax, eax
+        jns     .ls_mask
+        mov     rdi, rbx
+        mov     esi, r12d
+        LSTR    rdx, ecx, "jina-v2-code"
+        call    text_find
+        test    eax, eax
+        jns     .ls_mask
+        mov     rdi, rbx
+        mov     esi, r12d
+        LSTR    rdx, ecx, "mmbert"
+        call    text_find
+        test    eax, eax
+        js      .chk_name_ls
+.ls_mask:
+        LSTR    rdi, esi, "<mask>"
+        call    vocab_find
+        mov     [sp_lstrip_id], eax
+        jmp     .ret
+.chk_name_ls:
         ; the special tokens of Phi-3 swallow the white space behind them
         LSTR    rdi, esi, "general.name"
         call    kv_find
@@ -924,8 +1026,25 @@ special_tokens:
         LSTR    rdx, ecx, "phi3"
         call    text_find
         and     eax, ebx                ; negative: neither of them
-        js      .ret
+        js      .chk_modern
         mov     dword [sp_strip], 1
+        jmp     .ret
+.chk_modern:
+        LSTR    rdi, esi, "general.name"
+        call    kv_find
+        test    rax, rax
+        jz      .ret
+        mov     rdi, rax
+        call    kv_text
+        mov     rdi, rax
+        mov     esi, edx
+        LSTR    rdx, ecx, "modern-bert"
+        call    text_find
+        test    eax, eax
+        js      .ret
+        LSTR    rdi, esi, "[MASK]"
+        call    vocab_find
+        mov     [sp_lstrip_id], eax
 .ret:
         RESTORE rbx, r12
         ret
@@ -1139,6 +1258,28 @@ tok_encode:
         jz      .pos_next
 .take:
         mov     [r12], eax
+        cmp     eax, [sp_lstrip_id]
+        jne     .no_lstrip
+        ; swallow preceding whitespace bytes (isspace: ' ', 9..13)
+        mov     r10, rbx
+        mov     r11, [tk_sp]
+        mov     r9, [tk_text]
+.lstrip:
+        test    r10, r10
+        jz      .no_lstrip
+        dec     r10
+        cmp     dword [r11+r10*4], -1
+        jne     .no_lstrip
+        movzx   ecx, byte [r9+r10]
+        cmp     ecx, ' '
+        je      .ls_eat
+        sub     ecx, 9
+        cmp     ecx, 5
+        jae     .no_lstrip
+.ls_eat:
+        mov     dword [r11+r10*4], -2
+        jmp     .lstrip
+.no_lstrip:
         mov     ecx, 1
 .cover:
         cmp     ecx, ebp
@@ -1160,8 +1301,15 @@ tok_encode:
         jae     .all
         mov     rdx, [tk_sp]
         mov     eax, [rdx+rbx*4]
+        cmp     eax, -2
+        je      .skip_ls
         test    eax, eax
         js      .plain
+        jmp     .is_sp
+.skip_ls:
+        inc     ebx
+        jmp     .run
+.is_sp:
         mov     rcx, [vt_len]
         add     ebx, [rcx+rax*4]
         mov     r12d, eax
@@ -1229,6 +1377,9 @@ tok_encode:
         cmp     ecx, VK_WPM
         jb      .call_enc
         lea     rax, [wpm_encode]
+        cmp     ecx, VK_WPM
+        je      .call_enc
+        lea     rax, [ugm_encode]
 .call_enc:
         call    rax
         mov     dword [tk_prev_sp], 0

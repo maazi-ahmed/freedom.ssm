@@ -169,6 +169,119 @@ def kind_bert(args):
     return out
 
 
+def make_xcda(pairs):
+    """Builds a minimal valid precompiled_charsmap (XCDA trie + NUL-terminated replacements)."""
+    # Simple single-byte transitions only (sufficient to test XCDA matching + bounds checks)
+    # root at 0 has base=256 so root^b is in [256..511] (Wait: base=0? No, node 0 can't be child).
+    # Use base = 1 for root? Actually allocate leaf nodes after 256!
+    base = 1
+    repl = bytearray()
+    entries = [0] * 512
+    next_leaf = 256
+    for ch, rep in pairs:
+        b = ch
+        node = base ^ b
+        off = len(repl)
+        repl += rep.encode('utf-8') + b'\0'
+        leaf = next_leaf
+        next_leaf += 1
+        # node has lcheck=b, leaf=1, base=(node ^ leaf) shifted right 10 (requires (node^leaf) % 1024 == 0)
+        # Simpler: place leaf at (node ^ (k << 10))!
+        target_base = (leaf // 1024 + 1) * 1024
+        leaf = node ^ target_base
+        while leaf >= len(entries):
+            entries.extend([0] * 1024)
+        # leaf=bit8, base=(target_base>>10)<<10 = target_base (bit9=0)
+        entries[node] = b | (1 << 8) | target_base
+        entries[leaf] = off
+    entries[0] = (base << 10)
+    blob = struct.pack(f'<{len(entries)}I', *entries)
+    return struct.pack('<IIQ', 9, 0, 4 + len(blob) + len(repl)) + struct.pack('<I', len(blob)) + blob + bytes(repl)
+
+
+def kind_t5(args):
+    """Artificial Unigram (t5) vocabularies testing all flag combos, charsmap, NFC, user tokens, byte fallback."""
+    work = args.work / 'kinds'
+    work.mkdir(parents=True, exist_ok=True)
+    # Base tokens: pad=0, eos=1, unk=2
+    words = ['<pad>', '</s>', '<unk>', '\u2581', '\u2581a', '\u2581ab', '\u2581abc', 'a', 'b', 'c',
+             'ab', 'bc', 'abc', '\u2581hello', 'hello', '\u2581world', '\u2581\u00e9', '\u00e9',
+             'e\u0301', '\u00c5', 'A\u030a', '\uac00', '\u1100\u1161', '\u2581caf\u00e9',
+             '\u2581x', 'x', '\u2581<u1>', '<u1>', '<u2>', '\u2581A', 'A', 'B', '\u2581fi', 'fi',
+             '\u2581ss', '\u2581\ufffd', '\ufffd', 'q\u0307\u0323', 'q\u0323\u0307',
+             '\u2581\U000105C9', '\U000105C9']
+    scores = [0.0, 0.0, 0.0, -1.0, -1.5, -1.2, -1.1, -2.0, -2.1, -2.2,
+              -1.4, -1.6, -1.3, -0.5, -1.8, -0.7, -1.5, -2.5,
+              -2.3, -2.0, -2.2, -1.9, -2.4, -1.0,
+              -3.0, -3.5, -5.0, -5.0, -5.0, -2.0, -2.5, -2.6, -1.2, -1.5,
+              -1.4, -4.0, -4.5, -1.0, -2.0,
+              -1.5, -2.0]
+    ttypes = [3, 3, 2] + [1] * (len(words) - 3)
+    ttypes[words.index('<u1>')] = 4
+    ttypes[words.index('<u2>')] = 5  # unused
+    byte_toks = [f'<0x{b:02X}>' for b in range(256)]
+    byte_scores = [0.0] * 256
+    byte_types = [6] * 256
+    cm = make_xcda([(ord('A'), 'a'), (ord('B'), 'b'), (ord('\t'), ' ')])
+    rng = random.Random('t5-kinds')
+    extra = ['hello   world', '  a  b  c  ', 'ABc', 'e\u0301 \u00e9 \u00c5 A\u030a \u1100\u1161 \uac00',
+             'q\u0307\u0323 q\u0323\u0307 \U000105D2\u0307', 'zZzZ <u1> <u2> \t\t hello\tworld',
+             'caf\u00e9 cafe\u0301 ' + 'abc' * 100 + ' ' + 'zzz' * 50]
+    blobs = [t.encode('utf-8') for t in texts(rng, min(args.count, 400)) + extra]
+    blobs += [bytes(rng.choice(b'abcAB \t\n\x00\x80\xbf\xc3\xa9\xcc\x81\xef\xbf\xbd') for _ in range(rng.randint(1, 20))) for _ in range(150)]
+    blobs = [b for b in blobs if b]
+    cases = []
+    for sp in (False, True):
+        for ex in (False, True):
+            for nfc in (False, True):
+                for use_cm in (False, True):
+                    if nfc and use_cm:
+                        continue  # keep test count focused; nfc+cm tested in one extra case
+                    name = f't5-sp{int(sp)}-ex{int(ex)}-nfc{int(nfc)}-cm{int(use_cm)}'
+                    cases.append((name, words, scores, ttypes, {
+                        'tokenizer.ggml.add_space_prefix': sp,
+                        'tokenizer.ggml.remove_extra_whitespaces': ex,
+                        'tokenizer.ggml.normalizer.nfc': nfc,
+                        **({'tokenizer.ggml.precompiled_charsmap': cm} if use_cm else {}),
+                    }))
+    cases.append(('t5-bytefb-cm-nfc', words + byte_toks, scores + byte_scores, ttypes + byte_types, {
+        'tokenizer.ggml.add_space_prefix': True,
+        'tokenizer.ggml.remove_extra_whitespaces': True,
+        'tokenizer.ggml.normalizer.nfc': True,
+        'tokenizer.ggml.precompiled_charsmap': cm,
+    }))
+    cases.append(('t5-i32scores', words, [int(s * 10) for s in scores], ttypes, {
+        'tokenizer.ggml.add_space_prefix': True,
+        'tokenizer.ggml.scores': (5, [int(s * 10) for s in scores]),
+    }))
+    out = []
+    for name, toks, sc, tt, flags in cases:
+        path = work / f'{name}.gguf'
+        meta = {'general.architecture': 't5', 'tokenizer.ggml.model': 't5',
+                'tokenizer.ggml.tokens': toks,
+                'tokenizer.ggml.scores': (6, sc),
+                'tokenizer.ggml.token_type': (5, tt),
+                'tokenizer.ggml.eos_token_id': 1, 'tokenizer.ggml.unknown_token_id': 2,
+                'tokenizer.ggml.padding_token_id': 0}
+        meta.update(flags)
+        write_gguf(path, meta, {})
+        count, wrong = compare(args, path, work, name, blobs)
+        path.unlink()
+        out.append((name, count, wrong))
+    # Verify damaged charsmap is rejected cleanly instead of crashing
+    bad_path = work / 't5-bad-cm.gguf'
+    bad_cm = struct.pack('<IIQ', 9, 0, 12) + struct.pack('<III', 8, (1 << 10) | 1 | (1 << 8), 99999)
+    write_gguf(bad_path, {'general.architecture': 't5', 'tokenizer.ggml.model': 't5',
+                          'tokenizer.ggml.tokens': words, 'tokenizer.ggml.scores': (6, scores),
+                          'tokenizer.ggml.token_type': (5, ttypes),
+                          'tokenizer.ggml.precompiled_charsmap': bad_cm}, {})
+    done = subprocess.run([OURS, '-m', str(bad_path), '--info'], capture_output=True)
+    bad_path.unlink()
+    wrong = [] if done.returncode != 0 else ['damaged charsmap was accepted instead of rejected']
+    out.append(('t5-bad-cm-rejected', 1, wrong))
+    return out
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('--tools', type=Path, required=True)
@@ -192,7 +305,7 @@ def main():
         source = (HERE.parent / 'src' / 'split.asm').read_text(encoding='utf-8')
         names = [n for part in re.findall(r'^ +NAMES +((?:.*\\\n)*.*)', source, re.M) for n in re.findall(r'"([^"]+)"', part)]
         names = [n for n in names if n not in ('gemma4', 'granite-embed-multi-311m', 'sarvam-moe', 'domyn-small')]     # not in bytes
-    kind_fns = {'bert': kind_bert}
+    kind_fns = {'bert': kind_bert, 't5': kind_t5}
     kind_names = args.kinds or []
     bad = 0
     results = []
