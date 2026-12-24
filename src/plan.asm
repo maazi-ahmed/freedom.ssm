@@ -21,6 +21,7 @@ ropes_n         resd 1
 plan_base       resq 1
 plan_end        resq 1
 plan_keep       resq 1                  ; after the last operation that remembers something
+plan_embd       resq 1                  ; after the vector that the scores are made from
 run_from        resq 1                  ; the operations of the job that is running
 run_to          resq 1
 
@@ -29,6 +30,7 @@ d_n             resd 1                  ; tokens in this batch
 d_pos           resd 1                  ; position of the first one
 d_cols          resd 1                  ; columns that are still calculated,
 d_first         resd 1                  ;   and which token the first of them is
+d_all           resd 1                  ; 1 = all of them are wanted
 n_past          resd 1                  ; tokens in the cache
 n_high          resd 1                  ; the most there were since it was empty
 cache_ids       resd CTX_MAX            ; which tokens they are
@@ -459,8 +461,9 @@ buf_ref:                                ; eax = reference -> rax = address in th
         ret
 
 b_crop:                                 ; from here on only the last token matters: i = buffers it needs
-        cmp     dword [all_logits], 0
-        jne     .ret
+        mov     eax, [all_logits]
+        or      eax, [d_all]
+        jnz     .ret
         mov     r8d, [d_cols]
         dec     r8d
         jz      .ret
@@ -586,16 +589,26 @@ job_columns:                            ; one chunk per column
         RESTORE rbx, rbp, r12, r13, r14, r15
         ret
 
-; rdi = tokens, esi = how many (1..n_batch), edx = 1 when logits are wanted
+; rdi = tokens, esi = how many (1..n_batch), edx = what is wanted (DO_*)
 ; They continue the text in the cache.  Logits: those of the last token, or of
 ; every token of the batch if all_logits is set.
+DO_KEEP         equ 0                   ; nothing but that they are remembered
+DO_LOGITS       equ 1                   ; the scores for the next token
+DO_VECTORS      equ 2                   ; the vectors in B_T that scores are made from: of all tokens,
+DO_VECTOR       equ 3                   ;   or that of the last one, in the column d_cols - 1
+
 decode:
         SAVE    rbx, rbp, r12, r13, r14, r15
         mov     [d_tokens], rdi
         mov     [d_n], esi
         mov     [d_cols], esi
-        mov     dword [d_first], 0
+        xor     eax, eax
+        mov     [d_first], eax
+        cmp     edx, DO_VECTORS
+        sete    al
+        mov     [d_all], eax
         mov     r13, [plan_end]
+        cmovae  r13, [plan_embd]
         test    edx, edx
         cmovz   r13, [plan_keep]
         mov     eax, [n_past]
@@ -607,8 +620,19 @@ decode:
         rep     movsd
         call    state_save
         call    rope_prepare
-
         mov     r12, [plan_base]
+        call    plan_run
+        mov     eax, [d_n]
+        add     eax, [n_past]
+        mov     [n_past], eax
+        cmp     eax, [n_high]
+        jbe     .not_high
+        mov     [n_high], eax
+.not_high:
+        RESTORE rbx, rbp, r12, r13, r14, r15
+        ret
+
+plan_run:                               ; the operations from r12 to r13, for d_cols columns; changes rbx rbp r12 r15
 .step:
         cmp     r12, r13
         jae     .done
@@ -637,14 +661,6 @@ decode:
         add     r12, OP_size
         jmp     .step
 .done:
-        mov     eax, [d_n]
-        add     eax, [n_past]
-        mov     [n_past], eax
-        cmp     eax, [n_high]
-        jbe     .not_high
-        mov     [n_high], eax
-.not_high:
-        RESTORE rbx, rbp, r12, r13, r14, r15
         ret
 
 ; ---- rotary positions ------------------------------------------------------

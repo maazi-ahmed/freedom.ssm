@@ -462,6 +462,7 @@ RF_BOS          equ 2                   ; texts begin with the begin token unles
 RF_RAW          equ 4                   ; tokens are plain UTF-8, a space is written U+2581
 RF_LINES        equ 8                   ; the same as RF_WHOLE for words of nothing but newlines
 RF_NO_BOS       equ 16                  ; there is no begin token
+RF_SEP          equ 32                  ; two texts have a separator between them
 
 struc RU
   .flags        resd 1
@@ -519,9 +520,11 @@ split_rules:
         RULE    0, p_exaone
         NAMES   "exaone-moe"
         RULE    0, p_gpt2
-        NAMES   "gpt-2", "phi-2", "jina-es", "jina-de", "jina-v2-es", "jina-v2-de", "jina-v1-en", \
-                "jina-v2-code", "roberta-bpe", "gigachat", "a.x-4.0", "mellum", "modern-bert", \
+        NAMES   "gpt-2", "phi-2", "jina-es", "jina-de", "jina-v2-es", "jina-v2-de", \
+                "gigachat", "a.x-4.0", "mellum", "modern-bert", \
                 "mpt", "olmo", "jais", "trillion", "granite-docling", "exaone4"
+        RULE    RF_SEP, p_gpt2
+        NAMES   "jina-v1-en", "jina-v2-code", "roberta-bpe"
         RULE    0, p_number, p_gpt2
         NAMES   "starcoder", "refact", "command-r", "smollm", "codeshell", "exaone", "minerva-7b", \
                 "mellum2"

@@ -44,7 +44,11 @@ mg_mask         resd 1
 vt_kind         resd 1
 tok_bos         resd 1                  ; -1 = none
 tok_eos         resd 1
+tok_unk         resd 1                  ; the token for what the vocabulary cannot write, -1 = none
+tok_sep         resd 1                  ; the one that separates two texts, -1 = none
 add_bos         resd 1
+add_eos         resd 1                  ; the end token stands behind a text,
+add_sep         resd 1                  ;   and the other one between two texts
 add_space       resd 1                  ; the tokenizer puts a space before a text
 space_first     resd 1                  ;   1: only before the whole text, and if there is none already
 sp_strip        resd 1                  ; special tokens swallow the white space behind them
@@ -307,8 +311,20 @@ vocab_load:
         LSTR    rdi, esi, "tokenizer.ggml.eos_token_id"
         lea     rbx, [tok_eos]
         call    .token_key
+        LSTR    rdi, esi, "tokenizer.ggml.unknown_token_id"
+        lea     rbx, [tok_unk]
+        call    .token_key
+        LSTR    rdi, esi, "tokenizer.ggml.seperator_token_id"
+        lea     rbx, [tok_sep]          ; (this is how the files write it)
+        call    .token_key
         LSTR    rdi, esi, "tokenizer.ggml.add_bos_token"
         lea     rbx, [add_bos]
+        call    .number
+        LSTR    rdi, esi, "tokenizer.ggml.add_eos_token"
+        lea     rbx, [add_eos]
+        call    .number
+        LSTR    rdi, esi, "tokenizer.ggml.add_sep_token"
+        lea     rbx, [add_sep]
         call    .number
         LSTR    rdi, esi, "tokenizer.ggml.add_space_prefix"
         lea     rbx, [add_space]
@@ -383,7 +399,11 @@ vocab_kind:
         mov     dword [vt_kind], VK_SCORES
         mov     dword [tok_bos], 1
         mov     dword [tok_eos], 2
+        mov     dword [tok_unk], 0
+        mov     dword [tok_sep], -1
         mov     dword [add_bos], 1
+        mov     dword [add_eos], 0
+        mov     dword [add_sep], 0
         mov     dword [add_space], 1
         LSTR    rdi, esi, "tokenizer.ggml.model"
         call    kv_find
@@ -400,6 +420,7 @@ vocab_kind:
         je      .ret
         mov     dword [tok_bos], -1
         mov     dword [tok_eos], -1
+        mov     dword [tok_unk], -1
         mov     dword [add_space], 0
         lea     rax, [rule_gemma4]
         mov     [split_rule], rax
@@ -455,6 +476,9 @@ vocab_kind:
         shr     eax, 1                  ; RF_BOS
         and     eax, 1
         mov     [add_bos], eax
+        test    ebx, RF_SEP
+        jz      .ret
+        mov     dword [add_sep], 1
 .ret:
         RESTORE rbx, r12, r13
         ret
@@ -865,6 +889,18 @@ is_eog:                                 ; edi = token -> ZF set when it ends a r
 .no:
         or      ecx, 1                  ; clears ZF
 .ret:
+        ret
+
+; The token that the vocabulary wants before a text, and the one behind it -> eax, negative: none
+token_before:
+        mov     eax, -1
+        cmp     dword [add_bos], 0
+        cmovne  eax, [tok_bos]
+        ret
+token_behind:
+        mov     eax, -1
+        cmp     dword [add_eos], 0
+        cmovne  eax, [tok_eos]
         ret
 
 ; ---- text to tokens --------------------------------------------------
