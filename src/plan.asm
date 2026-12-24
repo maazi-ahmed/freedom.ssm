@@ -893,10 +893,10 @@ rope_prepare:                           ; cosines and sines for the tokens of th
         RESTORE r12, r13, r14, r15
         ret
 
-rope_row:                               ; rdi = RC, esi = position, rdx = where its cosines and sines go
+rope_row:                               ; rdi = RC, esi = position (also less than 0), rdx = where its cosines and sines go
         SAVE    rbx, rbp, r12, r13, r15
         mov     r15, rdi
-        mov     r12d, esi
+        movsxd  r12, esi
         mov     r13, rdx
         mov     ebp, [r15+RC.n]
         shr     ebp, 1                  ; pairs

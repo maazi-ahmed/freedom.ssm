@@ -106,6 +106,7 @@ option_table:
         OPT     OK_FLAG,  opt_special,     "--special", "-sp"
         OPT     OK_TEXT,  opt_stop,        "-r", "--reverse-prompt"
         OPT     OK_INT,   opt_sp+SMP.max,   "-n", "--predict", "--n-predict", "--max-tokens"
+        OPT     OK_INT,   opt_sp+SMP.reuse, "--cache-reuse"
         OPT     OK_INT,   opt_ctx,         "-c", "--ctx-size"
         OPT     OK_INT,   opt_batch,       "-b", "--batch-size", "-ub", "--ubatch-size"
         OPT     OK_INT,   opt_threads,     "-t", "--threads"
@@ -353,6 +354,7 @@ first_device:   db "0", 0
         db "  -l,  --logit-bias ID+X      makes a token more (ID+X) or less (ID-X) likely; ID-inf: never", 10
         db "       --samplers A;B;C       which steps choose a token, in this order, or --sampling-seq edskypmxt", 10, 10
         db "       --keep N, --context-shift   when the context is full, the older half is forgotten but the first N tokens", 10
+        db "       --cache-reuse N             what has moved in a prompt, N tokens or more, is not read again", 10
         db "       --override-kv KEY=TYPE:VALUE  another value for the metadata of the model (int, float, bool, str)", 10
         db "       --rope-scaling none|linear|yarn, --rope-freq-scale X, --yarn-orig-ctx N ...   positions, as llama.cpp", 10
         db "       --log-file FILE, --log-disable, -v", 10, 10

@@ -1611,6 +1611,45 @@ def options():
         check('the program did not end', s.end(), s.log[-900:])
 
 
+def moved():
+    """--cache-reuse: text has gone from the front of a prompt, or from its middle; what follows moves down in the
+    cache and is not read again.  With one layer the reply is the same as when all of it is read; with more layers it
+    is only near (the later layers have seen the text that is gone), as with llama.cpp."""
+    folder = WORK / 'moved'
+    folder.mkdir()
+    (folder / 'a.gguf').write_bytes(models.model(1, layers=1))
+    words = [f'w{300 + i * 7 % 390}' for i in range(120)]
+    asks = [words, words[9:], words[9:40] + words[47:], words[9:40] + words[47:] + words[:12], words[60:]]
+    for kv, seats in (('f32', 1), ('bf16', 1), ('f32', 4)):
+        replies, counts = {}, {}
+        for reuse in (0, 8):
+            s = Server(folder, 'a', '-c', 2048, '-np', seats, '--kv', kv, '--cache-reuse', reuse)
+            try:
+                got = [s.post('/completion', prompt=' '.join(p), n_predict=16, temperature=0, ignore_eos=True)[1] for p in asks]
+                replies[reuse] = [x['content'] for x in got]
+                counts[reuse] = [x['timings']['cache_n'] for x in got]
+            finally:
+                check('the program did not end', s.end(), s.log[-900:])
+        if seats > 1:                   # which seat takes a request is not ours to say
+            check('... also with several seats', replies[8] == replies[0], (replies, counts))
+            continue
+        check(f'moved text is not read again ({kv})', counts[0][1] < 3 and counts[8][1] > 100 and counts[8][2] > 100
+              and counts[8][4] > 40, counts)
+        if kv == 'f32':
+            check('... and the replies are the same', replies[8] == replies[0], (replies, counts))
+        else:
+            check('... and the replies are nearly the same', sum(a == b for a, b in zip(replies[8], replies[0])) >= 4, replies)
+    s = Server(folder, 'a', '-c', 2048, '-np', 1, '--cache-reuse', 500)
+    try:
+        s.post('/completion', prompt=' '.join(words), n_predict=1)
+        d = s.post('/completion', prompt=' '.join(words[9:]), n_predict=1)[1]
+        check('pieces that are too short are read again', d['timings']['cache_n'] < 3, d['timings'])
+        d = s.post('/completion', prompt=' '.join(words[18:]), n_predict=1, n_cache_reuse=20)[1]
+        check('a request says its own length', d['timings']['cache_n'] > 90, d['timings'])
+    finally:
+        check('the program did not end', s.end(), s.log[-900:])
+
+
 COUNTS = ('timings', 'id_slot', 'tokens_cached', 'created', 'id', 'generation_settings', 'prompt_tokens_details')
 
 
@@ -2092,7 +2131,7 @@ def manager():
 if __name__ == '__main__':
     start = time.time()
     try:
-        steps = {'downloads': downloads, 'terminal': terminal, 'interface': interface, 'apis': apis, 'vectors': vectors, 'extras': extras, 'turns': taking_turns, 'options': options, 'together': together, 'choices': choices, 'tapes': tapes, 'guesses': guesses, 'adapters': adapters, 'stress': stress, 'with_key': with_key, 'manager': manager}
+        steps = {'downloads': downloads, 'terminal': terminal, 'interface': interface, 'apis': apis, 'vectors': vectors, 'extras': extras, 'turns': taking_turns, 'options': options, 'moved': moved, 'together': together, 'choices': choices, 'tapes': tapes, 'guesses': guesses, 'adapters': adapters, 'stress': stress, 'with_key': with_key, 'manager': manager}
         if {'interface', 'apis', 'with_key'} & set(sys.argv):
             terminal()
         for name, step in steps.items():

@@ -1072,6 +1072,10 @@ h_slot:                                 ; POST /slots/N?action=save|restore|eras
         DIE     "Invalid action"
 .cannot:
         mov     dword [rbx+CN.status], 501
+        cmp     dword [peers_n], 0
+        je      .whole
+        DIE     "conversations cannot be saved or restored while workers have layers of the model (not yet)"
+.whole:
         DIE     "this model reads every text at once, there is nothing to save"
 
 slot_region:                            ; with the engine: the slot becomes the text in the cache; rdi kept
@@ -1310,3 +1314,229 @@ section .rdata
         align   8, db 0
 m_thousand:     dq 1000.0
 section CODE
+
+; ---- --cache-reuse ------------------------------------------------------------
+
+; When text has gone from the front of a prompt, or from its middle, what follows is still in the cache, only further
+; back.  It moves down to its new positions; the stored keys are turned back, since their positions turned them.
+; Only there where nothing else remembers positions: rotary positions, no window, no state, all on the processor.
+
+RU_MOST         equ 2048                ; numbers of a head
+
+        NOTE    reuse_note, "--cache-reuse: the cache of this model cannot be moved, what has moved is read again", 10
+
+section .bss
+        alignb  64
+ru_head         resd RU_MOST            ; the keys of a head
+ru_tab          resd 2 * RU_MOST        ; cosines and sines of the way back
+ru_from         resd 1
+ru_to           resd 1
+ru_n            resd 1
+ru_said         resd 1
+section CODE
+
+cache_can_move:                         ; -> eax = 1
+        xor     eax, eax
+        cmp     qword [state_total], 0
+        jne     .ret
+        cmp     dword [rc_whole], 0
+        jne     .ret
+        cmp     dword [rc_both], BOTH_NONE
+        jne     .ret
+        lea     r8, [layers]
+        mov     ecx, [hp_layers]
+.layer:
+        mov     edx, [r8+LY.dev]
+        or      edx, [r8+LY.away]
+        or      edx, [r8+LY.sees]
+        jnz     .ret
+        cmp     dword [r8+LY.caches], 0
+        je      .next
+        mov     edx, [r8+LY.window]
+        or      edx, [r8+LY.block]
+        or      edx, [r8+LY.ratio]
+        or      edx, [r8+LY.same]
+        jnz     .ret
+        mov     rdx, [r8+LY.maker]
+        or      rdx, [r8+LY.rel]
+        or      rdx, [r8+LY.bias]
+        jnz     .ret
+        cmp     dword [r8+LY.hkp], RU_MOST
+        ja      .ret
+        mov     rdx, [r8+LY.rope]
+        test    rdx, rdx
+        jz      .ret
+        cmp     dword [rdx+RC.mul], 0x3F800000
+        jne     .ret
+        cmp     dword [rdx+RC.n], RU_MOST
+        ja      .ret
+.next:
+        add     r8, LY_size
+        dec     ecx
+        jnz     .layer
+        mov     eax, 1
+.ret:
+        ret
+
+; edi = tokens of the prompt that are in the cache where they belong, esi = how many the cache held
+; -> eax = how many of the prompt are there now.  The prompt is in tokens[], [turn_count] of them.
+cache_reuse:
+        SAVE    rbx, rbp, r12, r13, r14, r15
+        mov     r12d, edi               ; so far in the prompt
+        mov     r13d, edi               ; and so far in the cache
+        mov     r14d, esi
+        mov     r15d, [choice+SMP.reuse]
+        test    r15d, r15d
+        jle     .done
+        cmp     esi, edi
+        jbe     .done
+        call    cache_can_move
+        test    eax, eax
+        jz      .cannot
+        mov     ebp, [turn_count]
+        dec     ebp                     ; the last one is read in any case
+.look:
+        cmp     r12d, ebp
+        jge     .done
+        cmp     r13d, r14d
+        jae     .done
+        lea     r8, [tokens]
+        mov     r9, [cache_ids]
+        xor     ebx, ebx                ; how many are the same from here on
+.match:
+        lea     eax, [r12+rbx]
+        cmp     eax, ebp
+        jae     .matched
+        mov     ecx, [r8+rax*4]
+        lea     eax, [r13+rbx]
+        cmp     eax, r14d
+        jae     .matched
+        cmp     ecx, [r9+rax*4]
+        jne     .matched
+        inc     ebx
+        jmp     .match
+.matched:
+        cmp     ebx, r15d
+        jl      .one
+        cmp     r13d, r12d
+        je      .there
+        mov     edi, r13d
+        mov     esi, r12d
+        mov     edx, ebx
+        call    cache_move
+.there:
+        add     r12d, ebx
+        add     r13d, ebx
+        jmp     .look
+.one:
+        inc     r13d
+        jmp     .look
+.cannot:
+        cmp     dword [ru_said], 0
+        jne     .done
+        mov     dword [ru_said], 1
+        call    reuse_note
+.done:
+        mov     [n_past], r12d
+        mov     eax, r12d
+        RESTORE rbx, rbp, r12, r13, r14, r15
+        ret
+
+cache_move:                             ; the edx tokens at position edi move to position esi < edi
+        SAVE    rbx, rbp, r12, r13, r14, r15
+        mov     [ru_from], edi
+        mov     [ru_to], esi
+        mov     [ru_n], edx
+        mov     rax, [cache_ids]        ; (downwards, so they can overlap)
+        mov     ecx, edx
+        mov     edx, esi
+        mov     esi, edi
+        lea     rsi, [rax+rsi*4]
+        lea     rdi, [rax+rdx*4]
+        rep     movsd
+        lea     rbx, [layers]
+        mov     ebp, [hp_layers]
+.layer:
+        cmp     dword [rbx+LY.caches], 0
+        je      .next
+        mov     rdi, [rbx+LY.rope]
+        mov     esi, [ru_to]
+        sub     esi, [ru_from]          ; less than 0: back
+        lea     rdx, [ru_tab]
+        call    rope_row
+        xor     r12d, r12d              ; head
+.head:
+        mov     eax, r12d
+        imul    eax, [rbx+LY.ring]
+        mov     r13d, eax               ; the first position of its ring
+        xor     r14d, r14d              ; token
+.cell:
+        mov     eax, [ru_from]
+        add     eax, r14d
+        add     eax, r13d
+        mov     ecx, [rbx+LY.kcell]
+        imul    rax, rcx
+        add     rax, [rbx+LY.kcache]
+        lea     rdi, [ru_head]
+        mov     ecx, [rbx+LY.hkp]
+        cmp     dword [kc_exact], 0
+        je      .unpack
+        mov     rsi, rax
+        rep     movsd
+        jmp     .turn
+.unpack:
+        xor     edx, edx
+.bf16:
+        movzx   esi, word [rax+rdx*2]
+        shl     esi, 16
+        mov     [rdi+rdx*4], esi
+        inc     edx
+        cmp     edx, ecx
+        jb      .bf16
+.turn:
+        lea     rdi, [ru_head]
+        mov     r8, [rbx+LY.rope]
+        lea     rsi, [ru_tab]
+        call    rope_turn
+        mov     eax, [ru_to]
+        add     eax, r14d
+        add     eax, r13d
+        mov     ecx, [rbx+LY.kcell]
+        imul    rax, rcx
+        add     rax, [rbx+LY.kcache]
+        mov     rdi, rax
+        lea     rsi, [ru_head]
+        mov     ecx, [rbx+LY.hkp]
+        cmp     dword [kc_exact], 0
+        je      .pack
+        rep     movsd
+        jmp     .values
+.pack:
+        call    [k_store_b]
+.values:
+        mov     ecx, [rbx+LY.vcell]
+        mov     eax, [ru_from]
+        add     eax, r14d
+        add     eax, r13d
+        imul    rax, rcx
+        add     rax, [rbx+LY.vcache]
+        mov     rsi, rax
+        mov     eax, [ru_to]
+        add     eax, r14d
+        add     eax, r13d
+        imul    rax, rcx
+        add     rax, [rbx+LY.vcache]
+        mov     rdi, rax
+        rep     movsb
+        inc     r14d
+        cmp     r14d, [ru_n]
+        jb      .cell
+        inc     r12d
+        cmp     r12d, [rbx+LY.kv_heads]
+        jb      .head
+.next:
+        add     rbx, LY_size
+        dec     ebp
+        jnz     .layer
+        RESTORE rbx, rbp, r12, r13, r14, r15
+        ret
