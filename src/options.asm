@@ -242,6 +242,7 @@ option_table:
         OPT     OK_TEXT,  opt_picture_test, "--picture-test"
         OPT     OK_TEXT,  opt_mmproj,      "--mmproj"
         OPT     OK_CALL,  image_option,    "--image"
+        OPT     OK_FLAG,  opt_image_urls,  "--image-urls"
         OPT     OK_TEXT,  opt_vision_dump, "--vision-dump"
         OPT     OK_FLAG,  opt_rough,       "--rough-gelu"
         OPT     OK_FLAG,  opt_version,     "--version"
@@ -338,6 +339,8 @@ help_text:
         db "  -hft, --hf-token TOKEN      for models with restricted access (or HF_TOKEN in the environment)", 10
         db "       --models-dir DIR       where models are kept (the folder models next to the program)", 10
         db "       --offline              never use the network", 10
+        db "       --mmproj FILE          the part of a model that reads pictures; --image FILE shows it one", 10
+        db "       --image-urls           the server may fetch pictures from http(s) addresses", 10
         db "       --lora FILE            an adapter that changes the model, or --lora-scaled FILE:NUMBER for a part of it", 10
         db "  -c,  --ctx-size N           tokens the model can keep in mind (0 = what fits into a quarter of the memory)", 10
         db "  -t,  --threads N            processor cores to use (all)", 10

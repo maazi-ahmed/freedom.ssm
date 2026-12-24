@@ -98,6 +98,9 @@ vs_clock        resq 1
 vs_name         resb 128
 vq              resq VIS_ARGS           ; the pictures of the text that is being made into tokens
 vq_n            resd 1
+opt_image_urls  resd 1                  ; --image-urls: pictures may be fetched from addresses
+vs_only         resd 1                  ; what vis_marks was asked for
+vs_marked       resd 1                  ; pictures that it met without reading them
 vs_dumped       resd 1
 ; what the jobs work on
 vj_src          resq 1
@@ -116,6 +119,10 @@ VIS_MARK        equ $ - vs_mark
 vs_begin:       db "<start_of_image>"
 vs_end:         db "<end_of_image>"
 VIS_END         equ $ - vs_end
+vs_data:        db "data:"
+vs_base64:      db ";base64"
+vs_http:        db "http://"
+vs_https:       db "https://"
 vs_suffix_q:    db "attn_q", 0
 vs_suffix_k:    db "attn_k", 0
 vs_suffix_v:    db "attn_v", 0
@@ -1705,6 +1712,378 @@ vis_row:
         rep     stosd
         ret
 
+; ---- pictures in the messages of a request --------------------------------
+
+VIS_URL_MOST    equ 32 << 20            ; a picture from an address: no more bytes than this
+VIS_URL_LONG    equ 4096
+
+; rdi = LS of a request: every part of a message that is a picture is read, and a mark takes its place
+; ("image_url" and "input_image" as OpenAI writes them, "image" as Anthropic does).  vq gets the pictures
+vis_request:
+        xor     esi, esi
+; esi = what becomes of a picture: 0 it is read and a mark takes its place; 1 only the mark
+; (/apply-template); 2 nothing, it is only counted (to count tokens).  With 1 and 2 nothing is read and
+; the desk is enough
+vis_marks:
+        SAVE    rbx, rbp, r12, r13, r14, r15
+        mov     [vs_only], esi
+        mov     dword [vs_marked], 0
+        test    esi, esi
+        jnz     .begin
+        mov     dword [vq_n], 0
+.begin:
+        mov     esi, V_DICT
+        mov     rdx, rdi
+        FIELD   "messages"
+        cmp     eax, V_LIST
+        jne     .ret
+        mov     rbx, [rdx+LS.at]
+        mov     ebp, [rdx+LS.n]
+.message:
+        dec     ebp
+        js      .ret
+        mov     esi, [rbx]
+        mov     rdx, [rbx+8]
+        add     rbx, 16
+        cmp     esi, V_DICT
+        jne     .message
+        FIELD   "content"
+        cmp     eax, V_LIST
+        jne     .message
+        mov     r12, [rdx+LS.at]
+        mov     r13d, [rdx+LS.n]
+.part:
+        dec     r13d
+        js      .message
+        mov     esi, [r12]
+        mov     r14, [r12+8]
+        add     r12, 16
+        cmp     esi, V_DICT
+        jne     .part
+        mov     rdx, r14
+        TEXT_FIELD "type"
+        mov     rsi, rax
+        IS      "image_url"
+        je      .by_url
+        IS      "input_image"
+        je      .by_url
+        IS      "image"
+        jne     .part
+        mov     esi, V_DICT
+        mov     rdx, r14
+        FIELD   "source"
+        cmp     eax, V_DICT
+        jne     .nothing
+        mov     r15, rdx
+        mov     esi, eax
+        TEXT_FIELD "type"
+        mov     rsi, rax
+        IS      "url"
+        je      .source_url
+        IS      "base64"
+        jne     .nothing
+        mov     esi, V_DICT
+        mov     rdx, r15
+        FIELD   "data"
+        cmp     eax, V_STR
+        jne     .nothing
+        cmp     dword [vs_only], 0
+        jne     .mark
+        call    vis_wanted
+        call    vis_encoded
+        jmp     .got
+.source_url:
+        mov     esi, V_DICT
+        mov     rdx, r15
+        FIELD   "url"
+        jmp     .address
+.by_url:                                ; "image_url": "..." or {"url": "..."}
+        mov     esi, V_DICT
+        mov     rdx, r14
+        FIELD   "image_url"
+        cmp     eax, V_DICT
+        jne     .address
+        mov     esi, eax
+        FIELD   "url"
+.address:
+        cmp     eax, V_STR
+        jne     .nothing
+        cmp     dword [vs_only], 0
+        jne     .mark
+        call    vis_wanted
+        call    vis_address
+.got:
+        mov     ecx, [vq_n]
+        lea     rdx, [vq]
+        mov     [rdx+rcx*8], rax
+        inc     dword [vq_n]
+        jmp     .put
+.mark:
+        cmp     dword [vs_on], 0
+        je      .blind
+        inc     dword [vs_marked]
+.put:                                   ; the part is a text from now on, and the text is the mark
+        VTEXT   "text"
+        mov     rcx, rax
+        mov     r8, rdx
+        DICT_SET r14, "type"
+        mov     rcx, (VIS_MARK << 32) | V_STR
+        cmp     dword [vs_only], 2
+        jne     .marked
+        mov     ecx, V_STR
+.marked:
+        lea     r8, [vs_mark]
+        DICT_SET r14, "text"
+        jmp     .part
+.ret:
+        RESTORE rbx, rbp, r12, r13, r14, r15
+        ret
+.blind:
+        call    vis_wanted              ; (which says why)
+.nothing:
+        DIE     "a part with a picture needs 'image_url' (a data: URL) or a 'source' with its data"
+
+vis_wanted:                             ; a picture has come: can it be looked at?  rax, rdx kept
+        cmp     dword [vs_on], 0
+        je      .blind
+        cmp     dword [vq_n], VIS_ARGS
+        jae     .many
+        ret
+.blind:
+        DIE     "this server reads no pictures: it was started without --mmproj"
+.many:
+        DIE     "too many pictures in one request (16 are the most)"
+
+; rax, rdx = an address -> rax = VI of the picture there
+vis_address:
+        SAVE    rbx, r12, r13
+        mov     rbx, rdx                ; the text
+        mov     r12, rax
+        shr     r12, 32                 ; its bytes
+        lea     rdi, [vs_data]
+        mov     ecx, 5
+        call    .begins
+        je      .data
+        lea     rdi, [vs_http]
+        mov     ecx, 7
+        call    .begins
+        je      .net
+        lea     rdi, [vs_https]
+        mov     ecx, 8
+        call    .begins
+        je      .net
+        DIE     "'image_url' must be a data: URL with base64, or an http(s) address (with --image-urls)"
+.data:
+        mov     r13d, 5
+.comma:
+        cmp     r13, r12
+        jae     .not_base64
+        cmp     byte [rbx+r13], ','
+        je      .found
+        inc     r13
+        jmp     .comma
+.found:
+        cmp     r13, 5 + 7
+        jb      .not_base64
+        mov     rsi, [rbx+r13-7]        ; ";base64" before the comma
+        shl     rsi, 8
+        mov     rdi, [vs_base64]
+        shl     rdi, 8
+        cmp     rsi, rdi
+        jne     .not_base64
+        inc     r13
+        lea     rdx, [rbx+r13]
+        sub     r12, r13
+        mov     rax, r12
+        shl     rax, 32
+        or      rax, V_STR
+        call    vis_encoded
+        jmp     .ret
+.net:
+        cmp     dword [opt_image_urls], 0
+        je      .not_allowed
+        cmp     dword [opt_offline], 0
+        jne     .offline
+        call    vis_fetch
+.ret:
+        RESTORE rbx, r12, r13
+        ret
+.begins:                                ; rdi = letters, ecx = how many -> ZF set: the address begins with them
+        cmp     r12, rcx
+        jb      .differs
+        mov     rsi, rbx
+        repe    cmpsb
+        ret
+.differs:
+        or      ecx, 1
+        ret
+.not_base64:
+        DIE     "a data: URL of a picture must be 'data:image/...;base64,...'"
+.not_allowed:
+        DIE     "pictures are not fetched from the network: send a data: URL, or start the server with --image-urls"
+.offline:
+        DIE     "the program was started with --offline"
+
+; rax, rdx = base64 -> rax = VI of the picture that it is
+vis_encoded:
+        SAVE    rbx, r12, r13, r14
+        mov     rbx, rdx
+        mov     r12, rax
+        shr     r12, 32
+        mov     rdi, r12
+        shr     rdi, 2
+        lea     rdi, [rdi+rdi*2+16]
+        call    plat_alloc
+        mov     r13, rax
+        mov     rdi, rax                ; where the next byte goes
+        xor     ecx, ecx                ; the next letter
+        xor     edx, edx                ; bits that wait
+        xor     r8d, r8d                ; how many
+.letter:
+        cmp     rcx, r12
+        jae     .end
+        movzx   eax, byte [rbx+rcx]
+        inc     rcx
+        lea     r9d, [rax-'A']
+        cmp     r9d, 26
+        jb      .value
+        lea     r9d, [rax-'a'+26]
+        cmp     eax, 'a'
+        jb      .not_small
+        cmp     eax, 'z'
+        jbe     .value
+.not_small:
+        lea     r9d, [rax-'0'+52]
+        cmp     eax, '0'
+        jb      .not_digit
+        cmp     eax, '9'
+        jbe     .value
+.not_digit:
+        mov     r9d, 62
+        cmp     eax, '+'
+        je      .value
+        cmp     eax, '-'
+        je      .value
+        mov     r9d, 63
+        cmp     eax, '/'
+        je      .value
+        cmp     eax, '_'
+        je      .value
+        cmp     eax, '='
+        je      .end
+        cmp     eax, ' '
+        jbe     .letter                 ; lines
+        mov     rdi, r13
+        call    plat_free
+        DIE     "the base64 of a picture has a letter that does not belong there"
+.value:
+        shl     edx, 6
+        or      edx, r9d
+        add     r8d, 6
+        cmp     r8d, 8
+        jb      .letter
+        sub     r8d, 8
+        mov     eax, edx
+        push    rcx
+        mov     ecx, r8d
+        shr     eax, cl
+        pop     rcx
+        mov     [rdi], al
+        inc     rdi
+        jmp     .letter
+.end:
+        mov     rsi, rdi
+        sub     rsi, r13                ; bytes
+        mov     rdi, r13
+        call    vis_picture
+        mov     r14, rax
+        mov     r12, rdx
+        mov     rdi, r13
+        call    plat_free
+        test    r14, r14
+        jz      vis_refused
+        mov     rax, r14
+        RESTORE rbx, r12, r13, r14
+        ret
+
+vis_refused:                            ; r12 = what is wrong with the picture
+        call    fail_begin
+        PRINT   "the picture: "
+        mov     rdi, r12
+        call    out_z
+        jmp     fail_end
+
+; rbx = an http(s) address, r12 = its bytes -> rax = VI of the picture there
+vis_fetch:
+        SAVE    rbx, r12, r13, r14
+        cmp     r12, VIS_URL_LONG
+        jae     .strange
+        xor     ecx, ecx
+.look:                                  ; nothing that could say more to the downloader than an address
+        cmp     ecx, r12d
+        jae     .clean
+        mov     al, [rbx+rcx]
+        cmp     al, ' '
+        jbe     .strange
+        cmp     al, '"'
+        je      .strange
+        cmp     al, '\'
+        je      .strange
+        inc     ecx
+        jmp     .look
+.clean:
+        mov     edi, VIS_URL_LONG + 16 + VIS_URL_MOST   ; the address, how many bytes, the bytes
+        call    plat_alloc
+        mov     r13, rax
+        mov     rdi, rax
+        mov     rsi, rbx
+        mov     ecx, r12d
+        rep     movsb
+        mov     byte [rdi], 0
+        mov     qword [r13+VIS_URL_LONG], 0
+        mov     rdi, r13
+        xor     esi, esi
+        lea     rdx, [.data]
+        mov     rcx, r13
+        xor     r8d, r8d                ; no key goes to a stranger
+        call    plat_http
+        cmp     eax, 200
+        jne     .none
+        lea     rdi, [r13+VIS_URL_LONG+16]
+        mov     rsi, [r13+VIS_URL_LONG]
+        call    vis_picture
+        mov     r14, rax
+        mov     r12, rdx
+        mov     rdi, r13
+        call    plat_free
+        test    r14, r14
+        jz      vis_refused
+        mov     rax, r14
+        RESTORE rbx, r12, r13, r14
+        ret
+.none:
+        mov     rdi, r13
+        call    plat_free
+        DIE     "the picture could not be fetched from its address (or it is larger than 32 MiB)"
+.strange:
+        DIE     "the address of a picture is too long, or has a space, a quote or a backslash"
+.data:                                  ; rdi = bytes, rsi = how many, rdx = the room -> eax = 0: no more
+        mov     rax, [rdx+VIS_URL_LONG]
+        lea     rcx, [rax+rsi]
+        cmp     rcx, VIS_URL_MOST
+        ja      .stop
+        mov     [rdx+VIS_URL_LONG], rcx
+        lea     rax, [rdx+rax+VIS_URL_LONG+16]
+        mov     rcx, rsi
+        mov     rsi, rdi
+        mov     rdi, rax
+        rep     movsb
+        mov     eax, 1
+        ret
+.stop:
+        xor     eax, eax
+        ret
+
 ; --image goes with --prompt: a mark for every picture in front of it, unless it has marks
 vis_prompt:
         cmp     qword [opt_prompt], 0
@@ -1766,6 +2145,13 @@ vis_find:
         jmp     .at
 .none:
         mov     eax, esi
+        ret
+
+; -> eax = the tokens that the pictures which vis_marks counted would have been
+vis_left_out:
+        mov     eax, [vs_tokens]
+        add     eax, 2                  ; the marks of its beginning and its end
+        imul    eax, [vs_marked]
         ret
 
 ; turn_add with pictures: rdi = text, esi = bytes, edx = flags
