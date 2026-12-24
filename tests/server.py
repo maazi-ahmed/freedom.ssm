@@ -1859,7 +1859,7 @@ def stress():
             time.sleep(0.05)
         check('its reply ends when it is gone', not any(x['is_processing'] for x in s.get('/slots')), s.get('/slots'))
 
-        # more connections than are served at once: those are hung up, the others are answered
+        # more connections than are served at once: the next one gets a 503, many more are hung up
         idle = [socket.create_connection(('127.0.0.1', s.port), timeout=10) for _ in range(230)]
         for c in idle:
             c.close()
@@ -1868,11 +1868,30 @@ def stress():
             try:
                 after = s.post('/completion', **ask)[1]['content']
                 break
-            except (ConnectionError, http.client.HTTPException):
+            except (ConnectionError, http.client.HTTPException, KeyError):
                 time.sleep(0.1)
         check('after very many connections', after == want, after)
+        too_many(s)
     finally:
         check('the program did not end', s.end(), s.log[-900:])
+
+
+def too_many(s):
+    """More connections than are served at once: the next one is told so."""
+    idle = []
+    try:
+        for _ in range(200):
+            idle.append(socket.create_connection(('127.0.0.1', s.port), timeout=30))
+        status, h, d = s.ask('POST', '/completion', {'prompt': 'w300', 'n_predict': 1})
+        check('one connection too many', status == 503 and json.loads(d)['error']['type'] == 'unavailable_error', (status, d[:200]))
+    finally:
+        for c in idle:
+            c.close()
+    for _ in range(100):
+        time.sleep(0.1)
+        if s.ask('GET', '/health')[0] == 200:
+            break
+    check('... and afterwards they are served again', s.post('/completion', prompt='w300', n_predict=1)[0] == 200)
 
 
 def guesses():

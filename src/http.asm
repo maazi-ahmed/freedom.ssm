@@ -19,6 +19,7 @@ BODY_MAX        equ 64 << 20            ;   and what follows it
 OUT_ROOM        equ 16384
 SEND_PIECE      equ 4096                ; so much fits when a connection takes something at all
 CONN_MAX        equ 200                 ; connections at the same time
+CONN_REFUSED    equ 56                  ; above them, so many are told that it is too many
 REQUEST_TIME    equ 30000000            ; microseconds in which a request has to be there, and more for what is long:
 REQUEST_RATE    equ 4                   ;   16 for every byte that has come (some 60 KB a second)
 
@@ -1239,6 +1240,9 @@ key_ok:                                 ; -> ZF set: the key of the request is o
 
 connection:                             ; a thread begins here, rcx = the socket
         mov     r12, rcx
+        xor     r13d, r13d
+        btr     r12, 63                 ; set by the loop that accepts: one too many
+        setc    r13b
         call    set_float_mode
         mov     edi, CN_size
         call    plat_alloc
@@ -1247,6 +1251,8 @@ connection:                             ; a thread begins here, rcx = the socket
         call    read_head
         test    eax, eax
         jz      .over
+        test    r13d, r13d
+        jnz     .refuse
         call    route
 .over:
         call    rs_flush
@@ -1270,6 +1276,13 @@ connection:                             ; a thread begins here, rcx = the socket
         jle     .hang_up
         dec     r12d
         jnz     .drain
+.refuse:
+        mov     dword [rbx+CN.unread], 1
+        VTEXT   '{"error":{"code":503,"message":"too many connections at once, try again","type":"unavailable_error"}}'
+        mov     rsi, rax
+        mov     edi, 503
+        call    answer_json
+        jmp     .over
 .hang_up:
         mov     rdi, [rbx+CN.sock]
         call    plat_hangup

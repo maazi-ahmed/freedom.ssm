@@ -3406,11 +3406,15 @@ serve:                                  ; rdi = path of a model and rsi = its na
         cmp     rax, -1
         je      .next
         mov     rbx, rax
+        cmp     dword [conn_count], CONN_MAX + CONN_REFUSED
+        jae     .busy                   ; not even a thread to say so
+        mov     rsi, rbx
         cmp     dword [conn_count], CONN_MAX
-        jae     .busy
+        jb      .served
+        bts     rsi, 63                 ; one too many: it is told so
+.served:
         lock inc dword [conn_count]
         lea     rdi, [connection]
-        mov     rsi, rbx
         call    plat_thread
         test    eax, eax
         jnz     .next
