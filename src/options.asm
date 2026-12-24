@@ -146,6 +146,13 @@ option_table:
         OPT     OK_FLAG,  opt_no_open,     "--no-open", "--no-browser"
         OPT     OK_FLAG,  opt_no_autoload, "--no-models-autoload"
         OPT     OK_INT,   opt_ping,        "--sse-ping-interval"
+        ; vectors for texts
+        OPT     OK_TEXT,  opt_pooling,     "--pooling"
+        OPT     OK_FLAG,  opt_rerank,      "--reranking", "--rerank"
+        OPT     OK_INT,   opt_norm,        "--embd-normalize"
+        OPT     OK_TEXT,  opt_vec_form,    "--embd-output-format"
+        OPT     OK_TEXT,  opt_vec_cut,     "--embd-separator"
+        OPT     OK_TEXT,  opt_pair_cut,    "--cls-separator"
         ; looking and measuring
         OPT     OK_FLAG,  opt_info,        "--info"
         OPT     OK_FLAG,  opt_bench,       "--bench"
@@ -169,7 +176,8 @@ option_table:
                                            "--no-cont-batching", "--slots", "--no-slots", "--props", "--metrics", \
                                            "--swa-full", "-nr", "--no-repack", "--repack", "--no-mmproj", "-ag", \
                                            "--no-display-prompt", "-co", "--color", "-i", "--interactive", "--simple-io", \
-                                           "--context-shift", "--no-context-shift", "--cache-prompt", "--models-autoload"
+                                           "--context-shift", "--no-context-shift", "--cache-prompt", "--models-autoload", \
+                                           "--embedding", "--embeddings"
         OPT     OK_SKIP_VALUE, opt_nothing, "-ngl", "--gpu-layers", "--n-gpu-layers", "-fa", "--flash-attn", "-dev", "--device", \
                                            "-sm", "--split-mode", "-ts", "--tensor-split", "-mg", "--main-gpu", "-ctk", \
                                            "--cache-type-k", "-ctv", "--cache-type-v", "-np", "--parallel", "-tb", \
@@ -195,6 +203,7 @@ word_table:
         COMMAND word_list,   "list", "ls", "models"
         COMMAND word_search, "search"
         COMMAND word_remove, "rm", "remove"
+        COMMAND word_embed,  "embed", "embedding"
         COMMAND word_bench,  "bench"
         COMMAND word_help,   "help"
         dd      0
@@ -208,6 +217,7 @@ help_text:
         db "  freedom run model.gguf                 a model file", 10
         db "  freedom run MODEL -p ", '"question"', "        one answer, then the end", 10
         db "  freedom serve [MODEL]                  chat page and API (OpenAI format) on http://127.0.0.1:8137", 10
+        db "  freedom embed MODEL -p TEXT            the text as a vector, for models made for that", 10
         db "  freedom search WORDS                   looks for models on Hugging Face", 10
         db "  freedom pull | list | rm | bench       downloads, shows, deletes, measures models", 10, 10
         db "The options of llama.cpp work too:  freedom -hf USER/REPO:Q4_K_M -c 8192 --temp 0.7", 10, 10
@@ -240,6 +250,10 @@ help_text:
         db "       --typical X  --top-nsigma X  --xtc-probability X  --xtc-threshold X", 10
         db "       --dry-multiplier X  --dynatemp-range X  --mirostat N", 10
         db "  -s,  --seed N               the same number gives the same reply", 10, 10
+        db "Vectors for texts (freedom embed, or /v1/embeddings and /v1/rerank of the server)", 10
+        db "       --pooling mean|cls|last|rank|none   how one is made of those of the tokens (the model file says it)", 10
+        db "       --embd-normalize N     2 = all have the length 1, -1 = as the model gives them (2)", 10
+        db "       --embd-output-format raw|array|json,  --embd-separator TEXT  between texts (a new line)", 10, 10
         db "Server", 10
         db "       --host ADDRESS         127.0.0.1 = only this computer; 0.0.0.0 = the network too", 10
         db "       --port N               (8137)", 10
@@ -266,6 +280,9 @@ word_list:
 word_bench:
         mov     dword [opt_bench], 1
         jmp     word_model
+word_embed:
+        mov     dword [opt_embed], 1
+        jmp     word_run
 word_help:
         mov     dword [opt_help], 1
         ret

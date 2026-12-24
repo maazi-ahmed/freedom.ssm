@@ -64,6 +64,10 @@ command:
         xor     eax, eax
         cmp     qword [opt_ids], 0
         setne   al
+        cmp     dword [opt_embed], 0
+        je      .scores
+        xor     eax, eax
+.scores:
         mov     [all_logits], eax       ; that test wants the scores of every token
         call    model_open
         call    show_model
@@ -71,6 +75,8 @@ command:
         jne     test_logits
         cmp     dword [opt_bench], 0
         jne     bench
+        cmp     dword [opt_embed], 0
+        jne     embed_texts
         call    chat_load
         cmp     qword [opt_prompt], 0
         jne     one_answer

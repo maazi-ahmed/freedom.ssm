@@ -82,6 +82,7 @@
         SOURCE  "hub.asm"
         SOURCE  "server.asm"
         SOURCE  "apis.asm"
+        SOURCE  "embed.asm"
         SOURCE  "command.asm"
 
 TOKENS_MAX      equ CTX_MAX
@@ -508,6 +509,8 @@ test_logits:
         inc     ebx
         jmp     .number
 .read:
+        cmp     dword [opt_embed], 0
+        jne     embed_test
         xor     r12d, r12d              ; tokens done
         xor     r13d, r13d              ; append after the first batch
 .batch:

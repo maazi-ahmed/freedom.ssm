@@ -30,7 +30,8 @@ d_n             resd 1                  ; tokens in this batch
 d_pos           resd 1                  ; position of the first one
 d_cols          resd 1                  ; columns that are still calculated,
 d_first         resd 1                  ;   and which token the first of them is
-d_all           resd 1                  ; 1 = all of them are wanted
+d_all           resd 1                  ; 1 = all of them are wanted,
+d_pick          resd 1                  ;   else only this one in the end
 n_past          resd 1                  ; tokens in the cache
 n_high          resd 1                  ; the most there were since it was empty
 cache_ids       resd CTX_MAX            ; which tokens they are
@@ -460,13 +461,13 @@ buf_ref:                                ; eax = reference -> rax = address in th
         mov     edx, [r11+BF.stride]
         ret
 
-b_crop:                                 ; from here on only the last token matters: i = buffers it needs
+b_crop:                                 ; from here on only one token matters, d_pick: i = buffers it needs
         mov     eax, [all_logits]
         or      eax, [d_all]
         jnz     .ret
-        mov     r8d, [d_cols]
-        dec     r8d
-        jz      .ret
+        mov     r8d, [d_pick]
+        test    r8d, r8d
+        jz      .there                  ; the first column is the right one
         lea     r9, [bufs]
         xor     edx, edx
 .next:
@@ -484,7 +485,8 @@ b_crop:                                 ; from here on only the last token matte
         inc     edx
         cmp     edx, BUFS
         jb      .next
-        add     [d_first], r8d
+.there:
+        mov     [d_first], r8d
         mov     dword [d_cols], 1
 .ret:
         ret
@@ -595,7 +597,8 @@ job_columns:                            ; one chunk per column
 DO_KEEP         equ 0                   ; nothing but that they are remembered
 DO_LOGITS       equ 1                   ; the scores for the next token
 DO_VECTORS      equ 2                   ; the vectors in B_T that scores are made from: of all tokens,
-DO_VECTOR       equ 3                   ;   or that of the last one, in the column d_cols - 1
+DO_VECTOR       equ 3                   ;   or that of the last one,
+DO_FIRST        equ 4                   ;   or that of the first; both are in the column d_pick, or in the only one
 
 decode:
         SAVE    rbx, rbp, r12, r13, r14, r15
@@ -611,6 +614,11 @@ decode:
         cmovae  r13, [plan_embd]
         test    edx, edx
         cmovz   r13, [plan_keep]
+        lea     eax, [rsi-1]
+        xor     ecx, ecx
+        cmp     edx, DO_FIRST
+        cmove   eax, ecx
+        mov     [d_pick], eax
         mov     eax, [n_past]
         mov     [d_pos], eax
         mov     ecx, esi

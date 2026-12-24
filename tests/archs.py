@@ -306,6 +306,14 @@ TESTS = {
                   'ssm.decay_min=-0.5 ssm.time_step_rank=3 ssm.group_count=3 ssm.inner_size=192 expert_count=5 expert_used_count=3'],
     'nemotron_h_moe': ['moe expert_count=5 expert_used_count=3', 'moe expert_count=5 expert_used_count=3 moe_latent_size=64 expert_weights_norm=true expert_weights_scale=2.5'], 'plamo2': [''],
 }
+for arch, variants in {         # vectors for whole texts: how they are made, and the matrices that come after that
+    'llama': ['pool=none', 'pool=mean', 'pool=cls', 'pool=last -output.weight'],
+    'qwen3': ['pool=none', 'pool=mean', 'pool=cls', 'pool=last', 'pool=rank labels:2 -dense_2', 'pool=rank labels:3 -output.weight -dense_2',
+              'pool=last dense2:64 dense2bias:64', 'pool=mean dense2:320', 'pool=none dense2:48', 'pool=last -dense_2'],
+    'qwen3vl': [w + TEXT_VL for w in ('pool=last', 'pool=rank labels:2')], 'gemma3': ['pool=mean'],
+    'lfm2': ['pool=cls dense2:33 dense2bias:33', 'pool=mean'], 'mamba2': ['pool=mean', 'pool=cls'], 'gpt2': ['pool=last', 'pool=mean'],
+    'qwen35': [w + TEXT_VL for w in ('pool=last', 'pool=mean -cls.output', 'pool=none labels:40')], 'gemma4': ['pool=mean'],
+}.items(): TESTS[arch] = TESTS[arch] + variants
 FILES = {'q4_0': 2, 'q4_1': 3, 'q8_0': 7, 'q5_0': 8, 'q5_1': 9, 'q2_k': 10, 'q3_k_m': 12, 'q4_k_m': 15, 'q5_k_m': 17,
          'q6_k': 18, 'iq4_nl': 25, 'iq4_xs': 30, 'iq3_s': 26, 'iq2_xs': 20, 'iq1_s': 24, 'tq1_0': 36, 'tq2_0': 37}
 
@@ -334,6 +342,26 @@ def joined(tensors):
             name, dims, data = f'{layer}.{pairs[part][1]}.weight', (dims[0], dims[1] + other[1][1]), data + other[3]
         out.append((name, dims, kind, data))
     return [t for t in out if t[0] not in gone]
+
+
+def headed(m, arch, tensors, words):
+    """what models for vectors have behind the last layer: matrices of random numbers"""
+    rng, embd = random.Random(3), next(t[1][0] for t in tensors if t[0] == 'token_embd.weight')
+    new = {w.split(':')[0] for w in words}
+    out = [t for t in tensors if not (new & {'cls', 'labels'} and t[0].startswith('cls.') or 'dense2' in new and t[0].startswith('dense_'))]
+    def add(name, *dims):
+        n = dims[0] * (dims[1] if len(dims) > 1 else 1)
+        out.append((name, dims, 0, struct.pack(f'<{n}f', *(rng.gauss(0, 1 / dims[0] ** 0.5) for _ in range(n)))))
+    for w in words:
+        name, _, n = w.partition(':')
+        if name == 'cls': add('cls.weight', embd, embd); add('cls.bias', embd)
+        if name == 'clsnorm': add('cls.norm.weight', embd)
+        if name == 'labels': add('cls.output.weight', embd, int(n)); m[arch + '.embedding_length_out'] = int(n) if arch == 'qwen35' else embd; m[arch + '.classifier.output_labels'] = [f'label{i}' for i in range(int(n))]
+        if name == 'labelbias': add('cls.output.bias', int(n))
+        if name == 'dense2': add('dense_2.weight', embd, int(n)); m[arch + '.embedding_length_out'] = m[arch + '.dense_2_feat_out'] = int(n)
+        if name == 'dense2bias': add('dense_2.bias', int(n))
+        if name == 'dense3': add('dense_3.weight', int(n), embd); m[arch + '.dense_3_feat_in'] = int(n)
+    return m, out
 
 
 FOLDED = re.compile(r'^(output|blk\.\d+\.(attn_(q|k|v|qkv|gate|qkv_gate|output)|ffn_(gate|up|down|gate_up)(_exps|_shexp)?|ssm_out|shortconv\.(in|out)_proj))\.weight$')
@@ -373,6 +401,7 @@ def make(args, arch, variant, path):
     drops, kind = [], None
     for w in words:
         if w.startswith('-'): drops.append(w[1:])
+        elif w.startswith('pool='): pass
         elif '=' in w: k, v = w.split('=', 1); m[arch + '.' + k] = value(v)
         elif w in FILES: kind = w
     n = m.get(arch + '.vocab_size_unpadded', m[arch + '.vocab_size'])
@@ -393,6 +422,7 @@ def make(args, arch, variant, path):
         tensors = [t for t in tensors if not pattern.search(t[0])]
         if 'turned' in words: m = turned(m, tensors, words)
         if {'rows', 'ones', 'experts'} & {*words}: tensors = scaled(tensors, words)
+        m, tensors = headed(m, arch, tensors, words)
         write_gguf(path, m, tensors)
     if kind:
         run([args.quantize, '--allow-requantize', path, path + '.q', kind, '2'])
@@ -422,19 +452,21 @@ def one(args, arch, variant, number):
     # the table is for numbers of 16 bits: one in some hundred falls to the other side of a step, in llama.cpp with
     # another batch size as well, and 22 layers make much of it
     rough = arch in GELU or '=gelu' in variant
+    pool = re.search(r'pool=(\w+)', variant)      # vectors instead of scores
     limit = args.limit * (200 if arch == 'gemma3n' and not re.search(r'block_count=\d\b', variant) else 10 if rough else 1)
     try:
         if args.cache and os.path.exists(skip): return label, 'skip', open(skip, encoding='utf-8').read()
         if not (args.cache and os.path.exists(ref)):
             try:
                 make(args, arch, variant, path)
-                run([args.ref, path, args.ids, ref + '.new', '32', '1', 'f32'])
+                if pool: run([args.ref_embed, path, args.ids, ref + '.new', pool[1], '1', 'f32'])
+                else: run([args.ref, path, args.ids, ref + '.new', '32', '1', 'f32'])
                 os.replace(ref + '.new', ref)
             except RuntimeError as e:
                 note = 'llama.cpp cannot make or load it: ' + ' '.join(str(e).split())[:160]
                 if args.cache: open(skip, 'w', encoding='utf-8').write(note)
                 return label, 'skip', note
-        try: run([args.exe, '-m', path, '--ids', args.ids, '--dump', own, '--kv', args.kv, '-b', str(args.batch),
+        try: run([args.exe] + (['embed', '--pooling', pool[1]] if pool else []) + ['-m', path, '--ids', args.ids, '--dump', own, '--kv', args.kv, '-b', str(args.batch),
                   '-t', str(args.threads), '-c', '256'] + ['--rough-gelu'] * rough + args.more)
         except RuntimeError as e: return label, 'FAIL', str(e)
         a, b = floats(ref), floats(own)
@@ -442,8 +474,8 @@ def one(args, arch, variant, number):
         top = max(map(abs, a)) or 1.0
         worst = max(range(len(a)), key=lambda i: abs(a[i] - b[i]) if b[i] == b[i] else 1e30)
         d = abs(a[worst] - b[worst])
-        n = len(a) // args.count
-        note = f'largest difference {d:.2e} of {top:.2f}, token {worst // n}'
+        n = max(1, len(a) // args.count)
+        note = f'largest difference {d:.2e} of {top:.2f}, ' + (f'number {worst} of {len(a)}' if len(a) < 1000 else f'token {worst // n}')
         return label, 'ok' if d < limit * top else 'FAIL', note
     finally:
         if not args.keep:
@@ -471,7 +503,7 @@ def main():
     p.add_argument('--more', type=str.split, default=[])
     args = p.parse_args()
     end = '.exe' if os.name == 'nt' else ''
-    args.tiny, args.ref = (os.path.join(args.tools, n + end) for n in ('tiny', 'ref_logits'))
+    args.tiny, args.ref, args.ref_embed = (os.path.join(args.tools, n + end) for n in ('tiny', 'ref_logits', 'ref_embed'))
     args.exe = os.path.abspath(args.exe)
     args.ids = os.path.join(args.work, f'ids{os.getpid()}.txt')
     x, ids = 12345, []

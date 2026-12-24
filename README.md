@@ -44,6 +44,7 @@ freedom run model.gguf -p "Why is the sky blue?"
 freedom serve model.gguf --port 8137           chat page and API
 freedom search qwen coder                      looks for models on Hugging Face
 freedom pull unsloth/gemma-4-E2B-it-GGUF:Q4_K_M
+freedom embed Qwen/Qwen3-Embedding-0.6B-GGUF -p "A text as a vector"
 freedom list | rm | bench
 freedom --help                                 all options
 ```
@@ -66,6 +67,8 @@ curl http://127.0.0.1:8137/v1/chat/completions -d "{\"messages\":[{\"role\":\"us
 | `POST /v1/responses` | the same in the newer form of OpenAI |
 | `POST /v1/messages`, `/v1/messages/count_tokens` | the same in the form of Anthropic |
 | `POST /v1/completions`, `/completion` | a text goes on |
+| `POST /v1/embeddings`, `/embedding` | texts as vectors |
+| `POST /v1/rerank` | how well documents fit a question |
 | `GET /v1/models`, `POST /models`, `DELETE /models` | models here, download, delete |
 | `POST /models/load`, `/models/unload` | change the model |
 | `POST /tokenize`, `/detokenize`, `/apply-template` | tokens and chat templates |
@@ -80,6 +83,8 @@ A request can name another model that is on the computer; it is loaded for it. W
 **Replies in a given form:** `response_format` with `json_schema` or `json_object`, and `json_schema` and `grammar` as in llama-server.
 
 **Probabilities:** `logprobs` with `top_logprobs`, or `n_probs` and `post_sampling_probs`.
+
+**Embeddings:** with a model made for that, `/v1/embeddings` gives vectors as OpenAI does (`encoding_format`, texts or tokens, one or many), and `/v1/rerank` puts documents in the order in which they fit a question. How the vectors of the tokens become one is written in the model file; `--pooling` says it for models that are silent about it.
 
 The thoughts of models that think are in `reasoning_content`, apart from the answer. When the last message is one of the assistant, the reply goes on where it ends.
 
@@ -149,6 +154,7 @@ Install NASM (`winget install NASM.NASM`, `apt install nasm`, `brew install nasm
 | `grammar.asm`, `schema.asm`, `forms.asm` | grammars, JSON schemas, replies in a given form |
 | `http.asm`, `server.asm`, `json.asm` | the server |
 | `apis.asm` | the forms of Anthropic (Messages) and OpenAI (Responses) |
+| `embed.asm` | texts as vectors, documents in order |
 | `hub.asm`, `sha256.asm` | models on this computer and on Hugging Face, downloads and their checksums |
 | `command.asm`, `options.asm`, `main.asm` | the command line |
 | `chat.html` | the chat page |
@@ -163,13 +169,13 @@ python tests/program.py     options, Ctrl+C, damaged model files
 python tests/lint.py        a mistake that NASM does not find
 ```
 
-They need Python with numpy, and make their own small models. The others compare with llama.cpp and need its libraries; how to use them is written at their beginning: `archs.py` (all architectures), `weights.py` (all types of weights), `tokens.py`, `templates.py`, `replies.py` (thoughts and tool calls, with the chat templates of real models), `grammars.py`, `sampling.py`, `accuracy.py` and `speed.py` (real models), `kernel_check.c` (every inner loop against plain C). `trace.py` shows the first step that differs, for whoever adds an architecture.
+They need Python with numpy, and make their own small models. The others compare with llama.cpp and need its libraries; how to use them is written at their beginning: `archs.py` (all architectures), `weights.py` (all types of weights), `ref_embed.c` (vectors), `tokens.py`, `templates.py`, `replies.py` (thoughts and tool calls, with the chat templates of real models), `grammars.py`, `sampling.py`, `accuracy.py` and `speed.py` (real models), `kernel_check.c` (every inner loop against plain C). `trace.py` shows the first step that differs, for whoever adds an architecture.
 
 ## What is missing
 
 - ARM processors: the source is for x86-64. Macs run it all the same, other computers with such a processor do not.
 - Graphics cards, pictures and sound.
-- Models for embeddings.
+- BERT and its relatives, which many models for embeddings are made of.
 - Several replies at the same time.
 
 ## Architectures

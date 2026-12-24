@@ -379,12 +379,14 @@ class Server:
         done = out[-1] == 'data: [DONE]'
         return [json.loads(e[6:]) for e in (out[:-1] if done else out)], done
 
-    def raw(self, data, *pieces, wait=0.0):
+    def raw(self, data, *pieces, wait=0.0, stay=True):
         with socket.create_connection(('127.0.0.1', self.port), timeout=30) as c:
             for piece in (data, *pieces):
                 c.sendall(piece)
                 time.sleep(wait)
             got = b''
+            if not stay:
+                return got
             while True:
                 try:
                     piece = c.recv(65536)
@@ -915,6 +917,135 @@ def apis():
         check('the program did not end', s.end(), s.log[-900:])
 
 
+def vectors():
+    """Texts as vectors, and documents judged for a question."""
+    import base64
+    import numpy as np
+    folder = WORK / 'vectors'
+    folder.mkdir(exist_ok=True)
+    rng = np.random.default_rng(5)
+    row = lambda n: rng.standard_normal((n, 64)).astype(np.float32)
+    sizes = (10.0 ** rng.uniform(-37, 37, 64)).astype(np.float32)
+    (folder / 'last.gguf').write_bytes(models.model(7, more={'llama.pooling_type': 3}))
+    (folder / 'sizes.gguf').write_bytes(models.model(7, tensors={'output_norm.weight': sizes}))
+    (folder / 'judge.gguf').write_bytes(models.model(8, more={'llama.pooling_type': 4}, tensors={'cls.output.weight': row(1)}))
+    (folder / 'form.gguf').write_bytes(models.model(8, tensors={'cls.weight': row(64) / 8, 'cls.output.weight': row(1)}, more={
+        'llama.pooling_type': 4, 'tokenizer.chat_template.rerank': '<|im_start|>{query} {{document} {document}<|im_end|> {query'}))
+    out = lambda answer: [np.array(d['embedding'], np.float32) for d in answer['data']]
+    texts = ['w300 w301', 'مرحبا 😀', 'w5 ' * 90, 'x']
+
+    s = Server(folder, 'last', '-c', 512, '--alias', 'the model')
+    ask = lambda **body: s.post('/v1/embeddings', **body)
+    refused = lambda path, status, words, **body: (lambda r: check(f'refused: {words}', r[0] == status and words in r[1]['error']['message'], r))(s.post(path, **body))
+    try:
+        chat = s.chat([{'role': 'user', 'content': 'w300'}], temperature=0, max_tokens=8)[1]['choices']
+        code, a = ask(input=texts, model='anything')
+        first = out(a) if code == 200 else a
+        check('a vector for every text', code == 200 and [d['index'] for d in a['data']] == [0, 1, 2, 3] and [len(v) for v in first] == [64] * 4
+              and a['object'] == 'list' and a['model'] == 'anything' and all(d['object'] == 'embedding' for d in a['data']), a)
+        check('they have the length 1', all(abs(float(np.dot(v, v)) - 1) < 1e-6 for v in first), first)
+        numbers = [s.post('/tokenize', content=t, add_special=True)[1]['tokens'] for t in texts]
+        check('tokens are counted', a['usage'] == {'prompt_tokens': sum(map(len, numbers)), 'total_tokens': sum(map(len, numbers))} and numbers[0][0] == 1, (a['usage'], numbers[0]))
+        same = lambda x, y: len(x) == len(y) and all(np.array_equal(p, q) for p, q in zip(x, y))
+        check('one text', same(out(ask(input=texts[2])[1]), first[2:3]))
+        check('tokens instead of texts', same(out(ask(input=numbers)[1]), first) and same(out(ask(input=numbers[1])[1]), first[1:2]))
+        check('tokens and texts', same(out(ask(input=[[1, 'w300 w301'], {'prompt_string': 'x'}, {'content': [{'type': 'text', 'text': 'w300'}, {'type': 'text', 'text': ' w301'}]}])[1]),
+                                       [first[0], first[3], first[0]]))
+        b = ask(input=texts, encoding_format='base64')[1]['data']
+        check('base64', same([np.frombuffer(base64.b64decode(d['embedding'], validate=True), '<f4') for d in b], first) and b[0]['encoding_format'] == 'base64', b[0])
+        a = s.post('/embedding', content=texts[0])[1]
+        check('the form of llama.cpp', [d['index'] for d in a] == [0] and same([np.array(a[0]['embedding'][0], np.float32)], first[:1]) and len(a[0]['embedding']) == 1, a)
+        a = s.post('/embeddings', input=texts)[1]
+        check('... for several texts', same([np.array(d['embedding'][0], np.float32) for d in a], first), a)
+        raw = out(ask(input=texts, embd_normalize=-1)[1])
+        for p, size in ((1, lambda v: np.abs(v).sum()), (2, lambda v: np.sqrt((v * v).sum())), (3, lambda v: (np.abs(v) ** 3).sum() ** (1 / 3)), (0, lambda v: np.abs(v).max() / 32760)):
+            got = out(ask(input=texts, embd_normalize=p)[1])
+            check(f'embd_normalize {p}', all(np.allclose(g, (v := r.astype(np.float64)) / size(v), rtol=1e-6) for g, r in zip(got, raw)), got[0][:4])
+        check('and then the conversation', s.chat([{'role': 'user', 'content': 'w300'}], temperature=0, max_tokens=8)[1]['choices'] == chat)
+        got = []
+        side_by_side(lambda i: got.append(same(out(ask(input=texts[i % 4])[1]), first[i % 4:i % 4 + 1]) if i % 3 else
+                     s.chat([{'role': 'user', 'content': 'w300'}], temperature=0, max_tokens=8)[1]['choices'] == chat), range(24))
+        check('many at the same time', len(got) == 24 and all(got), got)
+        refused('/v1/embeddings', 400, "'input' is missing", model='x')
+        refused('/v1/embeddings', 400, 'empty list', input=[])
+        refused('/v1/embeddings', 400, 'has to be a text', input={'text': 'x'})
+        refused('/v1/embeddings', 400, 'has to be a text', input=['x', 1.5])
+        refused('/v1/embeddings', 400, 'does not know', input=[1, 5000])
+        refused('/v1/embeddings', 400, 'either float or base64', input='x', encoding_format='hex')
+        refused('/v1/embeddings', 400, 'more than the context of 512', input=['x', 'w300 ' * 600])
+        refused('/v1/rerank', 501, 'does not judge documents', query='x', documents=['y'])
+    finally:
+        check('the program did not end', s.end(), s.log[-900:])
+
+    s = Server(folder, 'sizes', '-c', 512, '--pooling', 'mean', '--embd-normalize', -1)
+    try:
+        many = [f'w{i} w{i * 7 % 400}' for i in range(270, 330)]
+        text = s.ask('POST', '/v1/embeddings', {'input': many})[2].decode()
+        rows = [r.split(',') for r in re.findall(r'"embedding":\[([^]]*)\]', text)]
+        exact = [np.frombuffer(base64.b64decode(d['embedding']), '<f4') for d in ask(input=many, encoding_format='base64')[1]['data']]
+        check('numbers of every size', len(rows) == 60 and all(np.float32(t) == x for r, e in zip(rows, exact) for t, x in zip(r, e)),
+              [(t, x) for r, e in zip(rows, exact) for t, x in zip(r, e) if np.float32(t) != x][:5])
+        digits = lambda t: len(re.sub(r'e.*|[-.]', '', t).strip('0'))
+        longer = [(t, x) for r, e in zip(rows, exact) for t, x in zip(r, e) if x and digits(t) > digits(np.format_float_scientific(x))]
+        check('and no more digits than it takes', len(longer) < 5, longer[:5])
+    finally:
+        check('the program did not end', s.end(), s.log[-900:])
+
+    s = Server(folder, 'sizes', '-c', 512)
+    try:
+        refused('/v1/embeddings', 400, 'start with --pooling', input='x')
+        a = s.post('/embedding', content='w300 w301 w302')[1][0]['embedding']
+        one = s.post('/embedding', content='w300 w301')[1][0]['embedding']
+        n = len(s.post('/tokenize', content='w300 w301', add_special=True)[1]['tokens'])
+        check('a vector for every token', len(one) == n < len(a) and a[:n] == one and len(a[0]) == 64, (len(a), len(one), n))
+        body = json.dumps({'content': ['w300 ' * 200] * 400})
+        s.raw(f'POST /embedding HTTP/1.1\r\nHost: localhost\r\nContent-Length: {len(body)}\r\n\r\n{body}'.encode(), wait=0.5, stay=False)
+        t = time.time()
+        check('nobody waits for it any more', s.post('/embedding', content='w300 w301')[1][0]['embedding'] == one and time.time() - t < 2, time.time() - t)
+    finally:
+        check('the program did not end', s.end(), s.log[-900:])
+
+    documents = ['w300 w301', 'w302', 'مرحبا', 'w303 ' * 100]
+    line = lambda model, d: float(run(folder, 'embed', model, '-p', f'w400\t{d}')[1])
+    for model in ('judge', 'form'):
+        s = Server(folder, model, '-c', 512)
+        try:
+            code, a = s.post('/v1/rerank', query='w400', documents=documents, model='x')
+            scores = [r['relevance_score'] for r in a['results']]
+            check('every document gets a score', code == 200 and sorted(r['index'] for r in a['results']) == [0, 1, 2, 3] and scores == sorted(scores, reverse=True)
+                  and len(set(scores)) == 4 and a['object'] == 'list' and a['model'] == 'x' and a['usage']['total_tokens'] == a['usage']['prompt_tokens'] > 100, a)
+            check('the same on the command line', all(line(model, documents[r['index']]) == r['relevance_score'] for r in a['results']), a['results'])
+            check('the best ones', s.post('/rerank', query={'text': 'w400'}, documents=[{'text': d} for d in documents], top_n=2)[1]['results'] == a['results'][:2]
+                  and s.post('/reranking', query='w400', documents=documents, top_n=0)[1]['results'] == [] and s.post('/v1/reranking', query='w400', documents=documents, top_n=9)[1]['results'] == a['results'])
+            tei = [{'index': r['index'], 'score': r['relevance_score']} for r in a['results']]
+            check('the other form', s.post('/rerank', query='w400', texts=documents)[1] == tei and
+                  s.post('/rerank', query='w400', texts=[{'text': [d[:4], d[4:]]} for d in documents], return_text=True)[1] == [{**t, 'text': documents[t['index']]} for t in tei])
+            refused('/v1/rerank', 400, "'query' is missing", documents=['x'])
+            refused('/v1/rerank', 400, "'documents' is missing", query='x')
+            refused('/v1/rerank', 400, "'documents' is missing", query='x', documents=[])
+            refused('/v1/rerank', 400, 'have to be texts', query='x', documents=['x', 5])
+            refused('/v1/rerank', 400, '0 or more', query='x', documents=['x'], top_n=-1)
+            refused('/v1/rerank', 501, 'pictures', query='x', documents=[{'image': 'data:'}])
+            refused('/v1/embeddings', 400, 'use /v1/rerank', input='x')
+        finally:
+            check('the program did not end', s.end(), s.log[-900:])
+
+    numbers = lambda t: [np.array(l.split(), np.float32) for l in t.splitlines()]
+    lines = '\n'.join([*texts, '', 'x'])
+    (folder / 'lines.txt').write_text(lines, encoding='utf-8', newline='\n')
+    got = run(folder, 'embed', 'last', '-f', folder / 'lines.txt')
+    check('command line', got[0] == 0 and same(numbers(got[1]), first + first[3:]) and '5 texts' in got[2], got[1:][-1])
+    check('... from the input', same(numbers(run(folder, 'embed', 'last', stdin=lines.encode())[1]), first + first[3:]))
+    a = json.loads(run(folder, 'embed', 'last', '--embd-output-format', 'json', '--embd-separator', '##', '-p', '##'.join(texts))[1])
+    check('... as JSON', same(out(a), first) and [d['index'] for d in a['data']] == [0, 1, 2, 3], a)
+    a = json.loads(run(folder, 'embed', 'last', '--embd-output-format', 'array', '--pooling', 'mean', '--embd-normalize', 0, '-p', texts[0])[1])
+    check('... as a list', len(a) == 1 and max(map(abs, a[0])) == 32760, a)
+    for args, words in ((('last', '-p', 'x', '--pooling', 'best'), '--pooling is one of'), (('last', '-p', 'x', '--embd-output-format', 'xml'), 'is one of these'),
+                        (('judge', '-p', 'one text only'), 'a tab between them'), (('last', '-p', 'w300 ' * 600, '-c', 512), 'longer than the context')):
+        code, _, err = run(folder, 'embed', *args)
+        check(f'refused: {words}', code == 1 and words in err, err)
+
+
 def with_key():
     s = Server(WORK / 'files', 'a', '--api-key', 'one,two', '--host', '127.0.0.1')
     try:
@@ -1029,7 +1160,7 @@ def manager():
 if __name__ == '__main__':
     start = time.time()
     try:
-        steps = {'downloads': downloads, 'terminal': terminal, 'interface': interface, 'apis': apis, 'with_key': with_key, 'manager': manager}
+        steps = {'downloads': downloads, 'terminal': terminal, 'interface': interface, 'apis': apis, 'vectors': vectors, 'with_key': with_key, 'manager': manager}
         if {'interface', 'apis', 'with_key'} & set(sys.argv):
             terminal()
         for name, step in steps.items():

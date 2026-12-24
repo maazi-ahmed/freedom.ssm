@@ -2299,6 +2299,8 @@ plan_build:                             ; after bind_tensors; n_ctx and n_batch 
 
         ; vectors to scores
         call    [rc_head]
+        mov     rax, [plan_end]
+        mov     [plan_embd], rax
         mov     esi, REF(B_T, 0)
         mov     edx, [hp_embd]
         call    g_begin
@@ -2343,6 +2345,7 @@ plan_build:                             ; after bind_tensors; n_ctx and n_batch 
         je      .scored
         call    [rc_scores]
 .scored:
+        call    head_build
         RESTORE rbx, r12, r13, r14, r15
         jmp     check_used
 .norm_x:

@@ -195,6 +195,11 @@
         SLOT    G_HC_READ,      "hc_head_read"
         SLOT    G_MIX,          "output_res_query"
         SLOT    G_VALUE,        "value_embd"
+        SLOT    G_CLS,          "cls"                   ; for vectors of whole texts, see embed.asm
+        SLOT    G_CLS_NORM,     "cls.norm"
+        SLOT    G_CLS_OUT,      "cls.output"
+        SLOT    G_DENSE_2,      "dense_2"
+        SLOT    G_DENSE_3,      "dense_3"
 %endmacro
 
 ; the constants: offsets into the table of slots

@@ -39,6 +39,13 @@ route_table:
         ROUTE   'POST', "/v1/completions", h_text, R_JSON
         ROUTE   'POST', "/completions", h_own, R_JSON
         ROUTE   'POST', "/completion", h_own, R_JSON
+        ROUTE   'POST', "/v1/embeddings", h_embeddings, R_JSON
+        ROUTE   'POST', "/embeddings", h_embedding, R_JSON
+        ROUTE   'POST', "/embedding", h_embedding, R_JSON
+        ROUTE   'POST', "/v1/rerank", h_rerank, R_JSON
+        ROUTE   'POST', "/rerank", h_rerank, R_JSON
+        ROUTE   'POST', "/v1/reranking", h_rerank, R_JSON
+        ROUTE   'POST', "/reranking", h_rerank, R_JSON
         ROUTE   'POST', "/tokenize", h_tokenize, R_JSON | R_DESK
         ROUTE   'POST', "/detokenize", h_detokenize, R_JSON | R_DESK
         ROUTE   'POST', "/apply-template", h_template, R_JSON | R_DESK
@@ -761,8 +768,8 @@ flag_of:                                ; rsi, rdx = object, rdi, ecx = name, r8
         call    flag_of
 %endmacro
 
-; The tokens of a text, in the arena.  rax, rdx = text, r8d = flags as for tok_encode, r9d = 1: with those in front
-; -> rax = tokens, edx = how many
+; The tokens of a text, in the arena.  rax, rdx = text, r8d = flags as for tok_encode, r9d = 1: with those that the
+; vocabulary wants in front and behind -> rax = tokens, edx = how many
 tokens_of:
         SAVE    r12, r13, r14, r15
         mov     r12, rdx
@@ -774,17 +781,16 @@ tokens_of:
         shl     rdi, 2
         call    ar_alloc
         push    rax
-        xor     ecx, ecx
+        mov     rdx, rax
         test    r15d, r15d
         jz      .text
-        cmp     dword [add_bos], 0
-        je      .text
-        mov     edx, [tok_bos]
-        mov     [rax], edx
-        inc     ecx
+        call    token_before
+        test    eax, eax
+        js      .text
+        mov     [rdx], eax
+        add     rdx, 4
 .text:
-        push    rcx
-        lea     rdx, [rax+rcx*4]
+        push    rdx
         mov     rdi, r12
         mov     esi, r13d
         lea     ecx, [r13+r13*2+8]
@@ -795,8 +801,18 @@ tokens_of:
         xor     eax, eax
 .fits:
         pop     rdx
-        add     edx, eax
+        lea     rdx, [rdx+rax*4]
+        test    r15d, r15d
+        jz      .end
+        call    token_behind
+        test    eax, eax
+        js      .end
+        mov     [rdx], eax
+        add     rdx, 4
+.end:
         pop     rax
+        sub     rdx, rax
+        shr     rdx, 2
         RESTORE r12, r13, r14, r15
         ret
 
@@ -2107,12 +2123,10 @@ chat_vars:
 .no_messages:
         DIE     "'messages' is missing: a list of objects with role and content"
 
-; What all requests for a reply have in common.  rdi = LS of the request; with engine and desk
-rq_common:
-        SAVE    r12
-        mov     r12, rdi
+; The model that a request asks for is opened, if it is here.  rdi = LS of the request; with engine and desk
+request_model:
         mov     esi, V_DICT
-        mov     rdx, r12
+        mov     rdx, rdi
         FIELD   "model"
         mov     [rq_model], rax
         mov     [rq_model+8], rdx
@@ -2128,6 +2142,13 @@ rq_common:
         mov     [rq_model], rax
         mov     [rq_model+8], rdx
 .named:
+        ret
+
+; What all requests for a reply have in common.  rdi = LS of the request; with engine and desk
+rq_common:
+        SAVE    r12
+        mov     r12, rdi
+        call    request_model
         call    sp_begin
         mov     rdi, r12
         call    sp_request
@@ -2484,11 +2505,18 @@ reply_request:                          ; rax = what makes tokens of the request
         call    answer_failed
         jmp     .leave
 .too_long:
+        call    answer_too_long
+.leave:
+        call    engine_leave
+        RESTORE r12, r13, r14
+        ret
+
+answer_too_long:                        ; [turn_count] tokens do not fit into the context
         lea     rdi, [rbx+CN.arena]
         call    desk_take
         SB_BEGIN
         cmp     dword [rq_kind], RK_MESSAGES
-        je      .too_long_there
+        je      .there
         PUT     '{"error":{"code":400,"message":"the request has '
         mov     edi, [turn_count]
         call    put_int
@@ -2496,8 +2524,8 @@ reply_request:                          ; rax = what makes tokens of the request
         mov     edi, [n_ctx]
         call    put_int
         PUT     ' tokens has room for (--ctx-size makes it larger)","type":"exceed_context_size_error'
-        jmp     .too_long_numbers
-.too_long_there:                        ; programs know these words, and make the conversation shorter
+        jmp     .numbers
+.there:                                 ; programs know these words, and make the conversation shorter
         PUT     '{"type":"error","error":{"code":400,"message":"prompt is too long: '
         mov     edi, [turn_count]
         call    put_int
@@ -2505,7 +2533,7 @@ reply_request:                          ; rax = what makes tokens of the request
         mov     edi, [n_ctx]
         call    put_int
         PUT     ' maximum (--ctx-size makes it larger)","type":"invalid_request_error'
-.too_long_numbers:
+.numbers:
         PUT     '","n_prompt_tokens":'
         mov     edi, [turn_count]
         call    put_int
@@ -2517,11 +2545,7 @@ reply_request:                          ; rax = what makes tokens of the request
         call    desk_leave
         mov     rsi, rax
         mov     edi, 400
-        call    answer_json
-.leave:
-        call    engine_leave
-        RESTORE r12, r13, r14
-        ret
+        jmp     answer_json
 
 ; A piece of a stream is made with the desk, and sent without it
 %macro PIECE_BEGIN 0

@@ -61,7 +61,7 @@ def vocabulary():
     return pieces, kinds
 
 
-def model(seed=1, embd=64, ff=128, heads=4, layers=2, context=2048, parts=1, more=None):
+def model(seed=1, embd=64, ff=128, heads=4, layers=2, context=2048, parts=1, more=None, tensors=None):
     """-> the bytes of the file, or a list with those of every part"""
     rng = np.random.default_rng(seed)
 
@@ -95,6 +95,7 @@ def model(seed=1, embd=64, ff=128, heads=4, layers=2, context=2048, parts=1, mor
         t[b + 'ffn_up.weight'] = matrix(ff, embd)
         t[b + 'ffn_down.weight'] = matrix(embd, ff)
     t['output.weight'][:263] *= 0.1     # control tokens and single bytes stay rare
+    t.update(tensors or {})
     if parts == 1:
         return gguf(meta, t)
     names = list(t)

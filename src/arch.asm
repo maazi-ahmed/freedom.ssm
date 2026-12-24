@@ -75,6 +75,9 @@ rc_value_used   resd 1                  ; experts that make the values of a toke
 rc_norm_groups  resd 1                  ; the norms look at this many parts of a vector, one by one
 rc_gate_act     resd 1                  ; what the gates of attention go through: f(x),
 rc_gate_beta    resd 1                  ;   or f(b x) / b
+rc_both         resd 1                  ; 1 = the tokens see those that follow, too
+rc_cls_from     resd 1                  ; for scores of documents: POOL_MEAN when the file does not say it, see embed.asm
+rc_cls_act      resd 1                  ;   and the activation there: ACT_* + 1, 0 = tanh
 loop_count      resd 1                  ; all layers run so many times,
 loop_layers     resd 1                  ;   this many of them,
 loop_bare       resd 1                  ;   without a norm in between
@@ -354,6 +357,12 @@ section CODE
 %macro SETFN 2                          ; variable, function
         lea     rax, [%2]
         mov     [%1], rax
+%endmacro
+%macro ARCH_IS 1                        ; -> ZF set when the model belongs to this family
+        mov     rdi, [arch_name]
+        mov     esi, [arch_len]
+        LSTR    rdx, ecx, %1
+        call    str_eq
 %endmacro
 
 ; The value of an entry for a layer.  rdi = entry (0 = there is none), esi = layer,
