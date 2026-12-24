@@ -574,32 +574,6 @@ plat_prefetch:                          ; rdi = address, rsi = bytes: read them 
         WCALL   PrefetchVirtualMemory
         ret
 
-; rdi = path, rsi = data, rdx = bytes, ecx = 0: a new file, else add to its end
-; -> eax = 1 when written
-plat_save_file:
-        SAVE    rbx, r12, r13
-        mov     r12, rsi
-        mov     r13, rdx
-        mov     esi, ecx
-        call    plat_open_write
-        cmp     rax, -1
-        je      .fail
-        mov     rbx, rax
-        mov     rdi, rax
-        mov     rsi, r12
-        mov     rdx, r13
-        call    plat_write_file
-        mov     r12d, eax
-        mov     rdi, rbx
-        call    plat_close
-        mov     eax, r12d
-        jmp     .ret
-.fail:
-        xor     eax, eax
-.ret:
-        RESTORE rbx, r12, r13
-        ret
-
 ; ---- console ---------------------------------------------------------
 
 plat_write:                             ; rdi = text, rsi = bytes, edx = 0 stdout, 1 stderr

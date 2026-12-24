@@ -127,6 +127,7 @@ hub_init:                               ; where the models are, and where they c
         lea     rdi, [md_text]
         call    str_len
         mov     [md_n], eax
+  %ifndef UNIX
         mov     ecx, eax
 .slashes:                               ; all of them the same
         dec     ecx
@@ -136,6 +137,7 @@ hub_init:                               ; where the models are, and where they c
         mov     byte [rdi+rcx], '/'
         jmp     .slashes
 .address:
+  %endif
         LSTR    rdi, ecx, "HF_ENDPOINT", 0
         lea     rsi, [hf_url]
         mov     edx, 500
@@ -954,6 +956,9 @@ net_error:                              ; ecx = status that is no answer: the er
         PRINT   "no connection to "
         lea     rdi, [hf_url]
         call    out_z
+  %ifdef NET_HINT
+        PRINT   NET_HINT
+  %endif
         jmp     fail_end
 .closed:
         PRINT   "there is no such model on Hugging Face, or access to it is restricted: ", \

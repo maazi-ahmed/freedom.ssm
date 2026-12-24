@@ -2,7 +2,7 @@ name: build
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'try/**']
     tags: ['v*']
   pull_request:
 
@@ -13,8 +13,8 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.13'
       - name: NASM and numpy
@@ -33,21 +33,57 @@ jobs:
           python tests/lint.py
           python -X utf8 tests/server.py -v
           python -X utf8 tests/program.py -v
-      - uses: actions/upload-artifact@v4
+      - name: A real model from Hugging Face
+        continue-on-error: true
+        shell: bash
+        run: |
+          bin/freedom.exe run unsloth/SmolLM2-135M-Instruct-GGUF -p "What is the capital of France?" --temp 0 -n 40 | tee reply.txt
+          grep -q Paris reply.txt
+          bin/freedom.exe bench unsloth/SmolLM2-135M-Instruct-GGUF
+      - uses: actions/upload-artifact@v5
         with:
           name: freedom-windows-x64
           path: bin/freedom.exe
           if-no-files-found: error
 
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: NASM and numpy
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q nasm python3-numpy
+      - name: Build
+        run: ./build.sh -l bin/freedom.lst
+      - name: Tests
+        run: |
+          python3 tests/lint.py
+          bin/freedom --version
+          python3 tests/server.py -v
+          python3 tests/program.py -v
+      - name: A real model from Hugging Face
+        continue-on-error: true
+        shell: bash
+        run: |
+          bin/freedom run unsloth/SmolLM2-135M-Instruct-GGUF -p "What is the capital of France?" --temp 0 -n 40 | tee reply.txt
+          grep -q Paris reply.txt
+          bin/freedom bench unsloth/SmolLM2-135M-Instruct-GGUF
+      - uses: actions/upload-artifact@v5
+        with:
+          name: freedom-linux-x64
+          path: bin/freedom
+          if-no-files-found: error
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [windows]
+    needs: [windows, linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v6
         with:
           path: files
       - name: Release
@@ -56,5 +92,7 @@ jobs:
         run: |
           mkdir out
           cp files/freedom-windows-x64/freedom.exe out/
+          cp files/freedom-linux-x64/freedom out/freedom-linux-x64
+          chmod +x out/freedom-linux-x64
           (cd out && sha256sum * > SHA256SUMS)
           gh release create "$GITHUB_REF_NAME" out/* --title "freedom.ssm $GITHUB_REF_NAME" --generate-notes

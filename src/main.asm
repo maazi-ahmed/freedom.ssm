@@ -2,7 +2,8 @@
 ; freedom.ssm - runs language models from GGUF files.
 ; Everything is x86-64 assembly for NASM; no compiler, linker or library.
 ;
-;   nasm -f bin -O2 -I src/ src/main.asm -o bin/freedom.exe
+;   nasm -f bin -O2 -I src/ src/main.asm -o bin/freedom.exe         for Windows
+;   nasm -f bin -O2 -I src/ -DLINUX src/main.asm -o bin/freedom      for Linux
 ; ======================================================================
 
         bits    64
@@ -14,8 +15,13 @@
 
 %include "defs.inc"
 %include "slots.inc"
+%ifdef LINUX
+%include "elf64.inc"
+%include "unix.asm"
+%else
 %include "pe64.inc"
 %include "win64.asm"
+%endif
 %include "print.asm"
 %include "math.asm"
 %include "sample.asm"
@@ -398,6 +404,32 @@ show_ends:                              ; the tokens that end a reply
         xor     edi, edi
         jmp     plat_exit
 
+; rdi = path, rsi = data, rdx = bytes, ecx = 0: a new file, else add to its end
+; -> eax = 1 when written
+save_file:
+        SAVE    rbx, r12, r13
+        mov     r12, rsi
+        mov     r13, rdx
+        mov     esi, ecx
+        call    plat_open_write
+        cmp     rax, -1
+        je      .fail
+        mov     rbx, rax
+        mov     rdi, rax
+        mov     rsi, r12
+        mov     rdx, r13
+        call    plat_write_file
+        mov     r12d, eax
+        mov     rdi, rbx
+        call    plat_close
+        mov     eax, r12d
+        jmp     .ret
+.fail:
+        xor     eax, eax
+.ret:
+        RESTORE rbx, r12, r13
+        ret
+
 ; --ids FILE --dump FILE: the file holds token numbers as text; the scores
 ; after every one of them are written as floats, a row of the vocabulary each.
 test_logits:
@@ -451,7 +483,7 @@ test_logits:
         mov     edx, [hp_vocab]
         shl     rdx, 2
         mov     ecx, r13d
-        call    plat_save_file
+        call    save_file
         inc     r13d
         test    eax, eax
         jz      .cannot
