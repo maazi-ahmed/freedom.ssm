@@ -254,6 +254,7 @@ arch_table:
   ARCH "mellum",        F_SWA | F_MNORM | F_KNORM | F_KGATE, ACT_SILU,  GATE_SOFTMAX, su_mellum
   ARCH "pangu-embedded", 0,                             ACT_SILU,  GATE_SOFTMAX, 0
   ARCH "deepseek2",     F_ADJ | F_KEXPERT,              ACT_SILU,  GATE_SOFTMAX, su_deepseek2
+  ARCH "xing4_0",       F_ADJ | F_KEXPERT,              ACT_SILU,  GATE_SOFTMAX, su_xing4
   ARCH "mistral4",      F_ADJ | F_KEXPERT,              ACT_SILU,  GATE_SOFTMAX, su_mla
   ARCH "minicpm3",      0,                              ACT_SILU,  GATE_SOFTMAX, su_minicpm3
   ARCH "deepseek32",    F_ADJ | F_KEXPERT,              ACT_SILU,  GATE_SIGMOID, su_deepseek32
