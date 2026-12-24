@@ -8,7 +8,7 @@
 ; ======================================================================
 
 CODE_ALIGN      equ 64
-%assign CODE_PARTS 96                   ; at least as many as there are files
+%assign CODE_PARTS 112                  ; at least as many as there are files
 
 ; the sections .text1, .text2 ... behind .text; the headers go on behind CODE_LAST
 %macro CODE_SECTIONS 0

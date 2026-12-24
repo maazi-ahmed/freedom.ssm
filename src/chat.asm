@@ -1570,6 +1570,9 @@ text_tokens:                            ; rax, rdx = a finished prompt -> tokens
 
 ; Adds the tokens of a text: rdi = text, esi = bytes, edx = flags as for tok_encode
 turn_add:
+        cmp     dword [vq_n], 0
+        jne     vis_turn                ; marks in the text stand for pictures
+turn_add_text:
         mov     r8d, edx
         mov     eax, [turn_count]
         lea     rdx, [tokens]
