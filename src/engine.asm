@@ -425,10 +425,8 @@ engine_layout:                          ; rdi = address of the memory (0 to meas
         jz      .no_state
         lea     rax, [rdi+63]
         and     rax, -64
-        add     [state_all], rax
-        cmp     dword [r15+LY.away], 0
-        jne     .no_state
-        CARVE   r15+LY.state
+        add     [state_all], rax        ; (also of layers that are away: operations before the first one can
+        CARVE   r15+LY.state            ;   keep something there, and states are small)
 .no_state:
         add     r15, LY_size
         dec     r14d
