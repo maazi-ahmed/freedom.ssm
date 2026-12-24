@@ -238,7 +238,7 @@ gguf_close:                             ; lets go of all files
         js      .done
         mov     rdi, [rbx+GP.base]
         mov     rsi, [rbx+GP.size]
-        call    plat_unmap
+        call    net_unmap
         add     rbx, GP_size
         jmp     .next
 .done:
@@ -254,7 +254,7 @@ gguf_close:                             ; lets go of all files
 part_open:
         SAVE    rbx, rbp, r12, r13, r14, r15
         mov     [gg_path], rdi
-        call    plat_map_file
+        call    net_map_file            ; (a worker may have the model only in memory)
         test    rax, rax
         jnz     .mapped
         call    fail_begin

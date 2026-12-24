@@ -142,6 +142,7 @@ SYS_sigreturn   equ 139
 SYS_prctl       equ 167
 SYS_sysinfo     equ 179
 SYS_socket      equ 198
+SYS_connect     equ 203
 SYS_bind        equ 200
 SYS_listen      equ 201
 SYS_sendto      equ 206
@@ -202,6 +203,7 @@ SYS_madvise     equ 28
 SYS_dup2        equ 33
 SYS_nanosleep   equ 35
 SYS_socket      equ 41
+SYS_connect     equ 42
 SYS_sendto      equ 44
 SYS_recvfrom    equ 45
 SYS_shutdown    equ 48
@@ -249,6 +251,8 @@ endstruc
 %endif
 
 MAP_OWN         equ 0x22                ; memory of our own, no file
+MAP_LAZY        equ 0x4000              ;   pages only when they are written, nothing is put aside for them
+SOCK_ALIVE      equ 9                   ; a side that is silently gone is noticed
 E_INTERRUPTED   equ 4                   ; a signal came
 E_NOT_NOW       equ 11
 CLOCK_STEADY    equ 1                   ; a clock nobody sets
@@ -817,6 +821,70 @@ plat_memory:                            ; -> rax = bytes of memory this computer
         imul    rax, [rsp+32]
         add     rsp, 128
         ret
+
+plat_free_memory:                       ; -> rax = bytes of memory that are free (MemAvailable), else all of it
+        SAVE    rbx, r12
+        sub     rsp, 1024
+        lea     rdi, [.name]
+        xor     esi, esi
+        xor     edx, edx
+        SYS     open
+        test    eax, eax
+        js      .all
+        mov     ebx, eax
+        mov     edi, eax
+        mov     rsi, rsp
+        mov     edx, 1023
+        SYS     read
+        mov     r12, rax
+        mov     edi, ebx
+        SYS     close
+        test    r12, r12
+        jle     .all
+        mov     byte [rsp+r12], 0
+        xor     ecx, ecx
+        mov     rax, 'MemAvail'
+.look:
+        lea     rdx, [rcx+8]
+        cmp     rdx, r12
+        ja      .all
+        cmp     [rsp+rcx], rax
+        je      .found
+        inc     ecx
+        jmp     .look
+.found:
+        add     ecx, 8
+        xor     eax, eax
+.skip:
+        movzx   edx, byte [rsp+rcx]
+        test    edx, edx
+        jz      .all
+        inc     ecx
+        sub     edx, '0'
+        cmp     edx, 9
+        ja      .skip
+        dec     ecx
+.digit:
+        movzx   edx, byte [rsp+rcx]
+        sub     edx, '0'
+        cmp     edx, 9
+        ja      .done
+        imul    rax, rax, 10
+        add     rax, rdx
+        inc     ecx
+        jmp     .digit
+.done:
+        shl     rax, 10                 ; it says kB
+        jmp     .ret
+.all:
+        call    plat_memory
+.ret:
+        add     rsp, 1024
+        RESTORE rbx, r12
+        ret
+section .rdata
+.name:          db "/proc/meminfo", 0
+section CODE
 
 ; Calls a function for everything in a folder.  rdi = path of the folder, rsi = function, rdx = its last argument.
 ; The function gets rdi = name (ends in 0), esi = 1 for a folder, rdx = bytes, rcx = that argument.

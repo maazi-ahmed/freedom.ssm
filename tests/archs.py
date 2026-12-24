@@ -2,7 +2,8 @@
 
     python tests/archs.py --tools DIR [--exe bin/freedom.exe] [--work DIR] [names...]
 
-DIR holds the two helpers built from tests/tiny.c and tests/ref_logits.c (see there), and
+DIR holds the two helpers built from tests/tiny.c and tests/ref_logits.c (see there), for T5 also
+the one from tests/ref_t5.c, and
 the llama.cpp libraries they need are found through PATH.  For each architecture a model
 file is made with random weights and every optional tensor that llama.cpp knows, and more
 of them without some of those tensors or with quantised weights.  Both programs then
@@ -96,6 +97,7 @@ MOE = set('''llama4 cohere2moe grok qwen2moe qwen3moe qwen3next qwen3vlmoe qwen3
     minimax-01 minimax-m2 minimax-m3 rnd1 mimo2 kimi-linear kimi-k3 kimi-k31 glm5-next step35 mistral4 mistral-large4 mellum laguna
     maple granitemoe inkling2 inkling2_loop minicpm5_moe flint muse-spark maion-coder bienenelfe1 kolibri1 ergo
     beam nemochonk zaya1 raon1 xing4_0 metis16 clover_moe deepseek2-ocr'''.split())
+SEQ = {'t5', 't5encoder'}      # one half of the model reads, the other one writes (or there is only the first one)
 MLA = set('deepseek2 deepseek32 glm-dsa dots3note kimi-linear bailingmoe3 kimi-k3 kimi-k31 glm5-next mistral4 mistral-large4 hy_v4 hy_v4_flash raon1 xing4_0'.split())
 HYBRID = set('plamo2 jamba nemotron_h nemotron_h_moe granitehybrid lfm2 lfm2moe lfm3 kimi-linear bailingmoe3 kimi-k3 kimi-k31'.split())
 # llama.cpp lets it choose blocks only with the fast attention; that rounds the caches of layers without an index to F16
@@ -189,6 +191,7 @@ def meta(arch, moe):
         m.update({'hyper_connection.count': 4, 'hyper_connection.epsilon': 1e-6, 'hyper_connection.magnitude': 2.0, 'swiglu_clamp_exp': 10.0,
                   'expert_weights_scale': 1.0, 'expert_weights_norm': True, 'attention.indexer.types': [1 - i % 2 for i in range(layers)]})
     if arch == 'sensenova_u1': m['rope.freq_base_spatial'] = 10000.0
+    if arch in SEQ: m.update({'decoder_block_count': layers, 'decoder_start_token_id': 0})
     if arch == 'xing4_0': m.update({'hyper_connection.count': 4, 'hyper_connection.sinkhorn_iterations': 20, 'hyper_connection.epsilon': 1e-6})
     if arch in ('deepseek4', 'deepseek41'):
         m.update({'attention.key_length': head, 'attention.value_length': head, 'rope.dimension_count': head // 2,
@@ -294,7 +297,7 @@ def meta(arch, moe):
 # a scale for each of its rows, "ones" a single one, "experts" one for every expert.
 PLAIN = ['', '-bias', '-output.weight -rope']
 # some graphs of llama.cpp forget a bias that their files never have
-GELU = set('phi2 gpt2 starcoder starcoder2 codeshell falcon bloom mpt gemma4 gemma3n bert nomic-bert-moe jina-bert-v2 jina-bert-v3 gemma-embedding gemma-embedding2'.split())  # llama.cpp uses a rough table (--rough-gelu)
+GELU = set('phi2 gpt2 starcoder starcoder2 codeshell falcon bloom mpt gemma4 gemma3n bert nomic-bert-moe jina-bert-v2 jina-bert-v3 gemma-embedding gemma-embedding2 t5 t5encoder'.split())  # llama.cpp uses a rough table (--rough-gelu)
 ONLY_PLAIN = ['-bias', '-bias -output.weight -rope']
 NO_QKV = ' -attn_q.bias -attn_k.bias -attn_v.bias'
 TEXT_VL = ' rope.dimension_sections=[24,20,20,0] rope.freq_base=5000000.0'  # the last pairs do not turn in llama.cpp
@@ -417,6 +420,11 @@ TESTS = {
     'cogvlm': ['', '-output.weight rope.freq_base=500.0 rope.scaling.type=yarn rope.scaling.factor=4.0 rope.scaling.original_context_length=64', 'attention.head_count=4 attention.head_count_kv=4 attention.layer_norm_rms_epsilon=0.1 -rope', 'attention.head_count=16 attention.head_count_kv=16'],
     'deepseek2-ocr': ['', 'expert_count=5 expert_used_count=3 expert_weights_scale=2.5 expert_weights_norm=true', '-output.weight -exp_probs_b leading_dense_block_count=0 attention.head_count=4 attention.head_count_kv=4', 'expert_gating_func=1 expert_count=5 expert_used_count=2 block_count=3 leading_dense_block_count=2'],
     'sensenova_u1': ['', '-output.weight attention.head_count=4 attention.head_count_kv=2 rope.freq_base=5000000.0', 'attention.key_length=96 attention.value_length=96 attention.layer_norm_rms_epsilon=0.1', 'attention.key_length=32 attention.value_length=32 attention.head_count=4 attention.head_count_kv=1 rope.scaling.type=linear rope.scaling.factor=4.0'],
+    't5': ['', '-output.weight -ffn_gate', 'attention.head_count=4 attention.head_count_kv=4 attention.relative_buckets_count=32',
+           'block_count=4 decoder_block_count=2 decoder_start_token_id=5', 'block_count=3 decoder_block_count=1 -enc.blk.1.attn_rel_b -dec.blk.1.attn_rel_b',
+           'attention.key_length=64 attention.value_length=64 attention.head_count=3 attention.head_count_kv=3 attention.relative_buckets_count=20'],
+    't5encoder': ['pool=none', 'pool=mean -ffn_gate', 'pool=last attention.head_count=4 attention.head_count_kv=4 attention.relative_buckets_count=16',
+                  'pool=none block_count=3 -enc.blk.2.attn_rel_b'],
     'dream': ['-output.bias', '-output.bias -output.weight attention.head_count=4 attention.head_count_kv=2 rope.freq_base=1000000.0', '-output.bias rope.scaling.type=linear rope.scaling.factor=4.0'],
     'llada': ['-bias', '-bias -output.weight attention.head_count=4 attention.head_count_kv=2 rope.scaling.type=linear rope.scaling.factor=4.0', '-bias attention.key_length=64 attention.value_length=64'],
     'llada-moe': ['', 'expert_count=5 expert_used_count=3 attention.head_count=4 attention.head_count_kv=2'],
@@ -549,6 +557,8 @@ def headed(m, arch, tensors, words):
     return m, out
 
 
+# what an adapter does not change: tables, and what is no multiplication with a vector
+NOT_ADAPTED = r'norm|position_embd|token_types|rope|rel_b|tid2eid|conv|_ape|per_layer_token_embd|altup_proj|_clip'
 FOLDED = re.compile(r'^(output|blk\.\d+\.(attn_(q|k|v|qkv|gate|qkv_gate|output)|ffn_(gate|up|down|gate_up)(_exps|_shexp)?|ssm_out|shortconv\.(in|out)_proj))\.weight$')
 
 
@@ -577,6 +587,26 @@ def scaled(tensors, words):
         n = size[0] * (size[1] if len(size) > 1 else 1)
         out.append((name.removesuffix('weight') + 'scale', size, 0, struct.pack(f'<{n}f', *(rng.uniform(0.5, 1.5) for _ in range(n)))))
     return out
+
+
+def adapter(path, arch, words):
+    """An adapter for every matrix of the model: path.lora, and the model with all of them added to its weights: path.full"""
+    import numpy as np
+    rng, rank, alpha = np.random.default_rng(5), 3, 4.0
+    meta, tensors = read_gguf(path)
+    pairs, full = [], []
+    for name, dims, kind, data in tensors:
+        if kind == 0 and min(dims[:2]) > 1 and name.endswith('.weight') and not re.search(NOT_ADAPTED, name) and not ('turned' in words and re.search(r'^token_embd|_exps', name)):
+            w = np.frombuffer(data, np.float32).reshape(-1, dims[1], dims[0])
+            a = rng.standard_normal((len(w), rank, dims[0])).astype(np.float32) * 0.3
+            b = rng.standard_normal((len(w), dims[1], rank)).astype(np.float32) * float(np.std(w)) * 0.5
+            data = (w + alpha / rank * (b @ a)).astype(np.float32).tobytes()
+            if name == 'token_embd.weight': a, b = b, a.transpose(0, 2, 1)
+            more = dims[2:]
+            pairs += [(name + '.lora_a', [a.shape[2], a.shape[1], *more], 0, a.tobytes()), (name + '.lora_b', [b.shape[2], b.shape[1], *more], 0, b.tobytes())]
+        full.append((name, dims, kind, data))
+    write_gguf(path + '.lora', {'general.type': 'adapter', 'general.architecture': arch, 'adapter.type': 'lora', 'adapter.lora.alpha': alpha}, pairs)
+    write_gguf(path + '.full', meta, full)
 
 
 def make(args, arch, variant, path):
@@ -612,6 +642,9 @@ def make(args, arch, variant, path):
         rng, experts = random.Random(4), max((t[1][1] for t in tensors if 'ffn_gate_inp.weight' in t[0]), default=0)      # a table: which experts a token asks
         tensors = [(n, d, 26, struct.pack(f'<{d[0] * d[1]}i', *(x for _ in range(d[1]) for x in rng.sample(range(experts), d[0])))) if 'tid2eid' in n else (n, d, k, data)
                    for n, d, k, data in tensors]
+        # (T5 does not divide its scores by anything: with random weights all attention would be on one token, and the
+        # last bit of a score would decide what comes out.  Trained ones have small queries.)
+        if arch in SEQ: tensors = [(n, d, k, array('f', (x / 16 for x in array('f', data))).tobytes() if 'attn_q' in n else data) for n, d, k, data in tensors]
         if 'joined' in words: tensors = joined(tensors)
         if 'glu' in words: tensors = glued(tensors)
         pattern = re.compile('|'.join(names.get(d, re.escape(d)) for d in drops))
@@ -620,6 +653,7 @@ def make(args, arch, variant, path):
         if {'rows', 'ones', 'experts'} & {*words}: tensors = scaled(tensors, words)
         m, tensors = headed(m, arch, tensors, words)
         write_gguf(path, m, tensors)
+    if 'lora' in words: adapter(path, arch, words)
     if kind:
         run([args.quantize, '--allow-requantize', path, path + '.q', kind, '2'])
         os.replace(path + '.q', path)
@@ -642,7 +676,7 @@ def one(args, arch, variant, number):
     label = f'{arch} {variant}'.strip()
     path = os.path.join(args.work, f'{arch}-{number}.gguf')
     fast = arch in FAST and 'top_k' in variant
-    tool = args.ref_fast if fast else args.ref
+    tool = args.ref_fast if fast else args.ref_t5 if arch == 't5' else args.ref
     if args.cache:      # models and scores of llama.cpp from an earlier run
         key = '|'.join([arch, variant, str(args.count)] + [str(os.path.getmtime(t)) for t in (args.tiny, tool)])
         path = os.path.join(args.cache, f'{arch}-{hashlib.md5(key.encode()).hexdigest()[:12]}.gguf')
@@ -651,6 +685,7 @@ def one(args, arch, variant, number):
     # another batch size as well, and 22 layers make much of it
     rough = arch in GELU or '=gelu' in variant
     pool = re.search(r'\bpool=(\w+)', variant)      # vectors instead of scores
+    lora = 'lora' in variant.split()                # with an adapter; llama.cpp gets a model with the changes in its weights
     count = 2 * args.count if 'long' in variant.split() else args.count
     ids = args.ids + ('2' if 'long' in variant.split() else '')
     limit = args.limit * (200 if arch == 'gemma3n' and not re.search(r'block_count=\d\b', variant) else 20 if fast and re.search(r'types=\S*0', variant) else 10 if rough else 1)
@@ -659,23 +694,28 @@ def one(args, arch, variant, number):
         if not (args.cache and os.path.exists(ref)):
             try:
                 make(args, arch, variant, path)
-                if pool: run([args.ref_embed, path, args.ids, ref + '.new', pool[1], '1', 'f32'])
+                direct = lora and {'turned', 'rows', 'ones', 'experts', *FILES} & {*variant.split()}     # there the changes are beside a scale or a turned vector
+                full = path + '.full' if lora and not direct else path
+                if pool: run([args.ref_embed, full, args.ids, ref + '.new', pool[1], '1', 'f32'])
                 # (it holds the picture tokens of Chameleon back in the first scores of a batch only)
-                else: run([tool, path, ids, ref + '.new', '1' if arch == 'chameleon' else str(count) if arch in DIFFUSE else '32', '1', 'f32'])
+                elif arch == 't5': run([tool, full, ids, ref + '.new', '32'])
+                else: run([tool, full, ids, ref + '.new', '1' if arch == 'chameleon' else str(count) if arch in DIFFUSE else '32', '1', 'f32'] + ['0', path + '.lora'] * bool(direct))
                 os.replace(ref + '.new', ref)
             except RuntimeError as e:
                 note = 'llama.cpp cannot make or load it: ' + ' '.join(str(e).split())[:160]
                 if args.cache: open(skip, 'w', encoding='utf-8').write(note)
                 return label, 'skip', note
+        more = args.more + ['--lora', path + '.lora'] * lora
         if args.together:   # several texts in one batch, and each of them alone
             if pool: return label, 'skip', 'no scores'
+            if arch in SEQ | DIFFUSE: return label, 'skip', 'it reads a text whole: one at a time'
             try: said = run([args.exe, '-m', path, '--ids', args.ids, '--seats-test', '5', '--kv', args.kv, '-b', str(args.batch),
-                             '-t', str(args.threads), '-c', '256'] + ['--rough-gelu'] * rough + args.more)
+                             '-t', str(args.threads), '-c', '256'] + ['--rough-gelu'] * rough + more)
             except RuntimeError as e: return label, 'FAIL', str(e)
             d, top = map(float, re.search(r'largest difference (\S+) of (\S+)', said.decode()).groups())
             return label, 'ok' if d < limit * top else 'FAIL', f'largest difference {d:.2e} of {top:.2f}'
         try: run([args.exe] + (['embed', '--pooling', pool[1]] if pool else []) + ['-m', path, '--ids', ids, '--dump', own, '--kv', args.kv, '-b', str(args.batch),
-                  '-t', str(args.threads), '-c', '256'] + ['--rough-gelu'] * rough + args.more)
+                  '-t', str(args.threads), '-c', '256'] + ['--rough-gelu'] * rough + more)
         except RuntimeError as e: return label, 'FAIL', str(e)
         a, b = floats(ref), floats(own)
         if len(a) != len(b): return label, 'FAIL', f'{len(b)} scores instead of {len(a)}'
@@ -688,7 +728,7 @@ def one(args, arch, variant, number):
     finally:
         if not args.keep:
             if os.path.exists(own): os.remove(own)
-            for end in ('.meta', '.q') if args.cache and os.path.exists(ref) else ('', '.ref', '.meta', '.q'):
+            for end in ('.meta', '.q', '.full') if args.cache and os.path.exists(ref) else ('', '.ref', '.meta', '.q', '.full', '.lora'):
                 if os.path.exists(path + end): os.remove(path + end)
 
 
@@ -713,7 +753,7 @@ def main():
     p.add_argument('--together', action='store_true', help='does it matter whether other texts are in the same batch?')
     args = p.parse_args()
     end = '.exe' if os.name == 'nt' else ''
-    args.tiny, args.ref, args.ref_fast, args.ref_embed = (os.path.join(args.tools, n + end) for n in ('tiny', 'ref_logits', 'ref_fast', 'ref_embed'))
+    args.tiny, args.ref, args.ref_fast, args.ref_embed, args.ref_t5 = (os.path.join(args.tools, n + end) for n in ('tiny', 'ref_logits', 'ref_fast', 'ref_embed', 'ref_t5'))
     args.exe = os.path.abspath(args.exe)
     args.ids = os.path.join(args.work, f'ids{os.getpid()}.txt')
     x, ids = 12345, []

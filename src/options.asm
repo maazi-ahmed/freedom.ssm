@@ -66,6 +66,7 @@ OK_LONG         equ 5
 OK_ZERO         equ 6                   ; a flag that sets 0
 OK_SKIP         equ 7                   ; known to llama.cpp, without meaning here: a flag,
 OK_SKIP_VALUE   equ 8                   ;   or with a value
+OK_CALL         equ 9                   ; the function gets the value
 
 %macro OPT 3-*                          ; kind, variable, names
         dd      %1, %2
@@ -153,6 +154,9 @@ option_table:
         OPT     OK_TEXT,  opt_host,        "--host"
         OPT     OK_INT,   opt_port,        "--port"
         OPT     OK_TEXT,  opt_api_key,     "--api-key"
+        ; several computers
+        OPT     OK_TEXT,  opt_workers,     "--workers", "--rpc"
+        OPT     OK_TEXT,  opt_key,         "--key"
         OPT     OK_TEXT,  opt_alias,       "-a", "--alias"
         OPT     OK_FLAG,  opt_open,        "--open"
         OPT     OK_FLAG,  opt_no_open,     "--no-open", "--no-browser"
@@ -171,6 +175,9 @@ option_table:
         OPT     OK_ZERO,  opt_no_cache,    "--cache-prompt"
         OPT     OK_FLAG,  opt_spm_infill,  "--spm-infill"
         ; guesses that make writing faster
+        OPT     OK_CALL,  lora_option,     "--lora"
+        OPT     OK_CALL,  lora_scaled_option, "--lora-scaled"
+        OPT     OK_FLAG,  opt_lora_wait,   "--lora-init-without-apply"
         OPT     OK_TEXT,  opt_spec,        "--spec-type"
         OPT     OK_TEXT,  opt_draft,       "-md", "--model-draft", "--spec-draft-model"
         OPT     OK_TEXT,  opt_draft_hf,    "-hfd", "-hfrd", "--hf-repo-draft", "--spec-draft-hf"
@@ -255,6 +262,7 @@ word_table:
         COMMAND word_remove, "rm", "remove"
         COMMAND word_embed,  "embed", "embedding"
         COMMAND word_bench,  "bench"
+        COMMAND word_worker, "worker"
         COMMAND word_help,   "help"
         dd      0
 
@@ -279,6 +287,7 @@ help_text:
         db "  -hft, --hf-token TOKEN      for models with restricted access (or HF_TOKEN in the environment)", 10
         db "       --models-dir DIR       where models are kept (the folder models next to the program)", 10
         db "       --offline              never use the network", 10
+        db "       --lora FILE            an adapter that changes the model, or --lora-scaled FILE:NUMBER for a part of it", 10
         db "  -c,  --ctx-size N           tokens the model can keep in mind (0 = what fits into a quarter of the memory)", 10
         db "  -t,  --threads N            processor cores to use (all)", 10
         db "  -b,  --batch-size N         tokens read together (64)", 10, 10
@@ -321,6 +330,12 @@ help_text:
         db "       --prompt-share N       tokens of new prompts in a batch while others write (a quarter of -b)", 10
         db "  -cram, --cache-ram N        MB for conversations that are put aside (an eighth of the memory; 0 = none)", 10
         db "       --slot-save-path DIR   lets programs save conversations there", 10, 10
+        db "Several computers: the layers of one model, spread over a network (IPv4 addresses; nothing is encrypted)", 10
+        db "  freedom worker [--host A] [--port N] [--key K] [-m FILE|DIR] [-ngl N] [-t N]", 10
+        db "                              runs layers for a main program (127.0.0.1:50052); -m: a copy of the model", 10
+        db "       --workers HOST:PORT,...     the main program: these run the first layers, it runs the last ones", 10
+        db "  -ts, --tensor-split A,B,...      parts for the workers and then for this computer (free memory)", 10
+        db "       --key K                the same word for both", 10, 10
         db "Guesses: several tokens are checked at once, the reply stays the same", 10
         db "  -md, --model-draft FILE     a small model with the same vocabulary guesses (or -hfd REPO[:QUANT])", 10
         db "       --draft-max N  --draft-min N  --draft-p-min X   how many tokens (3, 0), and how sure (0)", 10
@@ -350,6 +365,9 @@ word_list:
         ret
 word_bench:
         mov     dword [opt_bench], 1
+        jmp     word_model
+word_worker:
+        mov     dword [net_worker], 1
         jmp     word_model
 word_embed:
         mov     dword [opt_embed], 1
@@ -477,6 +495,8 @@ read_options:
         je      .next
         cmp     r14d, OK_TEXT
         je      .text
+        cmp     r14d, OK_CALL
+        je      .call
         cmp     r14d, OK_FLOAT
         je      .float
         xor     ebp, ebp
@@ -511,6 +531,9 @@ read_options:
         jmp     .next
 .text:
         mov     [r13], rdi
+        jmp     .next
+.call:
+        call    r13
         jmp     .next
 .flag:
         mov     dword [r13], 1

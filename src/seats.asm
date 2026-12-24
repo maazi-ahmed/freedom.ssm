@@ -94,6 +94,7 @@ seat_parts:
         PART    pb_rows, pb_piece
         PART    stop_flag, stop_flag + 4
         PART    steer_wish, steer_wish + 4
+        PART    lora_wish, lora_wish_end
         PART    rq_echo, rq_many_end
         PART    spec_vars, spec_vars_end
         dd      0
@@ -106,7 +107,7 @@ seats_want:                             ; -> eax = replies at the same time that
         mov     eax, 1
         cmp     dword [serving], 0
         je      .ret
-        cmp     dword [rc_both], BOTH_NONE
+        cmp     dword [rc_whole], 0
         jne     .ret
         mov     eax, [opt_parallel]
         test    eax, eax
@@ -536,7 +537,10 @@ seat_back:                              ; rdi = the reply
 
 decode:                                 ; as decode_alone, for a reply or for somebody who is alone
         cmp     qword [seat_now], 0
-        je      decode_alone
+        jne     .together
+        call    decode_alone
+        jmp     net_check               ; (a worker may be gone)
+.together:
         SAVE    rbx, r12
         mov     rbx, [seat_now]
         mov     r8d, edx
@@ -588,6 +592,7 @@ decode:                                 ; as decode_alone, for a reply or for so
         mov     [logits], rax
         mov     rdi, [rbx+SEAT.region]
         call    region_enter
+        call    net_check
         RESTORE rbx, r12
         ret
 
@@ -837,6 +842,7 @@ region_choose:
         RESTORE rbx, rbp, r12, r13, r14
         jmp     region_choose
 .take:
+        call    net_fresh
         mov     dword [r12+RG.busy], 1
         mov     [rbx+SEAT.region], r12
         mov     rdi, r12

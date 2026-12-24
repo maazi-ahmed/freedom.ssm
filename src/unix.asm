@@ -572,6 +572,108 @@ plat_accept:                            ; waits for a connection -> rax = socket
         RESTORE rbx
         ret
 
+plat_connect:                           ; edi = IPv4 address, its first byte lowest, esi = port -> rax = socket, -1 = none
+        SAVE    rbx, r12, r13
+        mov     r12d, edi
+        mov     r13d, esi
+        mov     edi, 2                  ; IPv4
+        mov     esi, SOCK_STREAM
+        xor     edx, edx
+        SYS     socket
+        test    eax, eax
+        js      .none
+        mov     ebx, eax
+        push    0
+        mov     eax, r12d
+        shl     rax, 32
+        mov     ecx, r13d
+        xchg    cl, ch
+        shl     ecx, 16
+        or      ecx, SOCK_FAMILY
+        or      rax, rcx
+        push    rax
+        mov     edi, ebx
+        mov     rsi, rsp
+        mov     edx, 16
+        SYS     connect
+        add     rsp, 16
+        test    eax, eax
+        js      .close
+        push    1                       ; send every piece at once
+        mov     edi, ebx
+        mov     esi, 6
+        mov     edx, 1
+        mov     r10, rsp
+        mov     r8d, 4
+        SYS     setsockopt
+        pop     rax
+        mov     eax, ebx
+        jmp     .ret
+.close:
+        mov     edi, ebx
+        SYS     close
+.none:
+        mov     rax, -1
+.ret:
+        RESTORE rbx, r12, r13
+        ret
+
+plat_sock_time:                         ; rdi = socket, esi = seconds that a transfer may stand still, 0 = for ever;
+        SAVE    rbx, r12                ;   a side that is silently gone is noticed, too
+        mov     ebx, edi
+        mov     r12d, esi
+        push    0
+        push    r12
+        mov     edi, ebx
+        mov     esi, SOCK_OPTIONS
+        mov     edx, SOCK_RECV_TIME
+        mov     r10, rsp
+        mov     r8d, 16
+        SYS     setsockopt
+        mov     edi, ebx
+        mov     esi, SOCK_OPTIONS
+        mov     edx, SOCK_SEND_TIME
+        mov     r10, rsp
+        mov     r8d, 16
+        SYS     setsockopt
+        add     rsp, 16
+        push    1
+        mov     edi, ebx
+        mov     esi, SOCK_OPTIONS
+        mov     edx, SOCK_ALIVE
+        mov     r10, rsp
+        mov     r8d, 4
+        SYS     setsockopt
+        pop     rax
+        RESTORE rbx, r12
+        ret
+
+plat_reserve:                           ; rdi = bytes -> rax = addresses for them, memory only for what is written, 0 = none
+        mov     rsi, rdi
+        add     rsi, 4095
+        and     rsi, -4096
+        xor     edi, edi
+        mov     edx, 3                  ; read and write
+        mov     r10d, MAP_OWN | MAP_LAZY
+        mov     r8, -1
+        xor     r9d, r9d
+        SYS     mmap
+        test    rax, rax
+        jns     .ret
+        xor     eax, eax
+.ret:
+        ret
+
+plat_commit:                            ; rdi = address in them, rsi = bytes -> eax = 1
+        mov     eax, 1
+        ret
+
+plat_release:                           ; rdi = what plat_reserve gave, rsi = bytes
+        add     rsi, 4095
+        and     rsi, -4096
+        SYS     munmap
+        ret
+
 plat_recv:                              ; rdi = socket, rsi = buffer, edx = room -> eax = bytes, 0 or less: over
         mov     edx, edx
         xor     r10d, r10d

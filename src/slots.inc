@@ -141,6 +141,7 @@
         SLOT    S_PLE_NORM_C,   "ple_norm_conv"
         SLOT    S_PLE_CONV,     "ple_conv1d"
         SLOT    S_REL,          "attn_rel"
+        SLOT    S_REL_B,        "attn_rel_b"            ; for t5.asm
         SLOT    S_REL_BIAS,     "attn_rel_bias"
         SLOT    S_REL_CLIP,     "attn_rel_clip"
         SLOT    S_Q_CLIP,       "attn_q_clip"
@@ -343,6 +344,7 @@ struc LY                        ; a layer
   .pool         resq 1          ; the keys of blocks of tokens, see sparse.asm
   .pool_norm    resq 1          ;   and weights for them, 0 = they have their length already
   .rel          resq 1          ; what distances are worth: rows of [rc_rel] floats, the farthest first,
+  .bias         resq 1          ; what every head adds to a score for a distance, see t5.asm, or 0
   .maker        resq 1          ; the layer in whose cache the cells made of several tokens are, see deepseek4.asm
   .heads        resd 1
   .kv_heads     resd 1
@@ -366,6 +368,8 @@ struc LY                        ; a layer
   .extent       resd 1          ;   and how many distances these are
   .dev          resd 1          ; the graphics processor that has it (+ 1), 0 = it is done here
   .picks        resd 1          ; numbers of the list of positions for each head of keys, 0 = they have one together
+  .sees         resd 1          ; 0 = what is usual for the model, else SEES_*, see t5.asm
   .phys         resd 1          ; its number in the model file, where layers run several times
+  .away         resd 1          ; 1 = another computer has it, see net.asm
                 alignb 8        ; (whole layers are copied)
 endstruc

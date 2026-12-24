@@ -158,6 +158,7 @@ B_C             equ 12          ; columns of recurrent layers
 B_H             equ 13          ; a vector that is turned for the matrices that want it so
 B_MG            equ 14          ; the experts: a column for every token and expert it asks,
 B_MD            equ 15          ;   in these two only
+LORA_MOST       equ 16                  ; adapters at the same time (lora.asm)
 BUFS            equ 16
 
 struc BF                        ; a buffer

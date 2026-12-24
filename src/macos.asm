@@ -25,6 +25,8 @@ struc ST                                ; what the system tells about a file
 endstruc
 
 MAP_OWN         equ 0x1002              ; memory of our own, no file
+MAP_LAZY        equ 0x40                ;   pages only when they are written, nothing is put aside for them
+SOCK_ALIVE      equ 8                   ; a side that is silently gone is noticed
 E_INTERRUPTED   equ 4                   ; a signal came
 E_NOT_NOW       equ 35
 CLOCK_STEADY    equ 6                   ; a clock nobody sets
@@ -190,6 +192,9 @@ plat_memory:                            ; -> rax = bytes of memory this computer
 section .rdata
 .name:          db "hw.memsize", 0
 section CODE
+
+plat_free_memory:                       ; -> rax = bytes of memory there are (what is free is not asked for here)
+        jmp     plat_memory
 
 ; Those that are fast, when there are two kinds of them
 plat_cores:                             ; -> eax = processor cores (not hardware threads)

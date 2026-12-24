@@ -221,11 +221,18 @@ out_slot:
         mov     ecx, LY_size
         div     rcx
         mov     rbx, rdx
-        push    rax
+        mov     edi, eax
+        cmp     dword [t5_buckets], 0
+        jne     .halves
+        push    rdi
         PRINT   "blk."
         pop     rdi
         call    out_dec
         PRINT   "."
+        jmp     .in_layer
+.halves:                                ; reader and writer have layers of their own
+        call    t5_layer_name
+.in_layer:
         lea     r12, [layer_names]
         jmp     .find
 .model:
@@ -670,6 +677,11 @@ g_slot:
         call    tn_check
         call    tn_pad
         call    g_kind
+        xor     eax, eax
+        call    lora_next
+        jz      .no_adapter
+        or      dword [g_kinds], 1 << CL_F      ; the vector as it is, with zeros behind it
+.no_adapter:
         mov     eax, [mats_n]
         cmp     eax, MATS_MAX
         jae     .full
@@ -736,6 +748,10 @@ g_run:
         call    .place
         call    e_scale
 .no_scale:
+        mov     rdi, [r13+SL.w]
+        call    .place
+        mov     edx, [g_src]
+        call    e_lora
         mov     rdx, [r13+SL.b]
         test    rdx, rdx
         jz      .no_bias
@@ -1267,7 +1283,7 @@ slot_unused:                            ; rdi = slot
 .mark:
         test    rax, rax
         jz      .ret
-        mov     dword [rax+TN.used], 1
+        mov     dword [rax+TN.used], 2
 .ret:
         ret
 
@@ -1782,6 +1798,7 @@ moe_op:
         jz      moe_std.bad
         call    .matrix
 .in_known:
+        call    lora_moe
         mov     ecx, [r12+TN.class]
         bts     ebx, ecx
         mov     eax, 1
@@ -1812,6 +1829,7 @@ moe_op:
         cmp     dword [rdi+TN.type], T_F32
         jne     tn_check.type
 .done:
+        call    lora_moe_end
         RESTORE rbx, r12
         ret
 .matrix:                                ; rdi = TN, edx = rows; ebx collects the kinds
@@ -2263,6 +2281,7 @@ plan_build:                             ; after bind_tensors; n_ctx and n_batch 
         mov     [plan_base], rax
         mov     [plan_end], rax
         mov     [plan_keep], rax
+        mov     [plan_text], rax
         xor     eax, eax
         mov     [mats_n], eax
         mov     [wide_x], eax
@@ -2486,5 +2505,8 @@ e_embed:
         mov     [rax+OP.p], rcx
         pop     rax
 .done:
+        mov     rdi, rbx
+        mov     esi, r12d
+        call    e_lora_words
         RESTORE rbx, r12
         ret

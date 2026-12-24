@@ -48,8 +48,10 @@ b_heads_mul:
         inc     r13d
         cmp     r13d, [r15+OP.m]
         jb      .head
+        call    mm_run
+        call    lora_heads
         RESTORE r12, r13
-        jmp     mm_run
+        ret
 
 job_heads_in:                           ; one chunk per head and column: its vector, and that in 8 bits
         SAVE    rbx, rbp, r12, r13, r14, r15
@@ -484,6 +486,11 @@ e_some_mul:                             ; r11d = heads
         mov     esi, eax
         mov     edx, r12d
         call    tn_check
+        call    lora_mark
+        jz      .no_adapter
+        call    lora_moe_mark           ; (see c_lora_experts)
+.no_adapter:
+        mov     rdi, [rbx+SL.w]
         cmp     [rdi+TN.ne2], r13
         jne     tn_check.size
         mov     ecx, [rdi+TN.class]

@@ -21,6 +21,7 @@ struc RG                                ; what the model remembers of a text
   .past         resd 1                  ; as n_past, n_high, steer_now, snap_*
   .high         resd 1
   .steer        resd 1
+  .lora         resd LORA_MOST          ; how much of each adapter, see lora.asm
   .snap_next    resd 1
   .snap_due     resd 1
   .snap_pos     resd SNAPS_MAX
@@ -74,7 +75,9 @@ batch_shared:   dd      b_mul, b_moe, b_heads_mul, c_norm, c_add, c_addf, c_mul,
                 dd      c_divp, c_clamp, c_softcap, c_act, c_gate, c_heads_mul, c_heads, c_quant, c_query, c_parts
                 dd      c_route, c_regroup, c_or_none, c_mix, c_clip, c_control, c_learned, c_as_long, c_streams_blend
                 dd      c_small_mul, c_sparse, c_hyper, c_turn, c_turn_back, c_addw, c_heads_addw, c_streams_read
+                dd      c_lora, c_lora_experts
                 dd      c_streams_write, c_streams_mean, c_streams_add, c_hrm_load, c_cham_qkbias, c_cham_mask
+                dd      b_net, b_take
   %ifdef VULKAN
                 dd      b_gpu                   ; (it knows the runs)
   %endif
@@ -89,6 +92,7 @@ regions_begin:                          ; after engine_init
         lea     rax, [regions]
         mov     [region_now], rax
         mov     dword [regions_n], 1
+        call    lora_first
         mov     rcx, [kv_base]
         mov     [rax+RG.base], rcx
         lea     rcx, [cache_room]
@@ -154,6 +158,8 @@ region_new:                             ; -> rax = one more region, empty; when 
         mov     edi, [regions_n]
         inc     dword [regions_n]
         call    gpu_region
+        mov     rax, rbx
+        call    lora_first
         mov     rax, rbx
         RESTORE rbx
         ret

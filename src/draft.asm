@@ -390,7 +390,7 @@ draft_open:                             ; the large model is open: the small one
         jne     .model
         DIE     "the small model has only a vocabulary"
 .model:
-        cmp     dword [rc_both], BOTH_NONE
+        cmp     dword [rc_whole], 0
         je      .words
         DIE     "the small model does not write, it reads texts as a whole"
 .words:                                 ; both must mean the same with the same number
@@ -1077,7 +1077,7 @@ spec_guess:                             ; edi = the last token, which is not in 
         je      .none
         cmp     qword [state_total], 0  ; what recurrent layers have read cannot be taken back
         jne     .none
-        cmp     dword [rc_both], BOTH_NONE
+        cmp     dword [rc_whole], 0
         jne     .none
         SAVE    rbx, r12
         mov     eax, [n_past]

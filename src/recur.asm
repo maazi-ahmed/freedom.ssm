@@ -39,7 +39,7 @@ section CODE
 ; ---- states ---------------------------------------------------------------
 
 state_save:                             ; before every batch: a snapshot when many tokens follow, or did
-        cmp     qword [state_total], 0
+        cmp     qword [state_all], 0
         je      .ret
         cmp     dword [n_past], 0
         jne     .goes_on
@@ -102,7 +102,7 @@ state_clear:                            ; no tokens at all
         ret
 
 state_rewind:                           ; eax = position -> eax = the nearest one before it that can be taken up
-        cmp     qword [state_total], 0
+        cmp     qword [state_all], 0
         je      .ret
         lea     rdx, [snap_pos]
         xor     ecx, ecx

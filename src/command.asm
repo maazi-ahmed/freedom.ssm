@@ -8,6 +8,8 @@ command:
         lea     rdi, [talk_arena]
         call    use_arena
         call    read_texts
+        cmp     dword [net_worker], 0
+        jne     worker_run
         cmp     dword [opt_devices], 0
         jne     command_devices
         cmp     dword [opt_list], 0
@@ -43,6 +45,7 @@ command:
         jne     .window
         mov     dword [opt_serve], 1
 .window:
+        call    lora_begin
         call    draft_begin
         mov     rax, [opt_model]
         or      rax, [opt_hf]

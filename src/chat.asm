@@ -84,6 +84,9 @@ section .rdata
 plain_template: db "{%- for m in messages -%}{{- '<|im_start|>' + m.role + '\n' + m.content + '<|im_end|>\n' -}}{%- endfor -%}"
                 db "{%- if add_generation_prompt -%}{{- '<|im_start|>assistant\n' -}}{%- endif -%}"
 plain_end:
+; and for those that take a task and nothing else
+task_template:  db "{{- messages[-1].content -}}"
+task_end:
 section CODE
 
 use_arena:                              ; rdi = arena: empties it and takes it; rdi, rsi, rdx may be lost
@@ -146,6 +149,11 @@ chat_load:                              ; when a model has been loaded: its temp
 .plain:
         lea     rdi, [plain_template]
         mov     esi, plain_end - plain_template
+        cmp     dword [rc_seq], 0
+        je      .plain_use
+        lea     rdi, [task_template]
+        mov     esi, task_end - task_template
+.plain_use:
         call    template_use
 .ret:
         RESTORE rbx, r12
@@ -1598,10 +1606,14 @@ reuse_cache:
         xor     r13d, r13d
         xor     r14d, r14d              ; and how many of both say the same for sure
         xor     r15d, r15d
-        mov     eax, [steer_wish]       ; with another vector all tokens must be read again
+        call    lora_change             ; with other adapters all tokens must be read again,
+        setne   bl
+        mov     eax, [steer_wish]       ;   and with another vector
         xchg    eax, [steer_now]
         cmp     eax, [steer_now]
         jne     .end
+        test    bl, bl
+        jnz     .end
 .same:
         cmp     r12d, [n_past]
         jae     .end
@@ -1733,10 +1745,12 @@ turn_run:
 .some:
         cmp     dword [serving], 0
         jne     .choose
+        call    lora_reset
         call    spec_begin
 .choose:
         call    region_choose
         call    many_load
+        call    seq_forget
         call    reuse_cache
         mov     ecx, [turn_count]
         sub     ecx, eax
@@ -1758,6 +1772,7 @@ turn_run:
         call    plat_time_us
         mov     rbx, rax
         mov     [turn_since], rax
+        call    seq_turn
         mov     eax, [turn_kept]
         mov     rdi, [cache_ids]
         lea     rdi, [rdi+rax*4]
@@ -1780,6 +1795,7 @@ turn_run:
         mov     edx, 1
         call    eval_tokens
 .stopped:
+        call    seq_told
         call    plat_time_us
         sub     rax, rbx
         mov     [time_prompt], rax

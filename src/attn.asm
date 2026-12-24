@@ -201,6 +201,8 @@ job_attention:                          ; one chunk per token and head
         add     ecx, ebx
         mov     [rsp+A.pos], ecx
         xor     r12d, r12d
+        cmp     dword [r14+LY.sees], 0
+        jne     .whole
         lea     r13d, [rcx+1]
         cmp     dword [rc_both], BOTH_NONE
         jne     .both
@@ -236,6 +238,14 @@ job_attention:                          ; one chunk per token and head
         lea     eax, [rcx+rdx+1]
         cmp     eax, r13d
         cmovb   r13d, eax
+        jmp     .from
+.whole:                                 ; all of this batch, or what the encoder has read
+        mov     r13d, [d_n]
+        cmp     dword [r14+LY.sees], SEES_TEXT
+        je      .from
+        mov     r13d, [seq_n]
+        cmp     r13d, 1
+        adc     r13d, 0
 .from:
         mov     [rsp+A.first], r12d
         sub     r13d, r12d              ; so many
@@ -282,6 +292,8 @@ job_attention:                          ; one chunk per token and head
 .capped:
         cmp     dword [rc_alibi], 0
         jne     .alibi
+        cmp     qword [r14+LY.bias], 0
+        jne     .distance
 .biased:
         cmp     dword [r15+OP.j], 0
         jne     .relative
@@ -363,6 +375,32 @@ job_attention:                          ; one chunk per token and head
         movss   xmm1, [rax+rcx*4]
         mov     ecx, r13d
         call    [k_tent]
+        jmp     .biased
+.distance:                              ; score += the number of the head for this distance
+        mov     eax, [rsp+A.head]
+        imul    eax, eax, AWAYS
+        mov     rsi, [r14+LY.bias]
+        lea     rsi, [rsi+rax*4+AWAY*4]
+        mov     rdi, [rsp+A.scores]
+        mov     edx, [rsp+A.first]
+        sub     edx, [rsp+A.pos]
+        mov     ecx, r13d
+        mov     r8d, -AWAY
+        mov     r9d, AWAY
+.distance_next:
+        mov     eax, edx
+        cmp     eax, r8d
+        cmovl   eax, r8d
+        cmp     eax, r9d
+        cmovg   eax, r9d
+        cdqe
+        movss   xmm0, [rdi]
+        addss   xmm0, [rsi+rax*4]
+        movss   [rdi], xmm0
+        add     rdi, 4
+        inc     edx
+        dec     ecx
+        jnz     .distance_next
         jmp     .biased
 .relative:                              ; what the distance is worth: a row of numbers times those of the query
         mov     ebp, [r14+LY.extent]

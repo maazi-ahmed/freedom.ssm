@@ -30,6 +30,8 @@ route_table:
         ROUTE   'POST', "/props", h_props_set, R_DESK
         ROUTE   'GET ', "/slots", h_slots, R_DESK
         ROUTE   'POST', "/slots/", h_slot, R_FRONT
+        ROUTE   'GET ', "/lora-adapters", h_loras, R_DESK
+        ROUTE   'POST', "/lora-adapters", h_loras_set, R_JSON | R_LIST | R_DESK
         ROUTE   'GET ', "/metrics", h_metrics, 0
         ROUTE   'POST', "/v1/chat/completions", h_chat, R_JSON
         ROUTE   'POST', "/chat/completions", h_chat, R_JSON
@@ -2166,6 +2168,12 @@ rq_common:
         mov     rdi, r12
         call    sp_request
         call    spec_fields
+        call    lora_reset
+        mov     esi, V_DICT
+        mov     rdx, r12
+        FIELD   "lora"
+        lea     rdi, [lora_wish]
+        call    lora_choose
         FLAG    r12, "stream", 0
         mov     [rq_stream], eax
         FLAG    r12, "return_progress", 0
@@ -2516,6 +2524,10 @@ reply_request:                          ; rax = what makes tokens of the request
         mov     dword [ids_told], 0
         mov     ecx, [rq_budget]
         mov     [rp_budget], ecx
+        lea     rax, [seq_allows]
+        call    try
+        test    ecx, ecx
+        jz      .failed
         mov     rax, [rq_text]
         mov     rdx, [rq_text+8]
         call    turn_run
@@ -3194,6 +3206,9 @@ reply_finish:                           ; the end of a stream, or the whole answ
         PUT     ',"generation_settings":{'
         lea     rdi, [choice]
         call    put_settings
+        PUT     ',"lora":'
+        lea     rsi, [lora_wish]
+        call    put_loras
         PUT     '},"prompt":'
         mov     rsi, [rq_prompt]
         mov     rdx, [rq_prompt+8]

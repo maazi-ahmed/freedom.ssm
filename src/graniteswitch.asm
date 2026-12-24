@@ -496,6 +496,10 @@ b_gsw_route:
         mov     rdi, [rsp+8]            ; tok_embd TN
         mov     esi, [rsp+32]           ; sub_tok
         call    tensor_row
+        mov     rdi, [rsp+8]            ; (the table again)
+        mov     esi, [rsp+32]
+        mov     rdx, [rsp]
+        call    lora_words_add
         pop     rdi
         movss   xmm0, [rc_embd_scale]
         mov     esi, [r15+OP.n]

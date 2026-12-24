@@ -48,7 +48,11 @@ engine_init:                            ; after model_load; n_ctx, n_batch, n_th
         mov     [n_past], eax
         mov     [n_high], eax
 .plan:
+        call    lora_fit
         call    plan_build
+        call    lora_used
+        jne     .plan
+        call    net_cut                 ; layers of other computers
         call    gpu_choose
 .size:
         xor     edi, edi
@@ -59,7 +63,7 @@ engine_init:                            ; after model_load; n_ctx, n_batch, n_th
         call    plat_memory
         shr     rax, 2                  ; a quarter of the memory for what the model keeps in mind
         mov     rcx, [kv_total]
-        cmp     dword [rc_both], BOTH_NONE
+        cmp     dword [rc_whole], 0
         je      .compare
         mov     rcx, [rsp]              ; all of it grows with the text that is read at once
 .compare:
@@ -78,7 +82,7 @@ engine_init:                            ; after model_load; n_ctx, n_batch, n_th
         cmp     eax, ecx
         cmovb   eax, ecx
         mov     [n_ctx], eax
-        cmp     dword [rc_both], BOTH_NONE
+        cmp     dword [rc_whole], 0
         je      .smaller
         mov     [n_batch], eax
 .smaller:
@@ -97,10 +101,12 @@ engine_init:                            ; after model_load; n_ctx, n_batch, n_th
         call    engine_layout
         mov     rax, [bufs + B_L*BF_size + BF.ptr]
         mov     [logits], rax
+        call    seq_batch
         call    rope_init
-        jmp     gpu_ready
+        call    gpu_ready
+        jmp     net_setup
 .kv_unsaid:                             ; what is forgotten after every text needs little room
-        cmp     dword [rc_both], BOTH_NONE
+        cmp     dword [rc_whole], 0
         jne     .kv_exact
         jmp     .kv_set
 .kv_bad:
@@ -290,8 +296,13 @@ engine_layout:                          ; rdi = address of the memory (0 to meas
         cmova   eax, ecx
 .ring:
         mov     [r15+LY.ring], eax
+        cmp     dword [r15+LY.away], 0  ; its memory is elsewhere
+        jne     .cached
         cmp     dword [r15+LY.same], 0
         jne     .same
+        cmp     dword [r15+LY.sees], SEES_TEXT
+        je      .text
+.own:
         cmp     dword [r15+LY.dev], 0
         je      .cells_here
         cmp     dword [opt_gpu_check], 0
@@ -358,6 +369,18 @@ engine_layout:                          ; rdi = address of the memory (0 to meas
         imul    rax, rcx
         mov     rdi, rax
         ret
+.text:                                  ; the layers of an encoder take turns with the memory of the first one
+        lea     rcx, [layers]
+        cmp     r15, rcx
+        je      .own
+        mov     edx, [rcx+LY.kv_heads]
+        cmp     [r15+LY.kv_heads], edx
+        jne     .own
+        mov     rax, [rcx+LY.kcache]
+        mov     [r15+LY.kcache], rax
+        mov     rax, [rcx+LY.vcache]
+        mov     [r15+LY.vcache], rax
+        jmp     .cached
 .both:                                  ; a text is read at once and then forgotten,
         cmp     dword [rc_shared], 0
         jne     .ring
@@ -393,12 +416,18 @@ engine_layout:                          ; rdi = address of the memory (0 to meas
         dec     r14d
         jnz     .layer
         mov     [state_base], r12
+        mov     qword [state_all], 0
         lea     r15, [layers]
         mov     r14d, [hp_layers]
 .state:
         mov     rdi, [r15+LY.state_bytes]
         test    rdi, rdi
         jz      .no_state
+        lea     rax, [rdi+63]
+        and     rax, -64
+        add     [state_all], rax
+        cmp     dword [r15+LY.away], 0
+        jne     .no_state
         CARVE   r15+LY.state
 .no_state:
         add     r15, LY_size
@@ -407,6 +436,8 @@ engine_layout:                          ; rdi = address of the memory (0 to meas
         mov     rdi, r12
         sub     rdi, [state_base]
         mov     [state_total], rdi
+        mov     rdi, [state_all]        ; (all computers count the same copies)
+        test    rdi, rdi
         jz      .no_states
         xor     edx, edx                ; and copies of them
         mov     eax, SNAP_BYTES

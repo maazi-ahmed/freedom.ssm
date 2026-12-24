@@ -274,6 +274,10 @@ c_softmax:                              ; a = its probabilities
 ; A text as numbers.  rdi = tokens, esi = how many (1 to n_ctx), rdx = room for em_width floats, or for that many
 ; for every token with POOL_NONE -> eax = vectors, 0 = it was stopped
 embed_run:
+        cmp     dword [rc_seq], 0
+        je      .can
+        DIE     "this model reads a text to write another one, it does not make vectors"
+.can:
         SAVE    rbx, rbp, r12, r13, r14, r15
         mov     r12, rdi
         mov     r13d, esi
@@ -282,6 +286,8 @@ embed_run:
         xor     ebx, ebx                ; tokens read
         xor     edi, edi
         call    cache_rewind
+        mov     rax, [region_now]
+        call    lora_first
         cmp     dword [em_from], POOL_MEAN
         jne     .batch
         mov     rdi, [em_sum]
@@ -854,6 +860,8 @@ embed_read:                             ; rdi = LS of a request for vectors
         SAVE    r12, r13, r14, r15
         mov     r12, rdi
         call    request_model
+        cmp     dword [rc_seq], 0
+        jne     .writes_only
         mov     eax, [em_pool]
         cmp     eax, POOL_RANK
         je      .scores_only
@@ -987,6 +995,9 @@ embed_read:                             ; rdi = LS of a request for vectors
         jmp     given_tokens
 .scores_only:
         DIE     "this model gives scores and no vectors: use /v1/rerank"
+.writes_only:
+        mov     dword [rbx+CN.status], 501
+        DIE     "this model reads a text to write another one, it does not make vectors"
 .no_pooling:
         DIE     "the model file does not say how one vector is made of those of the tokens: ", \
                 "start with --pooling mean, cls or last, or use /embedding, which gives a vector for every token"

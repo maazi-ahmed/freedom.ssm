@@ -519,6 +519,8 @@ g2_attn:
         or      eax, [r12+LY.picks]
         or      eax, [r12+LY.same]
         or      eax, [r12+LY.ratio]
+        or      eax, [r12+LY.sees]
+        or      rax, [r12+LY.bias]
         jnz     .bad
         cmp     dword [rc_both], BOTH_NONE
         jne     .bad

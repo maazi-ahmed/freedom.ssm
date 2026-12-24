@@ -23,6 +23,7 @@ model_read:
         pop     rdi
         mov     dword [model_open_now], 1
         call    gguf_open
+        call    net_note
         cmp     qword [gg_ntens], 0
         je      .vocab                  ; nothing but a vocabulary
         call    arch_load
@@ -56,6 +57,8 @@ model_open:
         call    sample_alloc
         call    sp_defaults
         call    sp_begin
+        cmp     dword [peers_n], 0      ; only the layers that are here are read from the disk
+        jne     .fetched
         SAVE    rbx, rbp
         lea     rbx, [gg_parts]
         mov     ebp, [gg_files]
@@ -69,11 +72,13 @@ model_open:
         dec     ebp
         jnz     .read
         RESTORE rbx, rbp
+.fetched:
         cmp     dword [pool_running], 0
         jne     .small
         inc     dword [pool_running]
         call    pool_start
 .small:
+        mov     dword [lora_must], 0    ; adapters may not fit another model
         jmp     draft_open
 .ret:
         ret
@@ -82,6 +87,7 @@ model_close:
         cmp     dword [model_open_now], 0
         je      .ret
         call    draft_close
+        call    net_close
         mov     dword [model_open_now], 0
         call    gpu_close
         call    keep_clear
@@ -108,7 +114,7 @@ model_sizes:
 .auto:
         mov     dword [ctx_auto], 1
         mov     eax, CTX_WHOLE
-        cmp     dword [rc_both], BOTH_NONE
+        cmp     dword [rc_whole], 0
         jne     .least
         mov     eax, CTX_AUTO
 .least:
@@ -126,7 +132,7 @@ model_sizes:
 .ctx:
         mov     [n_ctx], eax
         mov     ecx, eax
-        cmp     dword [rc_both], BOTH_NONE
+        cmp     dword [rc_whole], 0
         jne     .batch_high
         mov     ecx, [opt_batch]
         test    ecx, ecx

@@ -81,6 +81,7 @@ mbss_begin:
         IMPORT  ulock_wait, "___ulock_wait", INT
         IMPORT  ulock_wake, "___ulock_wake", INT
         IMPORT  socket, "_socket", INT
+        IMPORT  connect, "_connect", INT
         IMPORT  setsockopt, "_setsockopt", INT
         IMPORT  bind, "_bind", INT
         IMPORT  listen, "_listen", INT

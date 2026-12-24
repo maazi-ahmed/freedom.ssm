@@ -13,7 +13,7 @@
 KEEP_MAX        equ 256                 ; images at the same time
 KEEP_LEAST      equ 32                  ; fewer tokens than this are read again faster than that
 CACHE_RAM_AUTO  equ -0x80000000
-KEEP_VERSION    equ 1
+KEEP_VERSION    equ 2
 KEEP_MAGIC      equ 'FREEKEEP'
 
 struc KI                                ; an image; the tokens, the caches and the states follow
@@ -27,6 +27,7 @@ struc KI                                ; an image; the tokens, the caches and t
   .snaps        resd 1                  ; how many snapshots there are,
   .snap_pos     resd SNAPS_MAX          ;   and the tokens before them, the oldest first
   .round        resd 1                  ; 1 = a ring went round
+  .lora         resd LORA_MOST          ; how much of each adapter
                 alignb 64
 endstruc
 
@@ -64,8 +65,12 @@ section CODE
 
 keep_can:                               ; ZF set: this model forgets every text at once, there is nothing to keep
         xor     eax, eax
-        cmp     dword [rc_both], BOTH_NONE
+        cmp     dword [rc_whole], 0
         sete    al
+        cmp     dword [peers_n], 0      ; nor when workers have a part of it (not yet)
+        je      .said
+        xor     eax, eax
+.said:
         test    eax, eax
         ret
 
@@ -80,6 +85,7 @@ keep_shape:                             ; -> rax = the checksum for KI.shape, rd
         mov     r8, 0xCBF29CE484222325
         mov     r9, 0x100000001B3
         MIX     KEEP_VERSION
+        MIX     [lora_sum]
         MIX     [cpu_level]             ; the numbers are woven in different ways
         MIX     [kc_exact]
         MIX     [hp_vocab]
@@ -341,6 +347,10 @@ keep_save:                              ; rdi = room for it: it becomes the imag
         mov     [rbx+KI.high], eax
         mov     eax, [steer_now]
         mov     [rbx+KI.steer], eax
+        mov     rsi, [region_now]
+        add     rsi, RG.lora
+        lea     rdi, [rbx+KI.lora]
+        call    lora_copy
         call    keep_round
         mov     [rbx+KI.round], eax
         call    keep_shape
@@ -477,6 +487,10 @@ keep_load:                              ; rdi = an image that fits: the cache ha
 .high:
         mov     eax, [rbx+KI.steer]
         mov     [steer_now], eax
+        lea     rsi, [rbx+KI.lora]
+        mov     rdi, [region_now]
+        add     rdi, RG.lora
+        call    lora_copy
         lea     rdi, [snap_pos]
         mov     ecx, SNAPS_MAX
         xor     eax, eax
@@ -683,6 +697,11 @@ keep_put:
         mov     eax, [steer_now]
         cmp     eax, [rbx+KI.steer]
         jne     .known_next
+        mov     rsi, [region_now]
+        add     rsi, RG.lora
+        lea     rdi, [rbx+KI.lora]
+        call    lora_same
+        jne     .known_next
         mov     rsi, [cache_ids]
         lea     rdi, [rbx+KI_size]
         mov     ecx, [n_past]
@@ -817,6 +836,11 @@ keep_choose:
         mov     eax, [steer_wish]
         cmp     eax, [steer_now]
         jne     .own
+        mov     rsi, [region_now]
+        add     rsi, RG.lora
+        lea     rdi, [lora_wish]
+        call    lora_same
+        jne     .own
         mov     rsi, [cache_ids]
         mov     ecx, [n_past]
         call    keep_common
@@ -842,6 +866,10 @@ keep_choose:
         mov     rbx, [rbx+rax+KP.image]
         mov     eax, [steer_wish]
         cmp     eax, [rbx+KI.steer]
+        jne     .image_next
+        lea     rsi, [lora_wish]
+        lea     rdi, [rbx+KI.lora]
+        call    lora_same
         jne     .image_next
         lea     rsi, [rbx+KI_size]
         mov     ecx, [rbx+KI.past]
