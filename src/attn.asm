@@ -86,6 +86,8 @@ c_store:
         mov     ecx, [r13+LY.kcell]
         mov     rdi, [r13+LY.kcache]
         call    .heads
+        cmp     dword [r13+LY.same], 0
+        jne     .ret
         AT      r12, from
         mov     eax, [r13+LY.hvp]
         mov     ecx, [r13+LY.vcell]
@@ -122,6 +124,7 @@ c_store:
         dec     ebp
         jnz     .head
         add     rsp, 24
+.ret:
         ret
 
 b_attn:                                 ; a = result, b = queries, p = the layer, i = what c_choose left, or 0;
@@ -262,7 +265,7 @@ job_attention:                          ; one chunk per token and head
         mov     r12, [rsp+A.scores]
 .score:
         mov     rdi, [rsp+A.query]
-        mov     esi, [rbx]
+        movsxd  rsi, dword [rbx]        ; (a cell in the cache of another layer may be before this one)
         mov     eax, [r14+LY.kcell]
         imul    rsi, rax
         add     rsi, [rsp+A.keys]
@@ -299,7 +302,7 @@ job_attention:                          ; one chunk per token and head
         mov     r12, [rsp+A.scores]
 .sum:
         mov     rdi, [rsp+A.out]
-        mov     esi, [rbx]
+        movsxd  rsi, dword [rbx]
         mov     eax, [r14+LY.vcell]
         imul    rsi, rax
         add     rsi, [rsp+A.values]

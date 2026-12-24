@@ -97,6 +97,7 @@ T_Q2_0          equ 42
 T_F8_E4M3       equ 43
 T_PTQ1_0        equ 44          ; these two have other numbers in the file:
 T_PQ2_0         equ 45
+T_I32           equ 26
 T_MAX           equ 46
 T_FILE_PQ2_0    equ 142
 T_FILE_PTQ1_0   equ 143

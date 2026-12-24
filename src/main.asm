@@ -73,6 +73,7 @@
         SOURCE  "kimi.asm"
         SOURCE  "nemochonk.asm"
         SOURCE  "hyper.asm"
+        SOURCE  "deepseek4.asm"
         SOURCE  "steer.asm"
         SOURCE  "gemma3n.asm"
         SOURCE  "mamba.asm"

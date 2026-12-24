@@ -70,6 +70,9 @@
         SLOT    S_KV_A,         "attn_kv_a_mqa"
         SLOT    S_KV_A_NORM,    "attn_kv_a_norm"
         SLOT    S_KV_B,         "attn_kv_b"
+        SLOT    S_ATTN_KV,      "attn_kv"
+        SLOT    S_OUT_A,        "attn_output_a"
+        SLOT    S_OUT_B,        "attn_output_b"
         SLOT    S_K_B,          "attn_k_b"
         SLOT    S_V_B,          "attn_v_b"
         SLOT    S_QKV_GATE,     "attn_qkv_gate"
@@ -81,6 +84,16 @@
         SLOT    S_IDX_KA,       "indexer.attn_k"
         SLOT    S_IDX_QB,       "indexer.attn_q_b"
         SLOT    S_IDX_PROJ,     "indexer.proj"
+        SLOT    S_COMP_KV,      "attn_compressor_kv"
+        SLOT    S_COMP_GATE,    "attn_compressor_gate"
+        SLOT    S_COMP_APE,     "attn_compressor_ape"
+        SLOT    S_COMP_NORM,    "attn_compressor_norm"
+        SLOT    S_IDXC_KV,      "indexer_compressor_kv"
+        SLOT    S_IDXC_GATE,    "indexer_compressor_gate"
+        SLOT    S_IDXC_APE,     "indexer_compressor_ape"
+        SLOT    S_IDXC_NORM,    "indexer_compressor_norm"
+        SLOT    S_TID2EID,      "ffn_gate_tid2eid"
+        SLOT    S_EXP_BIAS_VL,  "exp_probs_b_vl"
         SLOT    S_HC_NORM,      "hc_attn_norm"          ; five that belong together,
         SLOT    S_HC_DOWN,      "hc_attn_down"
         SLOT    S_HC_UP,        "hc_attn_up"
@@ -286,6 +299,7 @@ struc LY                        ; a layer
   .state_bytes  resq 1
   .pool         resq 1          ; the keys of blocks of tokens, see sparse.asm
   .rel          resq 1          ; what distances are worth: rows of [rc_rel] floats, the farthest first,
+  .maker        resq 1          ; the layer in whose cache the cells made of several tokens are, see deepseek4.asm
   .heads        resd 1
   .kv_heads     resd 1
   .hk           resd 1          ; size of a head: keys (and queries),
@@ -303,6 +317,8 @@ struc LY                        ; a layer
   .block        resd 1          ; tokens of a block (1 = just tokens), 0 = the layer looks at all tokens
   .blocks       resd 1          ; blocks that a token may choose
   .follows      resd 1          ;   1 = it takes the ones that the layer before has chosen
+  .ratio        resd 1          ; tokens of such a cell, 0 = there are none
+  .same         resd 1          ; 1 = keys are values, too
   .extent       resd 1          ;   and how many distances these are
   .phys         resd 1          ; its number in the model file, where layers run several times
                 alignb 8        ; (whole layers are copied)

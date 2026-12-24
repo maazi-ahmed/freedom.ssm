@@ -164,7 +164,10 @@ def meta(arch, moe):
     if arch == 'xing4_0': m.update({'hyper_connection.count': 4, 'hyper_connection.sinkhorn_iterations': 20, 'hyper_connection.epsilon': 1e-6})
     if arch == 'deepseek4':
         m.update({'attention.key_length': head, 'attention.value_length': head, 'rope.dimension_count': head // 2,
-                  'attention.q_lora_rank': 64})
+                  'attention.q_lora_rank': 64, 'attention.output_group_count': 8, 'attention.output_lora_rank': 32,
+                  'attention.compress_ratios': [0, 0, 4, 128], 'attention.compress_rope_freq_base': 160000.0,
+                  'hyper_connection.count': 4, 'hyper_connection.sinkhorn_iterations': 2, 'hyper_connection.epsilon': 1e-6,
+                  'hash_layer_count': 0, 'swiglu_clamp_exp': 10.0, 'expert_weights_scale': 1.0, 'expert_weights_norm': True})
     if arch == 'minimax-m3': m['rope.dimension_count'] = 64
     if arch == 'gemma4':
         m.update({'embedding_length_per_layer_input': embd // 2, 'attention.shared_kv_layers': 0,
@@ -234,6 +237,7 @@ def meta(arch, moe):
         m.update({'expert_feed_forward_length': ff, 'expert_shared_feed_forward_length': ff // 2,
                   'expert_latent_length': ff, 'interleave_moe_layer_step': 2, 'expert_count': 2, 'expert_used_count': 2,
                   'expert_shared_count': 1, 'expert_gating_func': 2, 'expert_group_scale': 1.0, 'experts_per_group': 1})
+        if arch in ('deepseek4', 'deepseek41', 'glm5-next'): m['expert_gating_func'] = 4
         if arch == 'flint': m['expert_weights_norm'] = True
         if arch in ('bienenelfe1', 'kolibri1'): m['expert_weights_norm'] = False
         if arch in ('ergo', 'beam'): m.update({'expert_weights_scale': 2.5, 'expert_weights_norm': True})
@@ -293,6 +297,10 @@ TESTS = {
     'deepseek2': ['', 'expert_count=5 expert_used_count=3', 'expert_count=8 expert_used_count=3 expert_group_count=4 expert_group_used_count=2', 'expert_count=12 expert_used_count=4 expert_group_count=3 expert_group_used_count=1 expert_weights_scale=2.5 expert_weights_norm=true', 'attention.head_count=3 expert_gating_func=1',
                   'rope.scaling.type=yarn rope.scaling.factor=4.0 rope.scaling.original_context_length=64 rope.scaling.yarn_log_multiplier=0.0707',
                   'attention.key_length_mla=0 attention.value_length_mla=0 attention.key_length=96 attention.value_length=48 attention.head_count=4 attention.head_count_kv=4'],
+    # (a cell of 128 tokens needs a long text)
+    'deepseek4': ['', 'long', 'long attention.indexer.top_k=9 attention.sliding_window=9 expert_count=5 expert_used_count=3', 'attention.indexer.top_k=3 attention.compress_ratios=[0,4,128,4] attention.indexer.head_count=12',
+                  'long rope.scaling.type=yarn rope.scaling.factor=4.0 rope.scaling.original_context_length=64 attention.compress_ratios=[128,0,4,128] swiglu_clamp_exp=[0.0,0.2,0.3,0.1] swiglu_clamp_shexp=[0.1,0.2,0.0,0.3]',
+                  'attention.output_group_count=2 attention.output_lora_rank=48 hyper_connection.sinkhorn_iterations=5 expert_weights_scale=2.5 expert_weights_norm=false', 'hash_layer_count=2 expert_count=5 expert_used_count=3'],
     'mistral4': ['', 'attention.temperature_scale=0.1 attention.temperature_length=16',
                  'rope.scaling.type=yarn rope.scaling.factor=4.0 rope.scaling.original_context_length=64 rope.scaling.yarn_log_multiplier=0.0707'],
     'qwen35': [v + TEXT_VL for v in ('', 'joined', '-output.weight', 'full_attention_interval=3 block_count=3 ssm.time_step_rank=4 ssm.state_size=64',
@@ -509,6 +517,9 @@ def make(args, arch, variant, path):
         names = {'dense_too': r'^blk\.0\.(ffn_\w*(exps|shexp|gate_inp)|exp_probs_b)|^blk\.1\.ffn_(gate|up|down)\.',
                  'expert_bias': r'exp_probs_b|\.ffn_(gate|up|down)\.', 'output.weight': r'^output\.', 'output.bias': r'^output\.bias', r'scale$': r'\.scale$', r'input_scale$': r'\.input_scale$', 'bias': r'\.bias$', 'rope': r'^rope_', 'q_norm': r'_q_norm', 'k_norm': r'_k_norm'}
         m, tensors = read_gguf(path)
+        rng, experts = random.Random(4), max((t[1][1] for t in tensors if 'ffn_gate_inp.weight' in t[0]), default=0)      # a table: which experts a token asks
+        tensors = [(n, d, 26, struct.pack(f'<{d[0] * d[1]}i', *(x for _ in range(d[1]) for x in rng.sample(range(experts), d[0])))) if 'tid2eid' in n else (n, d, k, data)
+                   for n, d, k, data in tensors]
         if 'joined' in words: tensors = joined(tensors)
         if 'glu' in words: tensors = glued(tensors)
         pattern = re.compile('|'.join(names.get(d, re.escape(d)) for d in drops))
@@ -546,6 +557,8 @@ def one(args, arch, variant, number):
     # another batch size as well, and 22 layers make much of it
     rough = arch in GELU or '=gelu' in variant
     pool = re.search(r'pool=(\w+)', variant)      # vectors instead of scores
+    count = 2 * args.count if 'long' in variant.split() else args.count
+    ids = args.ids + ('2' if 'long' in variant.split() else '')
     limit = args.limit * (200 if arch == 'gemma3n' and not re.search(r'block_count=\d\b', variant) else 10 if rough else 1)
     try:
         if args.cache and os.path.exists(skip): return label, 'skip', open(skip, encoding='utf-8').read()
@@ -554,13 +567,13 @@ def one(args, arch, variant, number):
                 make(args, arch, variant, path)
                 if pool: run([args.ref_embed, path, args.ids, ref + '.new', pool[1], '1', 'f32'])
                 # (it holds the picture tokens of Chameleon back in the first scores of a batch only)
-                else: run([args.ref, path, args.ids, ref + '.new', '1' if arch == 'chameleon' else '32', '1', 'f32'])
+                else: run([args.ref, path, ids, ref + '.new', '1' if arch == 'chameleon' else '32', '1', 'f32'])
                 os.replace(ref + '.new', ref)
             except RuntimeError as e:
                 note = 'llama.cpp cannot make or load it: ' + ' '.join(str(e).split())[:160]
                 if args.cache: open(skip, 'w', encoding='utf-8').write(note)
                 return label, 'skip', note
-        try: run([args.exe] + (['embed', '--pooling', pool[1]] if pool else []) + ['-m', path, '--ids', args.ids, '--dump', own, '--kv', args.kv, '-b', str(args.batch),
+        try: run([args.exe] + (['embed', '--pooling', pool[1]] if pool else []) + ['-m', path, '--ids', ids, '--dump', own, '--kv', args.kv, '-b', str(args.batch),
                   '-t', str(args.threads), '-c', '256'] + ['--rough-gelu'] * rough + args.more)
         except RuntimeError as e: return label, 'FAIL', str(e)
         a, b = floats(ref), floats(own)
@@ -568,7 +581,7 @@ def one(args, arch, variant, number):
         top = max(map(abs, a)) or 1.0
         worst = max(range(len(a)), key=lambda i: abs(a[i] - b[i]) if b[i] == b[i] else 1e30)
         d = abs(a[worst] - b[worst])
-        n = max(1, len(a) // args.count)
+        n = max(1, len(a) // count)
         note = f'largest difference {d:.2e} of {top:.2f}, ' + (f'number {worst} of {len(a)}' if len(a) < 1000 else f'token {worst // n}')
         return label, 'ok' if d < limit * top else 'FAIL', note
     finally:
@@ -602,10 +615,11 @@ def main():
     args.exe = os.path.abspath(args.exe)
     args.ids = os.path.join(args.work, f'ids{os.getpid()}.txt')
     x, ids = 12345, []
-    for _ in range(args.count):
+    for _ in range(2 * args.count):
         x = (x * 1103515245 + 12345) % 2**31
         ids.append(x // 65536 % 128)
-    with open(args.ids, 'w') as f: f.write(' '.join(map(str, ids)))
+    with open(args.ids, 'w') as f: f.write(' '.join(map(str, ids[:args.count])))
+    with open(args.ids + '2', 'w') as f: f.write(' '.join(map(str, ids)))
     work = [(a, f'{v} {args.also}'.strip(), i) for a in args.names or TESTS for i, v in enumerate(args.variant or TESTS.get(a, ['']))]
     bad = 0
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:

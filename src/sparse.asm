@@ -21,6 +21,7 @@ idx_at          resd 1                  ; where the small queries go; the key an
 idx_runs        resd 1                  ; where the chosen places go
 idx_tokens      resd 1                  ; 1 = single tokens are chosen,
 idx_eps         resd 1                  ;   and the epsilon of the norms of small keys and queries
+idx_turn        resd 1                  ; the first float of them that rotates
         alignb  8
 idx_rope        resq 1                  ;   and how they rotate, 0 = not at all
 idx_query       resq 1                  ;   and what makes the small queries, 0 = they are there already
@@ -189,9 +190,11 @@ small_rope:                             ; r8d small keys or queries at esi rotat
         cmp     qword [idx_rope], 0
         je      .ret
         lea     rdi, [c_rope]
+        add     esi, [idx_turn]
         xor     edx, edx
         mov     ecx, [idx_size]
-        mov     r9d, ecx
+        sub     ecx, [idx_turn]
+        mov     r9d, [idx_size]
         call    col_op
         mov     rcx, [idx_rope]
         mov     [rax+OP.p], rcx
@@ -397,6 +400,11 @@ c_choose:
         add     eax, [d_first]
         lea     eax, [rax+rbx+1]
         xor     edx, edx
+        cmp     dword [rbp+LY.ratio], 0
+        je      .blocks
+        div     dword [rbp+LY.ratio]    ; cells made of so many tokens
+        xor     edx, edx
+.blocks:
         div     dword [rbp+LY.block]    ; whole blocks, and tokens after them
         cmp     eax, [rbp+LY.blocks]
         ja      .choose

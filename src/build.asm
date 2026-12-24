@@ -2062,6 +2062,7 @@ moe_std:
         mov     ecx, r12d
         mov     edx, ebp
         call    e_route
+        call    hash_route
         mov     ecx, [rc_groups]
         cmp     ecx, 1
         jbe     .no_shared
