@@ -93,11 +93,11 @@ def read_gguf(path):
 MOE = set('''llama4 cohere2moe grok qwen2moe qwen3moe qwen3next qwen3vlmoe qwen35moe qwen4exp phimoe dbrx olmoe
     arctic deepseek deepseek2 deepseek32 dots3note deepseek4 glm4moe glm-dsa exaone-moe bailingmoe bailingmoe2 deepseek41
     bailingmoe3 dots1 afmoe ernie4_5-moe hunyuan-moe hy_v3 hy_v4 gpt-oss lfm2moe smallthinker llada-moe grovemoe
-    minimax-01 minimax-m2 minimax-m3 rnd1 mimo2 kimi-linear kimi-k3 glm5-next step35 mistral4 mellum laguna
+    minimax-01 minimax-m2 minimax-m3 rnd1 mimo2 kimi-linear kimi-k3 kimi-k31 glm5-next step35 mistral4 mellum laguna
     maple granitemoe inkling2 inkling2_loop minicpm5_moe flint muse-spark maion-coder bienenelfe1 kolibri1 ergo
     beam nemochonk zaya1 raon1 xing4_0'''.split())
-MLA = set('deepseek2 deepseek32 glm-dsa dots3note kimi-linear bailingmoe3 kimi-k3 glm5-next mistral4 hy_v4 raon1 xing4_0'.split())
-HYBRID = set('plamo2 jamba nemotron_h nemotron_h_moe granitehybrid lfm2 lfm2moe lfm3 kimi-linear bailingmoe3 kimi-k3'.split())
+MLA = set('deepseek2 deepseek32 glm-dsa dots3note kimi-linear bailingmoe3 kimi-k3 kimi-k31 glm5-next mistral4 hy_v4 raon1 xing4_0'.split())
+HYBRID = set('plamo2 jamba nemotron_h nemotron_h_moe granitehybrid lfm2 lfm2moe lfm3 kimi-linear bailingmoe3 kimi-k3 kimi-k31'.split())
 SWA_LIST = set('''cohere2moe mimo2 step35 spark2_5 muse-glimmer muse-spark granite_swa dots3note maple flint
     bienenelfe1 kolibri1 ergo beam ricursive domynedge'''.split())
 
@@ -351,6 +351,12 @@ TESTS = {
                                          'block_count=4 attention.head_count=2 attention.head_count_kv=[0,0,1,0] kda.head_dim=48 kda.gate_lower_bound=-3.0 ssm.conv_kernel=3 swiglu_clamp_exp=0.5 swiglu_clamp_shexp=0.25')],
     'kimi-linear': [v + NO_QKV for v in ('', 'expert_count=5 expert_used_count=3 expert_weights_scale=2.446',
                                          'block_count=4 attention.head_count=2 attention.head_count_kv=[0,0,1,0] kda.head_dim=48 ssm.conv_kernel=2')],
+    'kimi-k3': [v + NO_QKV for v in ('', 'expert_count=5 expert_used_count=3 expert_weights_scale=2.5 expert_weights_norm=true attn_res.block_size=1',
+                                     'block_count=7 attn_res.block_size=3 attention.head_count=2 attention.head_count_kv=[0,0,1,0,0,1,0] kda.head_dim=48 ssm.conv_kernel=3 kda.gate_lower_bound=-3.0 activation.situ_linear_beta=0.0 '
+                                     'expert_latent_length=64', 'attn_res.block_size=1 block_count=3 attention.head_count=3 attention.head_count_kv=[1,0,1] kda.head_dim=32 kda.gate_lower_bound=-inf expert_shared_count=0 -attn_gate',
+                                     'attn_res.block_size=0 activation.situ_beta=0.5 activation.situ_linear_beta=0.7')],
+    'kimi-k31': [v + NO_QKV for v in ('', 'attention.indexer.top_k=16', 'attention.indexer.top_k=5 attention.indexer.head_count=24 attention.indexer.key_length=48 expert_count=5 expert_used_count=3 attn_res.block_size=1',
+                                      'block_count=7 attn_res.block_size=2 attention.head_count=2 attention.head_count_kv=[0,1,0,1,1,0,1] attention.indexer.types=[1,1,0,0,1,0,0] attention.indexer.top_k=9 kda.head_dim=32')],   # (equal tokens have equal keys in a first layer)
     'raon1': [v + NO_QKV for v in ('', 'expert_count=5 expert_used_count=3 hyper_connection.count=3 hyper_connection.magnitude=1.5',
                                    'block_count=4 attention.head_count=2 attention.head_count_kv=[0,0,1,0] kda.head_dim=64 kda.gate_lower_bound=-3.0 ssm.time_step_rank=24 '
                                    'expert_count=5 expert_used_count=3 expert_weights_scale=2.5 leading_dense_block_count=0',

@@ -42,6 +42,10 @@
         SLOT    S_EXP_BIAS,     "exp_probs_b"
         SLOT    S_LAT_DOWN,     "ffn_latent_down"
         SLOT    S_LAT_UP,       "ffn_latent_up"
+        SLOT    S_ROUTED_DOWN,  "ffn_routed_down"
+        SLOT    S_ROUTED_UP,    "ffn_routed_up"
+        SLOT    S_ATTN_SCORE,   "attn_res_score"
+        SLOT    S_FFN_SCORE,    "ffn_res_score"
         SLOT    S_LAYER_NORM,   "layer_output_norm"
         SLOT    S_LAYER_SCALE,  "layer_output_scale"
         SLOT    S_INP_GATE,     "inp_gate"
@@ -268,6 +272,7 @@
         SLOT    G_HC_BASE,      "output_hc_base"
         SLOT    G_HC_SCALE,     "output_hc_scale"
         SLOT    G_MIX,          "output_res_query"
+        SLOT    G_RES_SCORE,    "output_res_score"
         SLOT    G_VALUE,        "value_embd"
         SLOT    G_CLS,          "cls"                   ; for vectors of whole texts, see embed.asm
         SLOT    G_CLS_NORM,     "cls.norm"
