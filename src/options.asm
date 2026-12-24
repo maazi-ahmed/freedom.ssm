@@ -31,6 +31,7 @@ opt_version     resd 1
 opt_info        resd 1
 opt_raw         resd 1
 opt_bench       resd 1
+opt_output      resq 1                  ; --output: the form of the table of bench
 opt_special     resd 1
 opt_list        resd 1
 opt_devices     resd 1
@@ -59,7 +60,7 @@ section .data
 opt_ctx         dd 0                    ; 0 = as much as fits, see choose_context
 opt_batch       dd -1                   ; tokens of a batch, -1 = 64, or 512 with a graphics processor
 opt_threads     dd 0
-opt_read        dd 128
+opt_read        dd 512
 opt_port        dd 0                    ; 0 = 8137, or the next one that is free
 opt_budget      dd -1                   ; tokens for thoughts, -1 = no limit
 opt_cache_ram   dd CACHE_RAM_AUTO       ; --cache-ram: millions of bytes for texts put aside, -1 = no limit
@@ -105,11 +106,14 @@ option_table:
         OPT     OK_FLAG,  opt_raw,         "--raw", "-no-cnv", "--no-conversation"
         OPT     OK_FLAG,  opt_special,     "--special", "-sp"
         OPT     OK_TEXT,  opt_stop,        "-r", "--reverse-prompt"
-        OPT     OK_INT,   opt_sp+SMP.max,   "-n", "--predict", "--n-predict", "--max-tokens"
+        OPT     OK_CALL,  predict_option,   "-n", "--predict", "--n-predict", "--max-tokens"
         OPT     OK_INT,   opt_sp+SMP.reuse, "--cache-reuse"
         OPT     OK_INT,   opt_ctx,         "-c", "--ctx-size"
-        OPT     OK_INT,   opt_batch,       "-b", "--batch-size", "-ub", "--ubatch-size"
-        OPT     OK_INT,   opt_threads,     "-t", "--threads"
+        OPT     OK_CALL,  batch_option,    "-b", "--batch-size", "-ub", "--ubatch-size"
+        OPT     OK_CALL,  threads_option,  "-t", "--threads"
+        OPT     OK_TEXT,  opt_output,      "-o", "--output"
+        OPT     OK_TEXT,  opt_clients,     "--clients"
+        OPT     OK_INT,   opt_requests,    "--requests", "--num-prompts"
         OPT     OK_TEXT,  opt_kv,          "--kv"
         OPT     OK_TEXT,  opt_ngl,         "-ngl", "--gpu-layers", "--n-gpu-layers"
         OPT     OK_TEXT,  opt_shares,      "-ts", "--tensor-split"
@@ -238,6 +242,7 @@ option_table:
         OPT     OK_FLAG,  opt_keep_test,   "--keep-test"
         OPT     OK_INT,   opt_keep_test,   "--guess-test"
         OPT     OK_INT,   opt_seats_test,  "--seats-test"
+        OPT     OK_TEXT,  opt_picture_test, "--picture-test"
         OPT     OK_FLAG,  opt_rough,       "--rough-gelu"
         OPT     OK_FLAG,  opt_version,     "--version"
         OPT     OK_FLAG,  opt_help,        "-h", "--help", "--usage"
@@ -309,8 +314,8 @@ word_table:
         COMMAND word_help,   "help"
         dd      0
 
-help_text:
 first_device:   db "0", 0
+help_text:
         db NAME, " ", VERSION, " - runs language models from GGUF files, on processors and graphics processors.", 10
         db "Written from scratch in x86-64 assembly.  ", HOME_URL, 10, 10
         db "  freedom                                opens the chat page; choose and download a model there", 10
@@ -322,6 +327,8 @@ first_device:   db "0", 0
         db "  freedom embed MODEL -p TEXT            the text as a vector, for models made for that", 10
         db "  freedom search WORDS                   looks for models on Hugging Face", 10
         db "  freedom pull | list | rm | bench       downloads, shows, deletes, measures models", 10
+        db "  freedom bench MODEL -p 128,512 -n 64 -t 4,8 -ngl 0,99 -r 5 -o md|csv|json|jsonl    as llama-bench", 10
+        db "  freedom bench [MODEL] --serve own|http://ADDRESS:PORT --clients 1,4,16,64 -p 128 -n 64    a server under load", 10
         db "  freedom devices                        shows and tries the graphics processors", 10, 10
         db "The options of llama.cpp work too:  freedom -hf USER/REPO:Q4_K_M -c 8192 --temp 0.7", 10, 10
         db "Model", 10
@@ -528,6 +535,19 @@ read_options:
 .no_option:                             ; a model can stand anywhere
         cmp     byte [r12], '-'
         je      .unknown
+        cmp     dword [opt_bench], 0    ; bench --serve: what it asks
+        je      .model_name
+        cmp     dword [opt_serve], 0
+        je      .model_name
+        cmp     dword [r12], 'own'
+        je      .server_word
+        cmp     dword [r12], 'http'
+        jne     .model_name
+.server_word:
+        mov     rdi, r12
+        call    lg_word
+        jmp     .next
+.model_name:
         cmp     qword [opt_model], 0
         jne     .unknown
         mov     [opt_model], r12
@@ -598,7 +618,6 @@ read_options:
         mov     dword [r13], 0
         jmp     .next
 .done:
-        RESTORE rbx, rbp, r12, r13, r14, r15
         cmp     qword [opt_split], 0
         je      .devices
         mov     rdi, [opt_split]
@@ -615,6 +634,7 @@ read_options:
         mov     [opt_dev], rax
 .devices:
         call    flags_end
+        RESTORE rbx, rbp, r12, r13, r14, r15
         ret
 .same:                                  ; r15, ebp = the text at r12 ?
         mov     rdi, r12
@@ -634,10 +654,10 @@ read_options:
 .show:
         mov     rdi, r12
         call    out_z
-        PRINT   10, "freedom --help lists the options.", 10
         cmp     byte [r12], '-'
         jne     .lists
         call    option_guess
 .lists:
+        PRINT   10, "freedom --help lists the options.", 10
         mov     edi, 1
         jmp     plat_exit

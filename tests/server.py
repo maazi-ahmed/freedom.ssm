@@ -4,6 +4,7 @@ played by this script, so nothing of it uses the internet.
     python server.py [PROGRAM]
 """
 import hashlib
+import csv
 import http.client
 import http.server
 import json
@@ -324,8 +325,27 @@ def terminal():
             os.environ['TZ'] = before
         time.tzset()
 
-    code, out, err = run(folder, 'bench', 'a', '--read', 64, '-n', 8)
-    check('bench', code == 0 and '64 tokens read' in err and '8 written' in err, (code, out, err))
+    code, out, err = run(folder, 'bench', 'a', '-p', '16,64', '-n', 8, '-t', '1,2', '-r', 2)
+    rows = [[c.strip() for c in line.split('|')[1:-1]] for line in out.splitlines() if line.startswith('|')]
+    check('bench: a table', code == 0 and len(rows) == 8 and rows[0][7] == 'test' and len({len(x) for x in rows}) == 1
+          and [(x[5], x[7]) for x in rows[2:]] == [('1', 'pp16'), ('1', 'pp64'), ('1', 'tg8'), ('2', 'pp16'), ('2', 'pp64'), ('2', 'tg8')]
+          and all(float(x[8].split()[0]) > 0 for x in rows[2:]) and 'build: freedom' in out, (code, out, err))
+    code, out, err = run(folder, 'bench', 'a', '-p', 32, '-n', 4, '-b', '8,32', '-r', 1, '-o', 'json')
+    got = json.loads(out) if code == 0 else []
+    check('bench: json', [(x['n_batch'], x['n_prompt'], x['n_gen']) for x in got] == [(8, 32, 0), (8, 0, 4), (32, 32, 0), (32, 0, 4)]
+          and all(x['avg_ts'] > 0 and x['avg_ns'] > 0 for x in got), (code, out, err))
+    code, out, err = run(folder, 'bench', 'a', '-p', 32, '-n', 0, '-r', 3, '--output', 'csv')
+    lines = list(csv.reader(out.splitlines()))
+    check('bench: csv', code == 0 and len(lines) == 2 and len(lines[0]) == len(lines[1]) and lines[1][lines[0].index('n_prompt')] == '32'
+          and float(lines[1][lines[0].index('stddev_ts')]) >= 0, (code, out, err))
+    code, out, err = run(folder, 'bench', 'a', '-p', '8,9000', '-n', 0, '-r', 1, '-o', 'jsonl', '-c', 64)
+    check('bench: jsonl, and a test that does not fit', code == 0 and len(out.splitlines()) == 1 and json.loads(out)['n_prompt'] == 8
+          and 'does not fit' in err, (code, out, err))
+    for args in (('-p', '8,x'), ('-r', 0), ('-o', 'xml')):
+        code, out, err = run(folder, 'bench', 'a', *args)
+        check(f'bench: {args[0]} {args[1]} is refused', code == 1 and err.startswith('error'), (code, out, err))
+    code, out, err = run(folder, 'run', 'a', '-p', 'w300', '-n', '4,5')
+    check('several values only for bench', code == 1 and 'only for freedom bench' in err, (code, out, err))
     code, out, err = run(folder, 'run', 'a', '-p', 'w300 ' * 3000, *base)
     check('longer than the context', code == 1 and 'context' in err, (code, out, err))
     for name, data in {'empty': b'', 'text': b'hello', 'cut': models.model(1)[:9000], 'cut2': models.model(1)[:-5000]}.items():
@@ -1650,6 +1670,97 @@ def moved():
         check('the program did not end', s.end(), s.log[-900:])
 
 
+class Other(http.server.BaseHTTPRequestHandler):
+    """A server as vLLM or llama-server answers: the reply in chunks, the numbers of tokens at its end."""
+    protocol_version = 'HTTP/1.1'
+    seen = []
+
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        body = b'{"status":"ok"}' if self.path == '/health' else b'{"data":[{"id":"the/other model","max_model_len":4096}]}'
+        self.send_response(200)
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        asked = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        Other.seen.append(asked)
+        if asked['max_tokens'] == 3:
+            body = b'{"error":"I do not write three"}'
+            self.send_response(400)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            return self.wfile.write(body)
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/event-stream')
+        self.send_header('Transfer-Encoding', 'chunked')
+        self.end_headers()
+
+        def send(data):
+            data = data.encode()
+            for part in (data[:7], data[7:]):               # a line that comes in two chunks
+                if part:
+                    self.wfile.write(b'%x\r\n%s\r\n' % (len(part), part))
+        time.sleep(0.05)
+        for i in range(5):
+            send('data: {"choices":[{"text":"x"}]}\n\n')
+            self.wfile.flush()
+            time.sleep(0.02)
+        send('data: {"choices":[],"usage":{"prompt_tokens":%d,"completion_tokens":9}}\n\n' % len(asked['prompt']))
+        send('data: [DONE]\n\n')
+        self.wfile.write(b'0\r\n\r\n')
+
+
+def load():
+    """freedom bench --serve: the server under many requests, ours in the same program or one that runs."""
+    folder = WORK / 'load'
+    folder.mkdir()
+    (folder / 'a.gguf').write_bytes(models.model(1))
+
+    def bench(*args):
+        code, out, err = run(folder, 'bench', *args, '-o', 'jsonl', timeout=200)
+        return code, [json.loads(x) for x in out.splitlines() if x.startswith('{')], out + err
+
+    def right(rows, clients, requests, written):
+        return ([x['clients'] for x in rows] == clients and all(x['failed'] == 0 and x['requests'] == n
+                and abs(x['output_tokens_per_s'] * x['seconds'] - n * written) < 1 + n * written * 0.02 and x['requests_per_s'] > 0
+                and 0 < x['ttft_ms_p50'] <= x['ttft_ms_p99'] and x['itl_ms_p50'] <= x['itl_ms_p99']
+                for x, n in zip(rows, requests)))
+
+    code, rows, all_ = bench('a', '--serve', 'own', '--clients', '1,3,12', '-p', 20, '-n', 8, '-c', 2048)
+    check('bench --serve own', code == 0 and right(rows, [1, 3, 12], [8, 8, 24], 8), (code, rows, all_[-900:]))
+    s = Server(folder, 'a', '-c', 2048, '--api-key', 'secret,other')
+    try:
+        url = f'http://localhost:{s.port}'
+        code, rows, all_ = bench('--serve', url, '--api-key', 'secret', '--clients', 2, '-p', 30, '-n', 6, '--requests', 5)
+        check('bench --serve URL, with a key', code == 0 and right(rows, [2], [5], 6), (code, rows, all_[-900:]))
+        code, rows, all_ = bench('--serve', url, '--clients', 2, '-p', 30, '-n', 6)
+        check('... without the key', code == 1 and 'refuses' in all_ and not rows, (code, rows, all_[-900:]))
+    finally:
+        check('the program did not end', s.end(), s.log[-900:])
+
+    other = Quiet(('127.0.0.1', 0), Other)
+    threading.Thread(target=other.serve_forever, daemon=True).start()
+    try:
+        url = f'http://127.0.0.1:{other.server_port}/'
+        code, rows, all_ = bench('--serve', url, '--clients', '1,4', '-p', 10, '-n', 9)
+        check('bench --serve, a reply in chunks', code == 0 and right(rows, [1, 4], [8, 8], 9) and rows[0]['model'] == 'the/other model'
+              and 15 < rows[0]['itl_ms_p50'] < 200 and rows[0]['ttft_ms_p50'] > 40, (code, rows, all_[-900:]))
+        asked = Other.seen[-1]
+        check('... what it was asked', asked['model'] == 'the/other model' and len(asked['prompt']) == 10 and asked['ignore_eos'] is True
+              and len({tuple(x['prompt']) for x in Other.seen[-8:]}) == 8, asked)
+        code, rows, all_ = bench('--serve', url, '--clients', 1, '-p', 4, '-n', 3)
+        check('... and what it refuses is said', code == 1 and 'I do not write three' in all_, (code, rows, all_[-900:]))
+    finally:
+        other.shutdown()
+    for args in (('--serve', 'http://example.com:80'), ('--serve', 'own')):
+        code, out, err = run(folder, 'bench', *args)
+        check(f'bench {args[1]} without what it needs', code == 1 and err.startswith('error'), (code, out, err))
+
+
 COUNTS = ('timings', 'id_slot', 'tokens_cached', 'created', 'id', 'generation_settings', 'prompt_tokens_details')
 
 
@@ -2131,7 +2242,7 @@ def manager():
 if __name__ == '__main__':
     start = time.time()
     try:
-        steps = {'downloads': downloads, 'terminal': terminal, 'interface': interface, 'apis': apis, 'vectors': vectors, 'extras': extras, 'turns': taking_turns, 'options': options, 'moved': moved, 'together': together, 'choices': choices, 'tapes': tapes, 'guesses': guesses, 'adapters': adapters, 'stress': stress, 'with_key': with_key, 'manager': manager}
+        steps = {'downloads': downloads, 'terminal': terminal, 'interface': interface, 'apis': apis, 'vectors': vectors, 'extras': extras, 'turns': taking_turns, 'options': options, 'moved': moved, 'load': load, 'together': together, 'choices': choices, 'tapes': tapes, 'guesses': guesses, 'adapters': adapters, 'stress': stress, 'with_key': with_key, 'manager': manager}
         if {'interface', 'apis', 'with_key'} & set(sys.argv):
             terminal()
         for name, step in steps.items():

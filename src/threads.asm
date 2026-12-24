@@ -87,6 +87,8 @@ worker:                                 ; a thread begins here, ecx = its number
         lock dec dword [job_sleepers]
         jmp     .wait
 .new:
+        cmp     ebx, [n_threads]        ; (bench measures with fewer threads than it has started)
+        jae     .missed
         test    eax, eax
         js      .missed
         lea     rdx, [rax+1]

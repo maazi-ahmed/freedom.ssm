@@ -41,6 +41,7 @@ section CODE
 
 worker_run:
         mov     dword [net_worker], 1
+        mov     dword [opt_kv_n], 0     ; a model is as the main program reads it
         mov     r14d, 0x0100007F
         mov     rdi, [opt_host]
         test    rdi, rdi
@@ -699,6 +700,11 @@ wk_load:
         mov     [opt_ids], rax
         mov     eax, [wk_su+SU.rough]
         mov     [opt_rough], eax
+        call    act_init                ; (the table of activations follows it)
+        lea     rsi, [wk_su+SU.rope]    ; RoPE as the command line of the main program says
+        lea     rdi, [rp_said]
+        mov     ecx, 9
+        rep     movsd
         mov     rdi, r12
         call    model_read
         cmp     qword [gg_ntens], 0
