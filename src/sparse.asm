@@ -437,8 +437,13 @@ c_choose:
         xor     eax, eax
         rep     stosd
 .query:                                 ; score of a block (or token) = sum of its positive answers
-        mov     rdi, r13
         mov     rsi, [rbp+LY.pool]
+        cmp     dword [rbp+LY.ratio], 0
+        je      .pool
+        mov     rsi, [rbp+LY.maker]     ; the keys of the cells it looks at
+        mov     rsi, [rsi+LY.pool]
+.pool:
+        mov     rdi, r13
         mov     edx, ebx
         mov     rcx, [rsp+8]
         mov     r8d, [r15+OP.n]
@@ -477,6 +482,11 @@ c_choose:
         inc     ecx
         cmp     ecx, ebx
         jb      .negative
+        cmp     qword [cand_source], 0
+        je      .comparable
+        mov     r9, [rsp+8]
+        mov     r8d, [rsp+32]
+        call    candidates
 .comparable:
         mov     rsi, r14
         mov     rdi, [rsp+8]

@@ -18,6 +18,7 @@ d4_ratios_kv    resq 1                  ; tokens of a cell, for every layer
 d4_base         resd 1                  ; how the layers with cells rotate
 d4_groups       resd 1                  ; the results of so many groups of heads are made smaller first,
 d4_rank         resd 1                  ;   to this many floats
+d4_plain        resd 1                  ; 1 = queries have no norm
 d4_hash         resd 1                  ; layers in which the token alone says which experts are asked
         alignb  8
 d4_values       resq CELL_MOST          ; tokens that become a cell,
@@ -292,10 +293,13 @@ cells_queries:
         GSLOT   S_IDX_QB, [idx_at], ecx
 .run:
         call    g_run
+        cmp     dword [d4_plain], 0
+        jne     .queries
         QHEADS                          ; every query by itself, without weights
         mov     edx, esi
         xor     edi, edi
         call    e_norm
+.queries:
         NORM    S_KV_A_NORM, [at_kp], [at_kp], [r15+LY.hk]
         QHEADS
         call    e_end_rope
@@ -513,10 +517,22 @@ c_rope_back:                            ; like c_rope, the other way round
 ; which their weights are made.  With m = 2n the tokens of the cell before count, too: with the first half, the
 ; tokens of the cell itself with the second.  Then a norm (q, f) and the rotation of the first token.
 ; i = where the tokens of cells that are not complete are kept, in the state of the layer;
-; j = 1: they are small keys for the index
+; j = 1: they are small keys for the index;  step = where a cell goes before it rotates, to its last token (or 0)
 b_cells:
         SAVE    r12, r13, r14
         mov     r14, [r15+OP.p]
+        cmp     dword [r15+OP.step], 0
+        je      .begin
+        xor     ebx, ebx
+.clear:
+        AT      rdi, step
+        mov     ecx, [r15+OP.n]
+        xor     eax, eax
+        rep     stosd
+        inc     ebx
+        cmp     ebx, [d_cols]
+        jb      .clear
+.begin:
         mov     eax, [d_pos]
         xor     edx, edx
         div     dword [r14+LY.ratio]
@@ -543,6 +559,14 @@ b_cells:
         mov     ebp, [r15+OP.m]
         sub     ebp, [r15+OP.n]
         call    .tokens
+        cmp     r13d, 1
+        jne     .several
+        mov     rsi, [d4_values]
+        mov     rdi, [scr_base]
+        mov     ecx, [r15+OP.n]
+        rep     movsd
+        jmp     .melted
+.several:
         mov     rdi, [scr_base]
         xor     ecx, ecx
         lea     r9, [d4_scores]
@@ -580,18 +604,32 @@ b_cells:
         inc     ecx
         cmp     ecx, [r15+OP.n]
         jb      .float
+.melted:
         mov     rdi, [scr_base]
         mov     rsi, rdi
         mov     rdx, [r15+OP.q]
         mov     ecx, [r15+OP.n]
         movss   xmm0, [r15+OP.f]
         call    [k_rmsnorm]
+        cmp     dword [r15+OP.step], 0
+        je      .stored
+        lea     ebx, [r12+1]
+        imul    ebx, [r14+LY.ratio]
+        dec     ebx
+        sub     ebx, [d_pos]
+        AT      rdi, step
+        mov     rsi, [scr_base]
+        mov     ecx, [r15+OP.n]
+        rep     movsd
+.stored:
         mov     esi, r12d
         call    cell_done
         inc     r12d
         jmp     .cell
 .keep:                                  ; the tokens for the next cells
         mov     ecx, [r14+LY.ratio]
+        cmp     ecx, 1
+        je      .done
         mov     eax, [r15+OP.m]
         cmp     eax, [r15+OP.n]
         je      .short

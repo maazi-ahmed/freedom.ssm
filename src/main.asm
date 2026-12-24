@@ -74,6 +74,8 @@
         SOURCE  "nemochonk.asm"
         SOURCE  "hyper.asm"
         SOURCE  "deepseek4.asm"
+        SOURCE  "engram.asm"
+        SOURCE  "deepseek41.asm"
         SOURCE  "steer.asm"
         SOURCE  "gemma3n.asm"
         SOURCE  "mamba.asm"
@@ -94,6 +96,7 @@
         SOURCE  "meters.asm"
         SOURCE  "infill.asm"
         SOURCE  "keep.asm"
+        SOURCE  "batch.asm"
         SOURCE  "gpu.asm"
         SOURCE  "command.asm"
 
@@ -525,6 +528,8 @@ test_logits:
 .read:
         cmp     dword [opt_embed], 0
         jne     embed_test
+        cmp     dword [opt_seats_test], 0
+        jne     batch_test
         xor     r12d, r12d              ; tokens done
         xor     r13d, r13d              ; append after the first batch
 .batch:

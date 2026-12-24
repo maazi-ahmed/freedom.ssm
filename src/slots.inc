@@ -94,6 +94,8 @@
         SLOT    S_IDXC_NORM,    "indexer_compressor_norm"
         SLOT    S_TID2EID,      "ffn_gate_tid2eid"
         SLOT    S_EXP_BIAS_VL,  "exp_probs_b_vl"
+        SLOT    S_ENGRAM_KV,    "engram_kv"
+        SLOT    S_ENGRAM_GATE,  "engram_gate"
         SLOT    S_HC_NORM,      "hc_attn_norm"          ; five that belong together,
         SLOT    S_HC_DOWN,      "hc_attn_down"
         SLOT    S_HC_UP,        "hc_attn_up"

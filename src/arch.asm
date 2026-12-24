@@ -257,6 +257,7 @@ arch_table:
   ARCH "deepseek2",     F_ADJ | F_KEXPERT,              ACT_SILU,  GATE_SOFTMAX, su_deepseek2
   ARCH "xing4_0",       F_ADJ | F_KEXPERT,              ACT_SILU,  GATE_SOFTMAX, su_xing4
   ARCH "deepseek4",     F_ADJ | F_KEXPERT,              ACT_SILU,  GATE_SOFTPLUS, su_deepseek4
+  ARCH "deepseek41",    F_ADJ | F_KEXPERT,              ACT_SILU,  GATE_SOFTPLUS, su_deepseek41
   ARCH "mistral4",      F_ADJ | F_KEXPERT,              ACT_SILU,  GATE_SOFTMAX, su_mla
   ARCH "minicpm3",      0,                              ACT_SILU,  GATE_SOFTMAX, su_minicpm3
   ARCH "deepseek32",    F_ADJ | F_KEXPERT,              ACT_SILU,  GATE_SIGMOID, su_deepseek32

@@ -215,7 +215,7 @@ keep_walk:
         jmp     .next
 .same:                                  ; keys that are values, too: cells made of several tokens stand behind them
         cmp     [rbx+LY.maker], rbx
-        jne     .pool
+        jne     .next
         mov     ecx, [rbx+LY.ratio]
         test    ecx, ecx
         jz      .pool

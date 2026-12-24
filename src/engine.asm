@@ -131,7 +131,7 @@ engine_layout:                          ; rdi = address of the memory (0 to meas
         jne     .many
         cmp     dword [all_logits], 0
         jne     .many
-        mov     ecx, 1
+        mov     ecx, [logit_cols]
 .many:
         imul    rdi, rcx
         CARVE   rbx+BF.ptr
@@ -324,7 +324,7 @@ engine_layout:                          ; rdi = address of the memory (0 to meas
 .same:                                  ; keys that are values, too (of one head), and behind them cells made of
         cmp     [r15+LY.maker], r15     ;   several tokens each
         jne     .no_cells
-        mov     ecx, [r15+LY.ratio]
+        mov     ecx, [r15+LY.ratio]     ; (the keys for the index belong to the same layer)
         test    ecx, ecx
         jz      .no_cells
         mov     eax, [n_ctx]
@@ -339,7 +339,9 @@ engine_layout:                          ; rdi = address of the memory (0 to meas
         CARVE   r15+LY.kcache
         mov     rax, [r15+LY.kcache]
         mov     [r15+LY.vcache], rax
-        jmp     .pool
+        cmp     [r15+LY.maker], r15
+        je      .pool
+        jmp     .cached
 .round:                                 ; the distance between two such caches is a multiple of the cells
         mov     ecx, [r15+LY.kcell]
         shl     ecx, 6
@@ -414,6 +416,7 @@ engine_layout:                          ; rdi = address of the memory (0 to meas
         mov     rax, r12
         sub     rax, rbx
         mov     [kv_total], rax
+        mov     [kv_base], rbx
         mov     rax, r12
         sub     rax, r13
         RESTORE rbx, rbp, r12, r13, r14, r15

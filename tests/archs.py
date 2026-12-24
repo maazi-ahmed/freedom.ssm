@@ -91,7 +91,7 @@ def read_gguf(path):
 # ---- metadata of the tiny models (after llama.cpp, tests/test-llama-archs.cpp) ------
 
 MOE = set('''llama4 cohere2moe grok qwen2moe qwen3moe qwen3next qwen3vlmoe qwen35moe qwen4exp phimoe dbrx olmoe
-    arctic deepseek deepseek2 deepseek32 dots3note deepseek4 glm4moe glm-dsa exaone-moe bailingmoe bailingmoe2
+    arctic deepseek deepseek2 deepseek32 dots3note deepseek4 glm4moe glm-dsa exaone-moe bailingmoe bailingmoe2 deepseek41
     bailingmoe3 dots1 afmoe ernie4_5-moe hunyuan-moe hy_v3 hy_v4 gpt-oss lfm2moe smallthinker llada-moe grovemoe
     minimax-01 minimax-m2 minimax-m3 rnd1 mimo2 kimi-linear kimi-k3 glm5-next step35 mistral4 mellum laguna
     maple granitemoe inkling2 inkling2_loop minicpm5_moe flint muse-spark maion-coder bienenelfe1 kolibri1 ergo
@@ -111,6 +111,7 @@ def meta(arch, moe):
     if arch == 'gemma4': embd, heads, ff, layers = 128, 2, 192, 5
     if arch == 'gemma3n': embd, heads, ff, layers = 64, 1, 96, 22
     if arch == 'deepseek4': embd, heads, ff, layers = 512, 8, 1024, 4
+    if arch == 'deepseek41': embd, heads, ff, layers = 512, 8, 1024, 6
     if arch in ('step35', 'laguna'): embd = 160
     if arch in ('qwen3', 'muse-glimmer', 'afmoe', 'minicpm5_moe', 'maion-coder', 'beam', 'ricursive', 'limite'): heads = 4
     if arch == 'aion': heads, layers = 6, 4
@@ -118,7 +119,7 @@ def meta(arch, moe):
     if arch in ('nemotron_h', 'nemotron_h_moe', 'lfm3'): layers = 3
     if arch == 'smollm3' or arch == 'exaone4': layers = 5
     if arch in ('inkling2', 'inkling2_loop'): vocab, embd, heads, ff, layers = 130, 128, 4, 48, 6
-    kv_heads = {'qwen3': 1, 'muse-glimmer': 2, 'muse-spark': 2, 'afmoe': 2, 'deepseek4': 1, 'minicpm5_moe': 2, 'aion': 2, 'maion-coder': 2, 'bienenelfe1': 2,
+    kv_heads = {'qwen3': 1, 'muse-glimmer': 2, 'muse-spark': 2, 'afmoe': 2, 'deepseek4': 1, 'deepseek41': 1, 'minicpm5_moe': 2, 'aion': 2, 'maion-coder': 2, 'bienenelfe1': 2,
                 'kolibri1': 2, 'beam': 2, 'ricursive': 2, 'limite': 2}.get(arch, heads)
     head = 64 if arch == 'aion' else embd // heads * (2 if arch == 'minicpm5_moe' else 1)
     m = {'vocab_size': vocab, 'context_length': ctx, 'embedding_length': embd, 'features_length': embd,
@@ -162,12 +163,21 @@ def meta(arch, moe):
             m.update({'attention.head_count_kv': [1, 0], 'attention.latent_norm_rms_epsilon': 1e-6, 'expert_weights_scale': 1.0, 'expert_weights_norm': True,
                       'hyper_connection.count': 4, 'hyper_connection.epsilon': 1e-5, 'hyper_connection.magnitude': 2.0})
     if arch == 'xing4_0': m.update({'hyper_connection.count': 4, 'hyper_connection.sinkhorn_iterations': 20, 'hyper_connection.epsilon': 1e-6})
-    if arch == 'deepseek4':
+    if arch in ('deepseek4', 'deepseek41'):
         m.update({'attention.key_length': head, 'attention.value_length': head, 'rope.dimension_count': head // 2,
                   'attention.q_lora_rank': 64, 'attention.output_group_count': 8, 'attention.output_lora_rank': 32,
                   'attention.compress_ratios': [0, 0, 4, 128], 'attention.compress_rope_freq_base': 160000.0,
                   'hyper_connection.count': 4, 'hyper_connection.sinkhorn_iterations': 2, 'hyper_connection.epsilon': 1e-6,
                   'hash_layer_count': 0, 'swiglu_clamp_exp': 10.0, 'expert_weights_scale': 1.0, 'expert_weights_norm': True})
+    if arch == 'deepseek41':
+        m.update({'attention.compress_ratios': [0, 0, 2, 2, 1, 1], 'attention.kv_source_layers': [2, 4],
+                  'attention.indexer.source_layers': [2, 4, 5], 'attention.indexer.candidate_source_layer': 4,
+                  'attention.indexer.candidate_top_k_blocks': 4096, 'attention.indexer.candidate_block_size': 4,
+                  'ple.layers': [1, 3], 'ple.ngram_size': 3, 'ple.heads_per_ngram': 2, 'embedding_length_per_layer_input': 64,
+                  'ple.layer_multipliers': (U64, [76632096046245, 4839876093313, 35959672319349, 67716810739261, 51510806800915, 30921347202721]),
+                  'ple.head_offsets': (U64, [0, 101, 204, 311, 420, 533, 660, 791]),
+                  'ple.head_vocab_sizes': (U64, [101, 103, 107, 109, 113, 127, 131, 137]),
+                  'engram.pad_token_id': 2, 'engram.token_map': [i % 61 for i in range(vocab)]})
     if arch == 'minimax-m3': m['rope.dimension_count'] = 64
     if arch == 'gemma4':
         m.update({'embedding_length_per_layer_input': embd // 2, 'attention.shared_kv_layers': 0,
@@ -301,6 +311,10 @@ TESTS = {
     'deepseek4': ['', 'long', 'long attention.indexer.top_k=9 attention.sliding_window=9 expert_count=5 expert_used_count=3', 'attention.indexer.top_k=3 attention.compress_ratios=[0,4,128,4] attention.indexer.head_count=12',
                   'long rope.scaling.type=yarn rope.scaling.factor=4.0 rope.scaling.original_context_length=64 attention.compress_ratios=[128,0,4,128] swiglu_clamp_exp=[0.0,0.2,0.3,0.1] swiglu_clamp_shexp=[0.1,0.2,0.0,0.3]',
                   'attention.output_group_count=2 attention.output_lora_rank=48 hyper_connection.sinkhorn_iterations=5 expert_weights_scale=2.5 expert_weights_norm=false', 'hash_layer_count=2 expert_count=5 expert_used_count=3'],
+    'deepseek41': ['', 'attention.indexer.top_k=9 attention.indexer.head_count=32', 'attention.indexer.top_k=9 attention.indexer.candidate_top_k_blocks=4',
+                   'long attention.indexer.top_k=16 attention.indexer.candidate_source_layer=2 attention.compress_ratios=[2,2,2,2,2,2] attention.kv_source_layers=[0,2,4] attention.indexer.source_layers=[0,1,2,4,5] attention.indexer.candidate_top_k_blocks=7 attention.indexer.candidate_block_size=3 attention.sliding_window=9',
+                   'rope.scaling.type=yarn rope.scaling.factor=4.0 rope.scaling.original_context_length=64 attention.indexer.candidate_source_layer=-1 attention.indexer.top_k=5 swiglu_clamp_exp=0.2 expert_count=5 expert_used_count=3',
+                   'expert_used_count=1 no:ple.layers attention.output_group_count=4 attention.compress_ratios=[1,1,1,0,2,2] attention.kv_source_layers=[0,4] attention.indexer.source_layers=[0,1,4]'],
     'mistral4': ['', 'attention.temperature_scale=0.1 attention.temperature_length=16',
                  'rope.scaling.type=yarn rope.scaling.factor=4.0 rope.scaling.original_context_length=64 rope.scaling.yarn_log_multiplier=0.0707'],
     'qwen35': [v + TEXT_VL for v in ('', 'joined', '-output.weight', 'full_attention_interval=3 block_count=3 ssm.time_step_rank=4 ssm.state_size=64',
@@ -501,8 +515,11 @@ def make(args, arch, variant, path):
     for w in words:
         if w.startswith('-'): drops.append(w[1:])
         elif w.startswith('pool='): pass
+        elif w.startswith('no:'): del m[f'{arch}.{w[3:]}']
         elif '=' in w: k, v = w.split('=', 1); m[arch + '.' + k] = value(v)
         elif w in FILES: kind = w
+    for k, v in m.items():
+        if k.endswith('candidate_source_layer'): m[k] = struct.pack('<Ii', I32, v)
     n = m.get(arch + '.vocab_size_unpadded', m[arch + '.vocab_size'])
     m = {'general.architecture': arch, **m, 'tokenizer.ggml.model': 'test',
          'tokenizer.ggml.tokens': [f'tok_{i}' for i in range(n)], 'tokenizer.ggml.scores': [0.0] * n}
@@ -573,6 +590,13 @@ def one(args, arch, variant, number):
                 note = 'llama.cpp cannot make or load it: ' + ' '.join(str(e).split())[:160]
                 if args.cache: open(skip, 'w', encoding='utf-8').write(note)
                 return label, 'skip', note
+        if args.together:   # several texts in one batch, and each of them alone
+            if pool: return label, 'skip', 'no scores'
+            try: said = run([args.exe, '-m', path, '--ids', args.ids, '--seats-test', '5', '--kv', args.kv, '-b', str(args.batch),
+                             '-t', str(args.threads), '-c', '256'] + ['--rough-gelu'] * rough + args.more)
+            except RuntimeError as e: return label, 'FAIL', str(e)
+            d, top = map(float, re.search(r'largest difference (\S+) of (\S+)', said.decode()).groups())
+            return label, 'ok' if d < limit * top else 'FAIL', f'largest difference {d:.2e} of {top:.2f}'
         try: run([args.exe] + (['embed', '--pooling', pool[1]] if pool else []) + ['-m', path, '--ids', ids, '--dump', own, '--kv', args.kv, '-b', str(args.batch),
                   '-t', str(args.threads), '-c', '256'] + ['--rough-gelu'] * rough + args.more)
         except RuntimeError as e: return label, 'FAIL', str(e)
@@ -609,6 +633,7 @@ def main():
     p.add_argument('--kv', default='f32')
     p.add_argument('--threads', type=int, default=1)
     p.add_argument('--more', type=str.split, default=[])
+    p.add_argument('--together', action='store_true', help='does it matter whether other texts are in the same batch?')
     args = p.parse_args()
     end = '.exe' if os.name == 'nt' else ''
     args.tiny, args.ref, args.ref_embed = (os.path.join(args.tools, n + end) for n in ('tiny', 'ref_logits', 'ref_embed'))
