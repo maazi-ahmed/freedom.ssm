@@ -718,7 +718,8 @@ ACT_SOFTPLUS    equ 9                   ; and these only without
 ACT_EXP         equ 10
 ACT_GELU_ERF    equ 11                  ; ACT_GELU is an approximation of this one
 ACT_SITU        equ 12                  ; with a product: b tanh(x/b) sigmoid(x) * c tanh(y/c)
-ACTS            equ 13
+ACT_RELU2_SOFT  equ 13                  ; alone again: the square of relu(16 tanh(x/16))
+ACTS            equ 14
 
 %macro ACTROW 2
         dd      k_%1
@@ -741,6 +742,7 @@ section .mbss
 section .bss
         alignb  8
 act_kernels     resq 2*ACTS             ; the kernels: alone, and with a product (or 0)
+opt_rough       resd 1                  ; --rough-gelu
 section .text
 
 act_init:                               ; after cpu_detect
@@ -765,6 +767,8 @@ act_init:                               ; after cpu_detect
         mov     [act_kernels + ACT_EXP*16], rax
         mov     rax, [k_gelu_erf]
         mov     [act_kernels + ACT_GELU_ERF*16], rax
+        lea     rax, [act_relu2_soft]
+        mov     [act_kernels + ACT_RELU2_SOFT*16], rax
         lea     rax, [act_oai]
         mov     [act_kernels + ACT_OAI*16 + 8], rax
         lea     rax, [act_clamped]
@@ -773,8 +777,77 @@ act_init:                               ; after cpu_detect
         mov     [act_kernels + ACT_CLAMPED_IN*16 + 8], rax
         lea     rax, [act_situ]
         mov     [act_kernels + ACT_SITU*16 + 8], rax
+        cmp     dword [opt_rough], 0
+        je      .ret
+        lea     rax, [act_gelu_rough]
+        mov     [act_kernels + ACT_GELU*16], rax
+        mov     qword [act_kernels + ACT_GELU*16 + 8], 0
+.ret:
         ret
 
+act_gelu_rough:                         ; for exact comparisons with llama.cpp: its table knows only numbers of 16 bits
+        SAVE    rbx, rbp, r12
+        sub     rsp, 192
+        lea     rbp, [rsp+63]
+        and     rbp, -64
+        mov     rbx, rdi
+        mov     r12d, ecx
+.next:
+        movss   xmm0, [rbx]
+        ucomiss xmm0, [f_10]
+        jae     .known
+        xorps   xmm1, xmm1
+        subss   xmm1, xmm0
+        ucomiss xmm1, [f_10]
+        jae     .closed
+        vcvtps2ph xmm0, xmm0, 0
+        vcvtph2ps xmm0, xmm0
+        movss   [rbp], xmm0
+        call    .number
+        vcvtps2ph xmm0, xmm0, 0
+        vcvtph2ps xmm0, xmm0
+        jmp     .known
+.closed:
+        xorps   xmm0, xmm0
+.known:
+        movss   [rbx], xmm0
+        add     rbx, 4
+        dec     r12d
+        jnz     .next
+        add     rsp, 192
+        RESTORE rbx, rbp, r12
+        ret
+
+.number:                                ; x/2 (1 + tanh(sqrt(2/pi) x (1 + 0.044715 x x))), rounded to a float after every step
+        movss   xmm1, [f_gelu_a]
+        mulss   xmm1, xmm0
+        mulss   xmm1, xmm0
+        addss   xmm1, [f_one]
+        mulss   xmm0, [f_gelu_b]
+        mulss   xmm0, xmm1
+        cvtss2sd xmm0, xmm0
+        addsd   xmm0, xmm0
+        call    exp_d
+        movsd   xmm1, xmm0              ; tanh(y) = (e - 1) / (e + 1), e = exp(2 y)
+        subsd   xmm0, [m_one]
+        addsd   xmm1, [m_one]
+        divsd   xmm0, xmm1
+        cvtsd2ss xmm0, xmm0
+        addss   xmm0, [f_one]
+        movss   xmm1, [rbp]
+        mulss   xmm1, [f_half]
+        mulss   xmm0, xmm1
+        ret
+
+act_relu2_soft:
+        push    rdi
+        push    rcx
+        movss   xmm0, [f_16]
+        movss   xmm1, [f_16th]
+        call    [k_tanhs]
+        pop     rcx
+        pop     rdi
+        jmp     [k_relu2]
 act_oai:
         SAVE    rbx, rbp, r12
         mov     rbx, rdi
@@ -902,6 +975,11 @@ f_minus_inf:    dd 0xFF800000
 f_7:            dd 7.0
 f_minus_7:      dd -7.0
 f_oai_slope:    dd 1.702
+f_10:           dd 10.0
+f_16:           dd 16.0
+f_gelu_a:       dd 0.044715
+f_gelu_b:       dd 0.79788456080286535
+f_16th:         dd 0.0625
 section .text
 
 act_plain:                              ; rdi = act(rdi), ecx = n, r8 = row of act_kernels

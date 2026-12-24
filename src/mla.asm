@@ -247,6 +247,7 @@ attn_mla:                               ; esi = input, edx = result
         add     r13d, ebx
         GSLOT   S_KV_A, [rsp+4], r13d
         call    attn_gate_in
+        call    blocks_in
         HAS     S_Q_A, .direct
         mov     rax, [r15+S_Q_A+SL.w]
         mov     r13d, [rax+TN.ne1]
@@ -257,6 +258,13 @@ attn_mla:                               ; esi = input, edx = result
         mov     edx, r13d
         call    g_begin
         GSLOT   S_Q_B, [rsp], r12d
+        cmp     dword [r15+LY.block], 0
+        je      .queries
+        cmp     dword [r15+LY.follows], 0
+        jne     .queries
+        mov     ecx, [idx_heads]
+        imul    ecx, [idx_size]
+        GSLOT   S_IDX_QB, [idx_at], ecx
         jmp     .queries
 .direct:
         GSLOT   S_Q, [rsp], r12d

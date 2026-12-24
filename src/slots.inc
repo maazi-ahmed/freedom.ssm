@@ -78,6 +78,9 @@
         SLOT    S_IDX_K,        "indexer.k_proj"
         SLOT    S_IDX_Q_NORM,   "indexer.q_norm"
         SLOT    S_IDX_K_NORM,   "indexer.k_norm"
+        SLOT    S_IDX_KA,       "indexer.attn_k"
+        SLOT    S_IDX_QB,       "indexer.attn_q_b"
+        SLOT    S_IDX_PROJ,     "indexer.proj"
         SLOT    S_HC_NORM,      "hc_attn_norm"          ; five that belong together,
         SLOT    S_HC_DOWN,      "hc_attn_down"
         SLOT    S_HC_UP,        "hc_attn_up"
@@ -88,6 +91,13 @@
         SLOT    S_HCF_UP,       "hc_ffn_up"
         SLOT    S_HCF_SHARE,    "hc_ffn_inject"
         SLOT    S_HCF_BOTH,     "hc_ffn_down_inject"
+        SLOT    S_HC_A_READ,    "hc_attn_read"
+        SLOT    S_HC_A_MIX,     "hc_attn_mix"           ; two that belong together,
+        SLOT    S_HC_A_WRITE,   "hc_attn_write"
+        SLOT    S_HC_F_READ,    "hc_ffn_read"
+        SLOT    S_HC_F_MIX,     "hc_ffn_mix"            ;   and two more
+        SLOT    S_HC_F_WRITE,   "hc_ffn_write"
+        SLOT    S_HC_E_READ,    "hc_moe_read"
         SLOT    S_PLE_KEY,      "ple_key"
         SLOT    S_PLE_VALUE,    "ple_value"
         SLOT    S_PLE_NORM_K,   "ple_norm_key"
@@ -137,6 +147,7 @@
         SLOT    S_FFN_ALPHA,    "ffn_resid_alpha"
         SLOT    S_FFN_BETA,     "ffn_resid_beta"
         SLOT    S_LAT_NORM,     "ffn_pre_exp_norm"
+        SLOT    S_ROUTED_NORM,  "ffn_routed_norm"
         SLOT    S_EXP_NORM,     "ffn_post_exp_norm"
         SLOT    S_SH_NORM,      "ffn_post_shexp_norm"
         SLOT    S_ATTN_RESID,   "attn_resid_scale"
@@ -181,6 +192,7 @@
         SLOT    G_HC_NORM,      "output_hc_norm"
         SLOT    G_HC_DOWN,      "output_hc_down"
         SLOT    G_HC_UP,        "output_hc_up"
+        SLOT    G_HC_READ,      "hc_head_read"
         SLOT    G_MIX,          "output_res_query"
         SLOT    G_VALUE,        "value_embd"
 %endmacro
@@ -222,8 +234,9 @@ struc LY                        ; a layer
   .chunked      resd 1          ; 1 = the window does not slide, it jumps
   .ring         resd 1          ; positions its cache holds
   .kq           resd 1          ; scale of the scores
-  .block        resd 1          ; tokens of a block, 0 = the layer looks at all tokens
+  .block        resd 1          ; tokens of a block (1 = just tokens), 0 = the layer looks at all tokens
   .blocks       resd 1          ; blocks that a token may choose
+  .follows      resd 1          ;   1 = it takes the ones that the layer before has chosen
   .extent       resd 1          ;   and how many distances these are
   .phys         resd 1          ; its number in the model file, where layers run several times
 endstruc

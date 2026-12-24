@@ -93,6 +93,7 @@ rc_head         resq 1                  ; and the vector that the scores are mad
 rc_add          resq 1                  ; how the parts of a layer are added to its input,
 rc_ffn          resq 1                  ;   and its feed forward
 rc_more         resq 1                  ; or 0: more matrices with the input of attention,
+rc_gates        resq 1                  ;   what is done to the ecx gates of a dense network (B_G) first,
 rc_values       resq 1                  ;   what else is done to the values,
 rc_heads        resq 1                  ;   to the results of the heads,
 rc_scores       resq 1                  ;   and to the scores of the tokens
@@ -169,6 +170,7 @@ arch_table:
   ARCH "gemma2",        F_SQE | F_SWA,                  ACT_GELU,  GATE_SOFTMAX, su_gemma2
   ARCH "gemma3",        F_SQE | F_SWA,                  ACT_GELU,  GATE_SOFTMAX, su_gemma3
   ARCH "gemma4",        F_SQE | F_SWA | F_BAREV | F_MNORM, ACT_GELU, GATE_SOFTMAX, su_gemma4
+  ARCH "gemma3n",       F_SQE | F_SWA | F_BAREV,        ACT_GELU,  GATE_SOFTMAX, su_gemma3n
   ARCH "phi2",          F_LN | F_PAR,                   ACT_GELU,  GATE_SOFTMAX, 0
   ARCH "phi3",          F_SWA,                          ACT_SILU,  GATE_SOFTMAX, su_phi3
   ARCH "phimoe",        F_MNORM,                        ACT_SILU,  GATE_SOFTMAX, su_phi3
@@ -228,6 +230,8 @@ arch_table:
   ARCH "deepseek2",     F_ADJ | F_KEXPERT,              ACT_SILU,  GATE_SOFTMAX, su_deepseek2
   ARCH "mistral4",      F_ADJ | F_KEXPERT,              ACT_SILU,  GATE_SOFTMAX, su_mla
   ARCH "minicpm3",      0,                              ACT_SILU,  GATE_SOFTMAX, su_minicpm3
+  ARCH "deepseek32",    F_ADJ | F_KEXPERT,              ACT_SILU,  GATE_SIGMOID, su_deepseek32
+  ARCH "glm-dsa",       F_ADJ | F_KEXPERT,              ACT_SILU,  GATE_SIGMOID, su_glm_dsa
   ARCH "qwen35",        F_POSTFFN,                      ACT_SILU,  GATE_SOFTMAX, su_qwen35
   ARCH "qwen35moe",     F_POSTFFN | F_MNORM,            ACT_SILU,  GATE_SOFTMAX, su_qwen35
   ARCH "qwen3next",     F_POSTFFN | F_MNORM,            ACT_SILU,  GATE_SOFTMAX, su_qwen35
@@ -264,6 +268,7 @@ arch_table:
   ARCH "granitehybrid", F_ADJ | F_MNORM | F_KSCALE,     ACT_SILU,  GATE_SOFTMAX, su_granite_hybrid
   ARCH "nemotron_h",    F_NOROPE | F_KNORM | F_KSCALE,  ACT_RELU2, GATE_SIGMOID, su_nemotron_h
   ARCH "nemotron_h_moe", F_NOROPE | F_KNORM | F_KSCALE, ACT_RELU2, GATE_SIGMOID, su_nemotron_h
+  ARCH "nemochonk",     F_NOROPE | F_KEXPERT,           ACT_RELU2_SOFT, GATE_SIGMOID, su_nemochonk
   ARCH "lfm2",          F_SWA,                          ACT_SILU,  GATE_SOFTMAX, su_lfm2
   ARCH "lfm2moe",       F_MNORM | F_KGATE,              ACT_SILU,  GATE_SOFTMAX, su_lfm2
   ARCH "lfm3",          F_SWA,                          ACT_SILU,  GATE_SOFTMAX, su_lfm3

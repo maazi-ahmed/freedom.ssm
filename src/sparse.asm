@@ -5,6 +5,9 @@
 ; the keys of its tokens.  Every token has a few small queries, and those
 ; blocks that answer them best are the ones it looks at, besides the
 ; tokens after the last whole block.
+;
+; Or single tokens are chosen: then each has a small key of its own, and a
+; token also says how much each of its small queries counts.
 ; ======================================================================
 
 section .mbss
@@ -13,15 +16,42 @@ idx_ratios_kv   resq 1                  ; tokens of a block, for every layer
 idx_heads       resd 1                  ; small queries of a token,
 idx_size        resd 1                  ;   and their floats
 idx_top         resd 1                  ; tokens that the chosen blocks have together
+idx_at          resd 1                  ; where the small queries go; the key and the numbers that say how
+                                        ;   much the queries count stand behind them
+idx_runs        resd 1                  ; where the chosen places go
+idx_tokens      resd 1                  ; 1 = single tokens are chosen,
+idx_eps         resd 1                  ;   and the epsilon of the norms of small keys and queries
+        alignb  8
+idx_rope        resq 1                  ;   and how they rotate, 0 = not at all
+idx_query       resq 1                  ;   and what makes the small queries, 0 = they are there already
 
 section .text
+
+tokens_settings:
+        call    blocks_settings
+        mov     dword [idx_tokens], 1
+        ret
 
 blocks_settings:
         KEY_INT ".attention.indexer.head_count", idx_heads, 0
         KEY_INT ".attention.indexer.key_length", idx_size, 0
         KEY_INT ".attention.indexer.top_k",      idx_top, 0
         KEY_ENTRY ".attention.compress_ratios",  idx_ratios_kv
+        mov     dword [idx_at], REF(B_C, 0)
+        mov     dword [idx_runs], REF(B_R, 0)
         ret
+
+tokens_shape:                           ; r15 = a layer with caches
+        mov     dword [r15+LY.block], 0
+        mov     dword [r15+LY.follows], 0
+        mov     eax, [idx_top]
+        cmp     [n_ctx], eax
+        jbe     blocks_shape.ret        ; a token would choose all of them
+        test    eax, eax
+        jz      not_supported
+        mov     dword [r15+LY.block], 1
+        mov     [r15+LY.blocks], eax
+        jmp     blocks_shape.sizes
 
 blocks_shape:                           ; r15 = a layer with caches, r14d = its number
         mov     dword [r15+LY.block], 0
@@ -47,15 +77,8 @@ blocks_shape:                           ; r15 = a layer with caches, r14d = its 
         jz      not_supported
         mov     [r15+LY.block], ecx
         mov     [r15+LY.blocks], eax
+        call    .sizes
         mov     eax, [idx_size]
-        test    eax, eax
-        jz      not_supported
-        test    eax, 15
-        jnz     not_supported
-        mov     edx, [idx_heads]
-        dec     edx
-        cmp     edx, 255
-        ja      not_supported
         mov     rdx, [r15+LY.rope]
         test    rdx, rdx
         jz      .turned
@@ -66,30 +89,55 @@ blocks_shape:                           ; r15 = a layer with caches, r14d = its 
         mov     [r15+LY.state_bytes], rax
 .ret:
         ret
+.sizes:
+        mov     eax, [idx_size]
+        test    eax, eax
+        jz      not_supported
+        test    eax, 15
+        jnz     not_supported
+        mov     edx, [idx_heads]
+        dec     edx
+        cmp     edx, 255
+        ja      not_supported
+        ret
 
 ; ---- the plan ------------------------------------------------------------------
 
-; Small queries go to the beginning of B_C, the small key behind them.
-%macro IDX_KEY 1                        ; register = reference of the key
+%macro IDX_KEY 1                        ; register = reference of the small key
         mov     %1, [idx_heads]
         imul    %1, [idx_size]
-        add     %1, REF(B_C, 0)
+        add     %1, [idx_at]
 %endmacro
 
 blocks_in:                              ; two more matrices for the input of attention
         cmp     dword [r15+LY.block], 0
         je      .all
+        cmp     dword [r15+LY.follows], 0
+        jne     .all
+        cmp     dword [idx_tokens], 0
+        jne     .tokens
         mov     edx, [idx_heads]
         imul    edx, [idx_size]
         GSLOT   S_IDX_Q, REF(B_C, 0), edx
         IDX_KEY esi
         GSLOT   S_IDX_K, esi, [idx_size]
         ret
+.tokens:
+        IDX_KEY esi
+        GSLOT   S_IDX_KA, esi, [idx_size]
+        IDX_KEY esi
+        add     esi, [idx_size]
+        GSLOT   S_IDX_PROJ, esi, [idx_heads]
+        ret
 .all:
-        UNUSED S_IDX_Q, S_IDX_K, S_IDX_Q_NORM, S_IDX_K_NORM
+        UNUSED S_IDX_Q, S_IDX_K, S_IDX_Q_NORM, S_IDX_K_NORM, S_IDX_KA, S_IDX_QB, S_IDX_PROJ
         ret
 
 blocks_keep:                            ; what later tokens need
+        cmp     dword [r15+LY.follows], 0
+        jne     small_rope.ret
+        cmp     dword [idx_tokens], 0
+        jne     .tokens
         SAVE    rbx
         lea     rdi, [b_pool]
         call    wait_op
@@ -110,8 +158,51 @@ blocks_keep:                            ; what later tokens need
         mov     [rbx+OP.q], rax
         RESTORE rbx
         jmp     plan_keeps
+.tokens:
+        IDX_KEY edx
+        lea     rdi, [r15+S_IDX_K_NORM]
+        mov     esi, edx
+        mov     ecx, [idx_size]
+        xor     r8d, r8d
+        call    small_norm
+        IDX_KEY esi
+        mov     r8d, 1
+        call    small_rope
+        lea     rdi, [b_keep_keys]
+        call    wait_op
+        IDX_KEY ecx
+        mov     [rax+OP.from], ecx
+        mov     [rax+OP.p], r15
+        mov     ecx, [idx_size]
+        mov     [rax+OP.n], ecx
+        jmp     plan_keeps
+
+small_norm:                             ; LayerNorm: as for e_norm
+        xor     r9d, r9d
+        call    e_norm
+        mov     dword [rax+OP.i], 1
+        mov     ecx, [idx_eps]
+        mov     [rax+OP.f], ecx
+        ret
+
+small_rope:                             ; r8d small keys or queries at esi rotate, if they do so at all
+        cmp     qword [idx_rope], 0
+        je      .ret
+        lea     rdi, [c_rope]
+        xor     edx, edx
+        mov     ecx, [idx_size]
+        mov     r9d, ecx
+        call    col_op
+        mov     rcx, [idx_rope]
+        mov     [rax+OP.p], rcx
+.ret:
+        ret
 
 blocks_choose:                          ; and which blocks a token looks at
+        cmp     dword [r15+LY.follows], 0
+        jne     small_rope.ret
+        cmp     dword [idx_tokens], 0
+        jne     .tokens
         lea     rdi, [r15+S_IDX_Q_NORM]
         mov     esi, REF(B_C, 0)
         mov     edx, esi
@@ -132,15 +223,41 @@ blocks_choose:                          ; and which blocks a token looks at
         mov     rcx, [r15+LY.rope]
         mov     [rax+OP.p], rcx
 .turned:
+        xor     eax, eax
+        jmp     .choose
+.tokens:
+        cmp     qword [idx_query], 0
+        je      .asked
+        call    [idx_query]
+.asked:
+        mov     esi, [idx_at]
+        mov     r8d, [idx_heads]
+        call    small_rope
+        IDX_KEY esi                     ; how much the small queries count, / sqrt(their floats)
+        add     esi, [idx_size]
+        push    rsi
+        mov     eax, [idx_heads]
+        mov     ecx, eax
+        imul    eax, [idx_size]
+        cvtsi2ss xmm1, eax
+        sqrtss  xmm1, xmm1
+        movss   xmm0, [f_one]
+        divss   xmm0, xmm1
+        call    e_scale
+        pop     rax
+.choose:
+        push    rax
         lea     rdi, [c_choose]
-        mov     esi, REF(B_R, 0)
-        mov     edx, REF(B_C, 0)
+        mov     esi, [idx_runs]
+        mov     edx, [idx_at]
         mov     ecx, [idx_size]
         mov     r8d, [idx_heads]
         xor     r9d, r9d
         call    col_op
         mov     [rax+OP.p], r15
-        mov     esi, REF(B_R, 0)
+        pop     rcx
+        mov     [rax+OP.i], ecx
+        mov     esi, [idx_runs]
         mov     ecx, [r15+LY.blocks]
         lea     ecx, [rcx*2+4]          ; two numbers, and two for every run
         jmp     buf_use
@@ -251,9 +368,27 @@ b_pool:
         add     rax, [r14+LY.state]
         ret
 
+; The same for single tokens: their keys are ready
+b_keep_keys:
+        xor     ebx, ebx
+.token:
+        AT      rsi, from
+        mov     ecx, [r15+OP.n]
+        mov     edi, [d_pos]
+        add     edi, ebx
+        imul    rdi, rcx
+        shl     rdi, 2
+        mov     rax, [r15+OP.p]
+        add     rdi, [rax+LY.pool]
+        rep     movsd
+        inc     ebx
+        cmp     ebx, [d_cols]
+        jb      .token
+        ret
+
 ; Which positions a token looks at, for job_attention: a = the number of runs, the positions in all
 ; of them, then for each run where it begins and how long it is.
-; b = small queries (m of n floats), p = the layer
+; b = small queries (m of n floats), p = the layer, i = how much every query counts, 0 = all the same
 c_choose:
         AT      r12, to
         AT      r13, from
@@ -274,8 +409,16 @@ c_choose:
         ret
 .choose:
         push    rbx
-        push    rdx                     ; [rsp+16] tokens after the blocks
-        mov     ebx, eax
+        push    rdx                     ; [rsp+24] tokens after the blocks
+        push    rax
+        mov     eax, [r15+OP.i]
+        test    eax, eax
+        jz      .all_count
+        call    ref_at
+.all_count:
+        pop     rbx
+        push    rax                     ; [rsp+16] how much the queries count
+        mov     eax, ebx
         add     eax, 15
         and     eax, -16
         lea     rcx, [r14+rax*4]
@@ -285,7 +428,7 @@ c_choose:
         mov     ecx, eax
         xor     eax, eax
         rep     stosd
-.query:                                 ; score of a block = sum of its positive answers
+.query:                                 ; score of a block (or token) = sum of its positive answers
         mov     rdi, r13
         mov     rsi, [rbp+LY.pool]
         mov     edx, ebx
@@ -298,11 +441,35 @@ c_choose:
         mov     rdi, r14
         mov     rsi, [rsp+8]
         mov     ecx, ebx
+        mov     rax, [rsp+16]
+        test    rax, rax
+        jnz     .times
         call    [k_addto]
+        jmp     .counted
+.times:
+        movss   xmm0, [rax]
+        add     rax, 4
+        mov     [rsp+16], rax
+        call    [k_axpy]
+.counted:
         mov     eax, [r15+OP.n]
         lea     r13, [r13+rax*4]
         dec     dword [rsp]
         jnz     .query
+        cmp     qword [rsp+16], 0
+        je      .comparable
+        xor     ecx, ecx                ; numbers less than 0 are compared as integers too
+.negative:
+        mov     edx, [r14+rcx*4]
+        mov     eax, edx
+        sar     eax, 31
+        and     eax, 0x7FFFFFFF
+        xor     eax, edx
+        mov     [r14+rcx*4], eax
+        inc     ecx
+        cmp     ecx, ebx
+        jb      .negative
+.comparable:
         mov     rsi, r14
         mov     rdi, [rsp+8]
         mov     ecx, ebx
@@ -348,7 +515,7 @@ c_choose:
         inc     ecx
         cmp     ecx, ebx
         jb      .block
-        mov     edx, [rsp+16]
+        mov     edx, [rsp+24]
         test    edx, edx
         jz      .no_rest
         cmp     ecx, r10d
@@ -369,12 +536,11 @@ c_choose:
         sub     rax, r12
         shr     eax, 3
         mov     [r12], eax
-        add     rsp, 24
+        add     rsp, 32
         pop     rbx
         ret
 
-; The number that is the edx-th largest (1 = the largest) of esi numbers at rdi -> eax.  They are
-; compared as integers, which is right for floats that are not negative; their order changes.
+; The number that is the edx-th largest (1 = the largest) of esi integers at rdi -> eax; their order changes
 nth_largest:
         dec     edx
         xor     r8d, r8d                ; it is between r8

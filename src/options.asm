@@ -147,6 +147,7 @@ option_table:
         OPT     OK_TEXT,  opt_ids,         "--ids"
         OPT     OK_TEXT,  opt_dump,        "--dump"
         OPT     OK_TEXT,  opt_choose,      "--sample-test"
+        OPT     OK_FLAG,  opt_rough,       "--rough-gelu"
         OPT     OK_FLAG,  opt_version,     "--version"
         OPT     OK_FLAG,  opt_help,        "-h", "--help", "--usage"
         ; what llama.cpp needs for graphics cards and the like

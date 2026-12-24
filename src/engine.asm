@@ -215,7 +215,7 @@ engine_layout:                          ; rdi = address of the memory (0 to meas
 .ropes_done:
 
         ; Scratch per thread: ROW_GROUP rows unpacked (as floats at most) and
-        ; their records; or one score for every position, or for every expert
+        ; their records; or two numbers for every position, or one for every expert
         mov     edi, ebx
         shl     rdi, 2
         imul    rdi, rdi, ROW_GROUP
@@ -235,7 +235,7 @@ engine_layout:                          ; rdi = address of the memory (0 to meas
         imul    rax, rax, PANEL_MAX
         add     rdi, rax
         mov     eax, [n_ctx]
-        lea     rax, [rax*4+256]
+        lea     rax, [rax*8+256]
         cmp     rax, rdi
         cmova   rdi, rax
         mov     eax, [moe_experts]
@@ -286,6 +286,8 @@ engine_layout:                          ; rdi = address of the memory (0 to meas
         mov     ecx, [r15+LY.block]
         test    ecx, ecx
         jz      .cached
+        cmp     dword [r15+LY.follows], 0
+        jne     .cached
         mov     eax, [n_ctx]            ; and the keys of whole blocks
         xor     edx, edx
         div     ecx

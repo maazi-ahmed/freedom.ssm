@@ -621,6 +621,38 @@ tn_pad:
 .ret:
         ret
 
+; rdi = slot of a tensor with several matrices -> rax = a slot with edx of them, one below the other; esi = the first
+slot_part:
+        SAVE    rbx, r12, r13
+        mov     rbx, [rdi+SL.w]
+        test    rbx, rbx
+        jz      slot_missing
+        mov     r12d, esi
+        mov     r13d, edx
+        mov     dword [rbx+TN.used], 1
+        mov     edi, SL_size + TN_size
+        call    mem_alloc
+        lea     rdi, [rax+SL_size]
+        mov     [rax+SL.w], rdi
+        mov     rsi, rbx
+        mov     ecx, TN_size / 8
+        rep     movsq
+        lea     rdi, [rax+SL_size]
+        lea     ecx, [r12+r13]
+        cmp     rcx, [rbx+TN.ne2]
+        ja      tn_check.size
+        mov     rcx, [rbx+TN.ne1]
+        imul    rcx, [rbx+TN.rowb]      ; bytes of a matrix
+        imul    r12, rcx
+        add     [rdi+TN.data], r12
+        imul    rcx, r13
+        mov     [rdi+TN.bytes], rcx
+        imul    r13, [rbx+TN.ne1]
+        mov     [rdi+TN.ne1], r13
+        mov     qword [rdi+TN.ne2], 1
+        RESTORE rbx, r12, r13
+        ret
+
 ; Adds a matrix.  rdi = slot, esi = where the result goes, edx = rows
 g_slot:
         SAVE    rbx, r12, r13
@@ -956,7 +988,7 @@ attn_core:
         mov     dword [rbx+OP.from], REF(B_Q, 0)
         mov     [rbx+OP.p], r15
         xor     eax, eax
-        mov     ecx, REF(B_R, 0)
+        mov     ecx, [idx_runs]
         cmp     [r15+LY.block], eax
         cmovne  eax, ecx
         mov     [rbx+OP.i], eax
@@ -1585,6 +1617,11 @@ ffn_dense:
         lea     esi, [rbx+REF(B_G, 0)]
         GSLOT   S_UP, esi, r12d
         call    g_run
+        cmp     qword [rc_gates], 0
+        je      .gates_ready
+        mov     ecx, r12d
+        call    [rc_gates]
+.gates_ready:
         mov     edi, [rc_act]
         mov     esi, REF(B_G, 0)
         lea     edx, [rbx+REF(B_G, 0)]
@@ -1771,12 +1808,20 @@ moe_std:
         mov     edx, [hp_embd]
         call    g_begin
         GSLOT   S_ROUTER, REF(B_R, 0), r12d
+        call    .latent
         call    g_run
         call    .route
         mov     esi, ebx
         mov     edx, [hp_embd]
         call    g_begin
         call    .shared_in
+        cmp     qword [r15+S_LAT_DOWN+SL.w], 0
+        je      .same_vector
+        call    g_run
+        mov     ebx, REF(B_Q, 0)
+        mov     r13d, REF(B_A, 0)
+        jmp     .no_norm
+.same_vector:
         call    .kinds
         call    g_run
         jmp     .experts
@@ -1786,17 +1831,14 @@ moe_std:
         call    g_begin
         GSLOT   S_ROUTER, REF(B_R, 0), r12d
         call    .shared_in
-        mov     rax, [r15+S_LAT_DOWN+SL.w]
-        test    rax, rax
-        jnz     .smaller
+        cmp     qword [r15+S_LAT_DOWN+SL.w], 0
+        jne     .smaller
         call    .kinds
         call    g_run
         call    .route
         jmp     .experts
-.smaller:                               ; the experts work with a smaller vector
-        mov     eax, [rax+TN.ne1]
-        mov     [moe_n], eax
-        GSLOT   S_LAT_DOWN, REF(B_Q, 0), eax
+.smaller:
+        call    .latent
         call    g_run
         call    .route
         mov     ebx, REF(B_Q, 0)
@@ -1815,6 +1857,9 @@ moe_std:
         mov     ebx, REF(B_H, 0)
 .vector_known:
         call    moe_op
+        HAS     S_ROUTED_NORM, .routed_normed
+        NORM    S_ROUTED_NORM, r13d, r13d, [moe_n]
+.routed_normed:
         cmp     qword [r15+S_LAT_DOWN+SL.w], 0
         je      .full
         mov     esi, r13d
@@ -1886,6 +1931,14 @@ moe_std:
 .bad:
         DIE     "the experts of this model are not described completely"
 
+.latent:                                ; the experts may work with a smaller vector
+        mov     rax, [r15+S_LAT_DOWN+SL.w]
+        test    rax, rax
+        jz      .no_shared
+        mov     eax, [rax+TN.ne1]
+        mov     [moe_n], eax
+        GSLOT   S_LAT_DOWN, REF(B_Q, 0), eax
+        ret
 .shared_in:                             ; gate and up of the shared network
         HAS     S_DOWN_SH, .no_shared
         mov     rax, [r15+S_DOWN_SH+SL.w]

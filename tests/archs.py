@@ -95,7 +95,7 @@ MOE = set('''llama4 cohere2moe grok qwen2moe qwen3moe qwen3next qwen3vlmoe qwen3
     bailingmoe3 dots1 afmoe ernie4_5-moe hunyuan-moe hy_v3 hy_v4 gpt-oss lfm2moe smallthinker llada-moe grovemoe
     minimax-01 minimax-m2 minimax-m3 rnd1 mimo2 kimi-linear kimi-k3 glm5-next step35 mistral4 mellum laguna
     maple granitemoe inkling2 inkling2_loop minicpm5_moe flint muse-spark maion-coder bienenelfe1 kolibri1 ergo
-    beam'''.split())
+    beam nemochonk'''.split())
 MLA = set('deepseek2 deepseek32 glm-dsa dots3note kimi-linear bailingmoe3 kimi-k3 glm5-next mistral4 hy_v4'.split())
 HYBRID = set('plamo2 jamba nemotron_h nemotron_h_moe granitehybrid lfm2 lfm2moe lfm3 kimi-linear bailingmoe3 kimi-k3'.split())
 SWA_LIST = set('''cohere2moe mimo2 step35 spark2_5 muse-glimmer muse-spark granite_swa dots3note maple flint
@@ -146,6 +146,9 @@ def meta(arch, moe):
                   'ple.head_offsets': (U64, [0, 31, 60, 97]), 'ple.head_vocab_sizes': (U64, [31, 29, 37, 23]),
                   'ple.eos_token_id': 5, 'embedding_length_per_layer_input': embd // 4})
     if arch in ('nemotron_h', 'nemotron_h_moe'): m['feed_forward_length'] = [0, 0, ff]
+    if arch == 'nemochonk':
+        m.update({'attention.head_count_kv': [0, 1], 'feed_forward_length': [ff, 0], 'ssm.inner_size': heads * 64, 'hyper_connection.count': 3,
+                  'router_bias_space': 'logit', 'moe_latent_size': embd // 2})
     if arch in HYBRID:
         m['attention.head_count'] = m['attention.head_count_kv'] = [0 if i == 1 else heads for i in range(layers)]
     if arch in MLA:
@@ -197,6 +200,7 @@ def meta(arch, moe):
         if arch in ('bienenelfe1', 'kolibri1'): m['expert_weights_norm'] = False
         if arch in ('ergo', 'beam'): m.update({'expert_weights_scale': 2.5, 'expert_weights_norm': True})
         if arch == 'maion-coder': m['expert_feed_forward_length'] = [ff, ff // 2, ff, ff]
+        if arch == 'nemochonk': m.update({'expert_feed_forward_length': [0, ff], 'expert_weights_scale': 3.16, 'expert_weights_norm': True})
         if arch == 'beam': m.update({'expert_count': 8, 'expert_group_count': 4, 'expert_group_used_count': 2})
         if arch == 'grovemoe': m['expert_group_scale'] = 0.05
         if arch == 'minicpm5_moe': m.update({'expert_weights_scale': 3.66, 'expert_weights_norm': True})
@@ -210,7 +214,7 @@ def meta(arch, moe):
 # a scale for each of its rows, "ones" a single one, "experts" one for every expert.
 PLAIN = ['', '-bias', '-output.weight -rope']
 # some graphs of llama.cpp forget a bias that their files never have
-GELU = set('phi2 gpt2 starcoder starcoder2 codeshell falcon bloom mpt gemma4'.split())  # they use a rough table
+GELU = set('phi2 gpt2 starcoder starcoder2 codeshell falcon bloom mpt gemma4 gemma3n'.split())  # llama.cpp uses a rough table (--rough-gelu)
 ONLY_PLAIN = ['-bias', '-bias -output.weight -rope']
 NO_QKV = ' -attn_q.bias -attn_k.bias -attn_v.bias'
 TEXT_VL = ' rope.dimension_sections=[24,20,20,0] rope.freq_base=5000000.0'  # the last pairs do not turn in llama.cpp
@@ -259,7 +263,12 @@ TESTS = {
     'qwen35moe': [TEXT_VL, TEXT_VL + ' joined', TEXT_VL + ' turned grouped expert_count=5 expert_used_count=3', TEXT_VL + ' turned partly -output.weight joined experts'], 'qwen3next': ['-ssm_in', '-attn_qkv -attn_gate', '-ssm_in ssm.time_step_rank=8 ssm.state_size=32'],
     'gemma4': ['', 'final_logit_softcapping=30.0 scales', '-attn_v', 'moe expert_count=5 expert_used_count=3 scales',
                'block_count=10 attention.shared_kv_layers=5 attention.sliding_window_pattern=[true,true,true,true,false,true,true,true,true,false]',
-               'embedding_length_per_layer_input=0 attention.key_length_swa=32 attention.value_length_swa=32 rope.dimension_count_swa=32'], 'gemma3n': [''],
+               'embedding_length_per_layer_input=0 attention.key_length_swa=32 attention.value_length_swa=32 rope.dimension_count_swa=32'], 'gemma3n': [v + NO_QKV for v in ('', 'block_count=3', 'rope.freq_base=1000000.0 block_count=5', 'attention.sliding_window=9 attention.head_count=2 attention.head_count_kv=1 block_count=5',
+                                    'attention.sliding_window=9 attention.head_count=2 attention.head_count_kv=1 block_count=23', 'block_count=11 -output.weight')],
+    'deepseek32': ['', 'attention.indexer.top_k=16', 'attention.indexer.head_count=24 attention.indexer.key_length=64 attention.indexer.top_k=5 expert_count=5 expert_used_count=3',
+                   'attention.indexer.top_k=16 attention.head_count=2 rope.scaling.type=yarn rope.scaling.factor=4.0 rope.scaling.original_context_length=64 rope.scaling.yarn_log_multiplier=0.1'],
+    'glm-dsa': ['', 'attention.indexer.top_k=16', 'context_length=1048576 block_count=8 attention.indexer.head_count=32 attention.indexer.top_k=16',
+                'attention.indexer.top_k=7 block_count=4 attention.indexer.types=[1,0,1,0]'],
     'inkling2': ['', 'attention.head_count_kv=2 expert_count=5 expert_used_count=3', 'attention.sliding_window_pattern=[false,true,true,true,true,false] attn_res.block_size=3 attention.relative_length=4',
                  'attention.relative_extent=300 attention.sliding_window=9 shortconv.l_cache=2', 'expert_count=5 expert_used_count=3 experts', 'block_count=1 attention.sliding_window_pattern=[false] attn_res.block_size=1', '-exp_probs_b'],
     'inkling2_loop': ['', 'loop.count=3 attention.head_count_kv=1 attn_res.block_size=1', 'loop.start=1 loop.end=5 loop.count=3 attn_res.block_size=1 attention.sliding_window_pattern=[true,true,false,true,false,true]',
@@ -292,6 +301,9 @@ TESTS = {
     'limite': ['', 'attention.head_count_kv=1 -attn_gate final_logit_sigmoid_capping=[0.0,0.0,0.0]', 'attention.head_count_kv=4 -attn_xsa_alpha -attn_ve_gate attention.sliding_window=9',
                'mudd.tap_count=4 mudd.tap_indices=[-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,0,1,2,3]', 'mudd.tap_count=1 mudd.tap_indices=[-1,1,0,2]', '-attn_xsa_alpha mudd.tap_count=0'],
     'muse-spark': ['', 'expert_count=5 expert_used_count=3 expert_weights_scale=1.5 logit_scale=0.5 post_norm_epsilon=0.1', 'attention.sliding_window=9 attention.sliding_window_pattern=[1,1] attention.head_count_kv=1'],
+    'nemochonk': ['', 'attention.indexer.top_k=16', 'attention.indexer.top_k=5 attention.indexer.head_count=24 attention.indexer.key_length=48 router_bias_space=score expert_count=5 expert_used_count=3',
+                  'block_count=4 attention.head_count=4 attention.head_count_kv=[0,1,1,0] feed_forward_length=[0,384,0,256] expert_feed_forward_length=[0,0,192,0] attention.indexer.top_k=40 '
+                  'ssm.decay_min=-0.5 ssm.time_step_rank=3 ssm.group_count=3 ssm.inner_size=192 expert_count=5 expert_used_count=3'],
     'nemotron_h_moe': ['moe expert_count=5 expert_used_count=3', 'moe expert_count=5 expert_used_count=3 moe_latent_size=64 expert_weights_norm=true expert_weights_scale=2.5'], 'plamo2': [''],
 }
 FILES = {'q4_0': 2, 'q4_1': 3, 'q8_0': 7, 'q5_0': 8, 'q5_1': 9, 'q2_k': 10, 'q3_k_m': 12, 'q4_k_m': 15, 'q5_k_m': 17,
@@ -407,6 +419,10 @@ def one(args, arch, variant, number):
         key = '|'.join([arch, variant, str(args.count)] + [str(os.path.getmtime(t)) for t in (args.tiny, args.ref)])
         path = os.path.join(args.cache, f'{arch}-{hashlib.md5(key.encode()).hexdigest()[:12]}.gguf')
     ref, own, skip = path + '.ref', path + f'.own{os.getpid()}', path + '.skip'
+    # the table is for numbers of 16 bits: one in some hundred falls to the other side of a step, in llama.cpp with
+    # another batch size as well, and 22 layers make much of it
+    rough = arch in GELU or '=gelu' in variant
+    limit = args.limit * (200 if arch == 'gemma3n' and not re.search(r'block_count=\d\b', variant) else 10 if rough else 1)
     try:
         if args.cache and os.path.exists(skip): return label, 'skip', open(skip, encoding='utf-8').read()
         if not (args.cache and os.path.exists(ref)):
@@ -419,7 +435,7 @@ def one(args, arch, variant, number):
                 if args.cache: open(skip, 'w', encoding='utf-8').write(note)
                 return label, 'skip', note
         try: run([args.exe, '-m', path, '--ids', args.ids, '--dump', own, '--kv', args.kv, '-b', str(args.batch),
-                  '-t', str(args.threads), '-c', '256'] + args.more)
+                  '-t', str(args.threads), '-c', '256'] + ['--rough-gelu'] * rough + args.more)
         except RuntimeError as e: return label, 'FAIL', str(e)
         a, b = floats(ref), floats(own)
         if len(a) != len(b): return label, 'FAIL', f'{len(b)} scores instead of {len(a)}'
@@ -428,7 +444,6 @@ def one(args, arch, variant, number):
         d = abs(a[worst] - b[worst])
         n = len(a) // args.count
         note = f'largest difference {d:.2e} of {top:.2f}, token {worst // n}'
-        limit = args.limit * (20 if arch in GELU or '=gelu' in variant else 1)
         return label, 'ok' if d < limit * top else 'FAIL', note
     finally:
         if not args.keep:

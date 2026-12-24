@@ -162,6 +162,23 @@ layer_gemma4:
         cmp     dword [rc_pl], 0
         je      .no_input
         mov     esi, REF(B_X, 0)
+        call    second_input
+        mov     esi, REF(B_X, 0)
+        mov     edx, REF(B_T, 0)
+        mov     ecx, [hp_embd]
+        call    e_add
+.no_input:
+        mov     rdi, [r15+S_LAYER_SCALE+SL.w]
+        test    rdi, rdi
+        jz      second_input.ret
+        mov     esi, 1
+        call    vec_data
+        movss   xmm0, [rax]
+        mov     esi, REF(B_X, 0)
+        mov     ecx, [hp_embd]
+        jmp     e_scale
+
+second_input:                           ; B_T = what the layer makes of its second input; esi = the vector that decides
         mov     edx, [hp_embd]
         call    g_begin
         GSLOT   S_INP_GATE, REF(B_G, 0), [rc_pl]
@@ -182,19 +199,5 @@ layer_gemma4:
         GSLOT   S_PROJ, REF(B_T, 0), [hp_embd]
         call    g_run
         NORM    S_POST_NORM, REF(B_T, 0), REF(B_T, 0), [hp_embd]
-        mov     esi, REF(B_X, 0)
-        mov     edx, REF(B_T, 0)
-        mov     ecx, [hp_embd]
-        call    e_add
-.no_input:
-        mov     rdi, [r15+S_LAYER_SCALE+SL.w]
-        test    rdi, rdi
-        jz      .ret
-        mov     esi, 1
-        call    vec_data
-        movss   xmm0, [rax]
-        mov     esi, REF(B_X, 0)
-        mov     ecx, [hp_embd]
-        jmp     e_scale
 .ret:
         ret
