@@ -123,6 +123,7 @@ op_first        resq 1                  ; for every operation of the plan: numbe
                                         ;   (dd), -1 = it has to be done here
 layer_ops       resq LAYERS_MAX + 2     ; where layers begin in the plan
 old_plan        resq 1
+plan_after      resd 1                  ; buffers that are read when the plan is done (a worker sends them on)
 part_list       resq 1                  ; pieces: see GP2
 part_n          resd 1
 
@@ -721,6 +722,7 @@ struc GQ                                ; a kind of weights
   .pack         resd 1                  ; how a row goes over, 0 = as it is
   .block        resd 1                  ; weights and bytes there
   .bytes        resd 1
+  .tables       resd 1                  ; 1 = it needs the tables of grids.asm
 endstruc
 
 gpu_type:                               ; rdi = TN -> rdx = GQ, 0 = programs cannot read it
@@ -854,6 +856,13 @@ g2_matrix:
         call    go_buf
         xor     esi, esi
         call    go_buf
+        xor     edx, edx                ; weights that are entries of tables need those
+        cmp     dword [r14+GQ.tables], 0
+        je      .no_tables
+        lea     rdx, [grid_2xxs]
+.no_tables:
+        mov     esi, GRID_WORDS
+        call    go_floats
         NUM     [r12+TN.ne1]
         mov     rdi, r12
         mov     rdx, r14
@@ -1051,7 +1060,7 @@ g2_heads_matrix:
         mov     [rbx+GO.j3+20], eax
         mov     eax, [r15+OP.m]
         mov     [rbx+GO.z], eax
-        lea     rdx, [rbx+GO.push+4*8]
+        lea     rdx, [rbx+GO.push+5*8]
         mov     rcx, [r15+OP.p]
         mov     eax, [rdx+4]
         imul    eax, [rcx+TN.ne1]
@@ -1457,7 +1466,7 @@ g2_moe:
         mov     eax, [r15+OP.m]
         mov     [rbx+GO.z], eax
         mov     dword [rbx+3*GY_size+GO.sym+GY.kind], SY_CHOICE
-        lea     r8, [rbx+GO.push+4*8]
+        lea     r8, [rbx+GO.push+5*8]
         call    choice_map
         mov     [r8+10*4], eax
         call    choice_tiles
@@ -1612,22 +1621,29 @@ g2_table:                               ; an operation, and who finds the progra
         dd      b_conv, g2_conv, b_delta, g2_delta, b_scan, g2_scan, b_scan1, g2_scan1
         dd      0
 gpu_types:
-        dd      T_F32, part_f32, 2, 0, 1, 4
-        dd      T_F16, part_f16, 2, 0, 2, 4
-        dd      T_BF16, part_bf16, 2, 0, 2, 4
-        dd      T_Q4_K, part_q4_k, 6, 0, 256, 144
-        dd      T_Q5_K, part_q5_k, 6, 0, 256, 176
-        dd      T_IQ4_XS, part_iq4_xs, 6, 0, 256, 136
-        dd      T_Q6_K, part_q6_k, 6, pack_blocks, 256, 212
-        dd      T_Q3_K, part_q3_k, 6, pack_blocks, 256, 112
-        dd      T_Q2_K, part_q2_k, 6, 0, 256, 84
-        dd      T_Q8_0, part_q8_0, 6, pack_pairs, 64, 68
-        dd      T_Q5_0, part_q5_0, 6, pack_pairs, 64, 44
-        dd      T_Q4_0, part_q4_0, 6, pack_pairs, 64, 36
-        dd      T_IQ4_NL, part_iq4_nl, 6, pack_pairs, 64, 36
-        dd      T_Q4_1, part_q4_1, 6, pack_pairs, 64, 40
-        dd      T_Q5_1, part_q5_1, 6, pack_pairs, 64, 48
-        dd      T_MXFP4, part_mxfp4, 6, pack_exponents, 64, 36
+        dd      T_F32, part_f32, 2, 0, 1, 4, 0
+        dd      T_F16, part_f16, 2, 0, 2, 4, 0
+        dd      T_BF16, part_bf16, 2, 0, 2, 4, 0
+        dd      T_Q4_K, part_q4_k, 6, 0, 256, 144, 0
+        dd      T_Q5_K, part_q5_k, 6, 0, 256, 176, 0
+        dd      T_IQ4_XS, part_iq4_xs, 6, 0, 256, 136, 0
+        dd      T_Q6_K, part_q6_k, 6, pack_blocks, 256, 212, 0
+        dd      T_Q3_K, part_q3_k, 6, pack_blocks, 256, 112, 0
+        dd      T_Q2_K, part_q2_k, 6, 0, 256, 84, 0
+        dd      T_Q8_0, part_q8_0, 6, pack_pairs, 64, 68, 0
+        dd      T_Q5_0, part_q5_0, 6, pack_pairs, 64, 44, 0
+        dd      T_Q4_0, part_q4_0, 6, pack_pairs, 64, 36, 0
+        dd      T_IQ4_NL, part_iq4_nl, 6, pack_pairs, 64, 36, 0
+        dd      T_Q4_1, part_q4_1, 6, pack_pairs, 64, 40, 0
+        dd      T_Q5_1, part_q5_1, 6, pack_pairs, 64, 48, 0
+        dd      T_MXFP4, part_mxfp4, 6, pack_exponents, 64, 36, 0
+        dd      T_IQ2_XXS, part_iq2_xxs, 6, pack_shift, 256, 68, 1
+        dd      T_IQ2_XS, part_iq2_xs, 6, pack_shift, 256, 76, 1
+        dd      T_IQ2_S, part_iq2_s, 6, pack_shift, 256, 84, 1
+        dd      T_IQ3_XXS, part_iq3_xxs, 6, pack_shift, 256, 100, 1
+        dd      T_IQ3_S, part_iq3_s, 6, pack_shift, 256, 112, 1
+        dd      T_IQ1_S, part_iq1_s, 6, pack_shift, 256, 52, 1
+        dd      T_IQ1_M, part_iq1_m, 6, 0, 256, 56, 1
         dd      0, 0
 section CODE
 

@@ -1255,6 +1255,23 @@ pack_blocks:                            ; blocks that get two more bytes
         RESTORE rbx
         ret
 
+pack_shift:                             ; blocks that begin with 16 bits of d: two empty bytes behind them
+        SAVE    rbx
+        mov     ebx, [rdx+TN.ne0]
+        mov     r9d, [r8+GQ.bytes]
+        sub     r9d, 4
+.next:
+        movzx   eax, word [rsi]
+        mov     [rdi], eax
+        add     rsi, 2
+        add     rdi, 4
+        mov     ecx, r9d
+        rep     movsb
+        sub     ebx, 256
+        ja      .next
+        RESTORE rbx
+        ret
+
 pack_pairs:                             ; pairs of blocks of 32: what stands before their weights comes first
         SAVE    rbx, r12
         mov     ebx, [rdx+TN.ne0]
@@ -1981,7 +1998,7 @@ gpu_cut:
         add     rdx, OP_size
         jmp     .piece
 .ret:                                   ; other buffers that were changed there and are read later on
-        xor     r8d, r8d
+        mov     r8d, [plan_after]
 .back:
         sub     rdx, OP_size
         cmp     rdx, [plan_base]

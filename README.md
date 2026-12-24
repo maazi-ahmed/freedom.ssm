@@ -112,6 +112,8 @@ The thoughts of models that think are in `reasoning_content`, apart from the ans
 
 On Windows and Linux the layers of many models can be calculated by graphics processors, through Vulkan 1.2. The program looks for one with memory of its own by itself and gives it as many layers as fit. `freedom devices` shows which ones there are, `-dev 0,1` chooses, `-ngl 20` says how many layers, `-dev none` uses the processor only, and `--gpu-memory 6000` takes at most so many MiB of each one. Several of them share the layers of a model.
 
+They calculate weights of these types: F32, F16, BF16, Q2_K to Q6_K, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, IQ1_S to IQ4_XS and MXFP4, packed as in the file. A layer with TQ1_0, TQ2_0, NVFP4, Q1_0, Q2_0, PTQ1_0 or F8_E4M3 weights stays on the processor.
+
 Where the driver offers them (`VK_KHR_cooperative_matrix`; `freedom devices` then says "matrix units"), long prompts are read with the matrix units of the device. These calculate with floats of 16 bits, so scores differ from those of the processor by about a thousandth; `--no-coopmat` does without them.
 
 What has been tested: a graphics processor of Intel, and a driver that plays one on the processor (lavapipe), also for the matrix units. Results from cards of NVIDIA and AMD are welcome as an issue.

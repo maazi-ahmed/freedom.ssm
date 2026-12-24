@@ -22,7 +22,7 @@ kx              equ 36                  ; a number of x
 ; the sums.  The third dimension: with J(5) = 1 the experts that a token asks,
 ; with 2 matrices that lie one behind the other.
 
-        GPROG   sh_mul, 4, 12           ; PTR: weights, x, out, choice of experts
+        GPROG   sh_mul, 5, 12           ; PTR: weights, x, out, choice of experts, tables of the IQ types
 %define mu_rows     PAR(0)
 %define mu_row      PAR(1)              ; words from one row to the next,
 %define mu_x        PAR(2)              ; floats from one column to the next: of x,
@@ -1128,6 +1128,419 @@ part_mxfp4:                             ; 1 + 8; the scales are powers of 2: the
         gmov    R(%$q, 38, 1), %$v
         jend
         ADD_X8  0
+        STEPS_END
+
+; ---- IQ1, IQ2 and IQ3: the weights are entries of tables (grids.asm) ----------
+;
+; A block goes over as in the file, with two empty bytes behind d (devices.asm), which puts what follows at whole
+; words; IQ1_M needs none.  PTR(4) are the tables one after the other; here is where each begins, in words
+GT_2XXS         equ 0
+GT_2XS          equ 512
+GT_2S           equ 1536
+GT_1            equ 3584
+GT_3XXS         equ 11776
+GT_3S           equ 12032
+GRID_WORDS      equ 12544
+
+%macro IQ_PUT 2                            ; the word %2 of the block of row kr to %$w[row*16 + %1]
+        BLOCK_WORD %$y, %2
+        jset    kx, J(kr), I(16), I(%1)
+        gmov    R(%$w, kx, 1), %$y
+%endmacro
+%macro IQ_AT_HAND 2                        ; %1 = that word
+        jset    kx, J(kr), I(16), I(%2)
+        gmov    %1, R(%$w, kx, 1)
+%endmacro
+%macro IQ_D_OF 2                           ; %1 = d of the block, the 16-bit float in its first word, times %2
+        BLOCK_WORD %$y, I(0)
+        gun     HALF, %$y+1, %$y
+        gfloat  %$y+2, %2
+        gmul    %1, %$y+1, %$y+2
+%endmacro
+%macro IQ_ODD 3+                        ; %3 = %1 * (2 * %2 + 1): the scales are odd numbers
+        gmul    %$v, %2, I(2)
+        gadd    %$v, %$v, I(1)
+        gun     UTOF, %$v, %$v
+        gmul    %3, %1, %$v
+%endmacro
+%macro IQ_STEP_AT 0                        ; %$y+2 = the step 0-7, +3 = its entry of eight weights, +4 = which half of it
+        gadd    %$y+2, %$k, J(kj)
+        gshr    %$y+3, %$y+2, I(1)
+        gand    %$y+4, %$y+2, I(1)
+%endmacro
+%macro IQ_PARITY 1                         ; seven signs get an eighth that makes their number even
+        gshr    %$y+10, %1, I(4)
+        gxor    %$y+10, %$y+10, %1
+        gshr    %$y+11, %$y+10, I(2)
+        gxor    %$y+10, %$y+10, %$y+11
+        gshr    %$y+11, %$y+10, I(1)
+        gxor    %$y+10, %$y+10, %$y+11
+        gshl    %$y+10, %$y+10, I(7)
+        gand    %$y+10, %$y+10, I(128)
+        gor     %1, %1, %$y+10
+%endmacro
+%macro IQ_SIGNED 3                         ; %1 = the signs of eight weights, %2 = four of them as bytes (the half %$y+4);
+        gmul    %$y+10, %$y+4, I(4)     ;   %3 = those with their signs
+        gubits  %$y+10, %1, %$y+10, I(4)
+        gmul    %$y+10, %$y+10, %$y+14  ; bit n to byte n
+        gand    %$y+10, %$y+10, %$y+15
+        gmul    %$y+11, %$y+10, I(255)
+        gxor    %3, %2, %$y+11
+        gadd    %3, %3, %$y+10
+%endmacro
+%macro IQ_SPREAD 0                         ; what IQ_SIGNED needs
+        gint    %$y+14, 0x00204081
+        gint    %$y+15, 0x01010101
+%endmacro
+%macro IQ_HALF_OF_ENTRY 3                  ; %1 = the four weights of the half %$y+4 of entry %2 in the table at %3
+        gshl    %$y+12, %2, I(1)
+        gadd    %$y+12, %$y+12, %$y+4
+        gadd    %$y+12, %$y+12, I(%3)
+        gld     %1, PTR(4), %$y+12
+%endmacro
+%macro IQ_SCALES4 2                        ; sixteen scales of 4 bits from word %1 on: the four of quarter %$zx, to
+        gshr    %$y+3, %$zx, I(1)       ;   %$da, %$db, %$ea and %$eb.  %2 = d
+        gadd    %$y+3, %$y+3, I(%1)
+        BLOCK_WORD %$y+4, %$y+3
+        gand    %$y+5, %$zx, I(1)
+        gshl    %$y+5, %$y+5, I(4)
+        gubits  %$y+6, %$y+4, %$y+5, I(4)
+        IQ_ODD     %2, %$y+6, R(%$da, kr, 1)
+        gadd    %$y+7, %$y+5, I(4)
+        gubits  %$y+6, %$y+4, %$y+7, I(4)
+        IQ_ODD     %2, %$y+6, R(%$db, kr, 1)
+        gadd    %$y+7, %$y+5, I(8)
+        gubits  %$y+6, %$y+4, %$y+7, I(4)
+        IQ_ODD     %2, %$y+6, R(%$ea, kr, 1)
+        gadd    %$y+7, %$y+5, I(12)
+        gubits  %$y+6, %$y+4, %$y+7, I(4)
+        IQ_ODD     %2, %$y+6, R(%$eb, kr, 1)
+%endmacro
+
+part_iq2_xxs:                           ; d, 8 x (the numbers of four entries; 4 x 7 signs and a scale of 4 bits)
+        QUARTER_AT 17
+        gshl    %$zw, %$zx, I(2)        ; four words for the two units of a quarter
+        gadd    %$zw, %$zw, I(1)
+        FOUR    0, %$zw
+        IQ_D_OF    %$y+3, 0.125
+        IQ_AT_HAND %$y+4, 1
+        gshr    %$y+4, %$y+4, I(28)
+        IQ_ODD  %$y+3, %$y+4, R(%$d, kr, 1)
+        IQ_AT_HAND %$y+4, 3
+        gshr    %$y+4, %$y+4, I(28)
+        IQ_ODD  %$y+3, %$y+4, R(%$e, kr, 1)
+        jend
+        IQ_SPREAD
+        STEPS
+        STEP
+        IQ_STEP_AT
+  %assign H 0
+  %rep 2
+        IQ_AT_HAND %$y+5, H*2              ; the numbers of the entries,
+        IQ_AT_HAND %$y+7, H*2+1            ;   and the signs
+        gmul    %$y+6, %$y+3, I(8)
+        gubits  %$y+6, %$y+5, %$y+6, I(8)
+        gmul    %$y+8, %$y+3, I(7)
+        gubits  %$y+7, %$y+7, %$y+8, I(7)
+        IQ_PARITY  %$y+7
+        IQ_HALF_OF_ENTRY %$y+9, %$y+6, GT_2XXS
+        IQ_SIGNED  %$y+7, %$y+9, %$y+H
+    %assign H H+1
+  %endrep
+        BYTES   1
+        ADD_X8  0
+        STEPS_END
+
+part_iq2_xs:                            ; d, 32 x (the number of an entry in 9 bits, 7 signs), 16 scales of 4 bits
+        QUARTER_AT 19
+        gshl    %$zw, %$zx, I(2)
+        gadd    %$zw, %$zw, I(1)
+        FOUR    0, %$zw
+        IQ_D_OF    %$y+8, 0.125
+        IQ_SCALES4 17, %$y+8
+        jend
+        IQ_SPREAD
+        STEPS
+        jrep    kr, J(2)
+        SCALES16
+        jend
+        STEP
+        IQ_STEP_AT
+  %assign H 0
+  %rep 2
+        IQ_AT_HAND %$y+5, H*2
+        IQ_AT_HAND %$y+6, H*2+1
+        gcmp    LT, %$ok, %$k, I(4)
+        gsel    %$y+5, %$ok, %$y+5, %$y+6
+        gand    %$y+6, %$y+3, I(1)
+        gshl    %$y+6, %$y+6, I(4)
+        gubits  %$y+5, %$y+5, %$y+6, I(16)
+        gand    %$y+6, %$y+5, I(511)
+        gshr    %$y+7, %$y+5, I(9)
+        IQ_PARITY  %$y+7
+        IQ_HALF_OF_ENTRY %$y+9, %$y+6, GT_2XS
+        IQ_SIGNED  %$y+7, %$y+9, %$y+H
+    %assign H H+1
+  %endrep
+        BYTES   1
+        ADD_X8  0
+        STEPS_END
+
+part_iq2_s:                             ; d, 32 x 8 bits of numbers, 32 x 8 signs, 32 x 2 bits more, 16 scales
+        QUARTER_AT 21
+        gshl    %$zw, %$zx, I(1)
+        gadd    %$y+8, %$zw, I(1)
+        IQ_PUT     0, %$y+8
+        gadd    %$y+8, %$zw, I(2)
+        IQ_PUT     1, %$y+8
+        gadd    %$y+8, %$zw, I(9)
+        IQ_PUT     2, %$y+8
+        gadd    %$y+8, %$zw, I(10)
+        IQ_PUT     3, %$y+8
+        gshr    %$y+8, %$zx, I(1)
+        gadd    %$y+8, %$y+8, I(17)
+        IQ_PUT     4, %$y+8
+        IQ_D_OF    %$y+8, 0.125
+        IQ_SCALES4 19, %$y+8
+        jend
+        gand    %$zw, %$zx, I(1)        ; where the bits of the quarter begin in their word
+        gshl    %$zw, %$zw, I(4)
+        IQ_SPREAD
+        STEPS
+        jrep    kr, J(2)
+        SCALES16
+        jend
+        STEP
+        IQ_STEP_AT
+  %assign H 0
+  %rep 2
+        IQ_AT_HAND %$y+5, H
+        gmul    %$y+8, %$y+3, I(8)
+        gubits  %$y+6, %$y+5, %$y+8, I(8)
+        IQ_AT_HAND %$y+5, H+2
+        gubits  %$y+7, %$y+5, %$y+8, I(8)
+        IQ_AT_HAND %$y+5, 4
+        gshl    %$y+8, %$y+3, I(1)
+        gadd    %$y+8, %$y+8, %$zw
+        gadd    %$y+8, %$y+8, I(H*8)
+        gubits  %$y+8, %$y+5, %$y+8, I(2)
+        gshl    %$y+8, %$y+8, I(8)
+        gor     %$y+6, %$y+6, %$y+8
+        IQ_HALF_OF_ENTRY %$y+9, %$y+6, GT_2S
+        IQ_SIGNED  %$y+7, %$y+9, %$y+H
+    %assign H H+1
+  %endrep
+        BYTES   1
+        ADD_X8  0
+        STEPS_END
+
+part_iq3_xxs:                           ; d, 8 x 8 numbers of entries of four weights, 8 x (4 x 7 signs and a scale)
+        QUARTER_AT 25
+        gshl    %$zw, %$zx, I(2)
+        gadd    %$zw, %$zw, I(1)
+        FOUR    0, %$zw
+        gshl    %$y+8, %$zx, I(1)
+        gadd    %$y+8, %$y+8, I(17)
+        IQ_PUT     4, %$y+8
+        gadd    %$y+8, %$y+8, I(1)
+        IQ_PUT     5, %$y+8
+        IQ_D_OF    %$y+3, 0.25
+        IQ_AT_HAND %$y+4, 4
+        gshr    %$y+4, %$y+4, I(28)
+        IQ_ODD  %$y+3, %$y+4, R(%$d, kr, 1)
+        IQ_AT_HAND %$y+4, 5
+        gshr    %$y+4, %$y+4, I(28)
+        IQ_ODD  %$y+3, %$y+4, R(%$e, kr, 1)
+        jend
+        IQ_SPREAD
+        STEPS
+        STEP
+        IQ_STEP_AT                         ; (here the step is the entry, and +3 says which seven signs)
+  %assign H 0
+  %rep 2
+        IQ_AT_HAND %$y+5, H*2
+        IQ_AT_HAND %$y+6, H*2+1
+        gcmp    LT, %$ok, %$k, I(4)
+        gsel    %$y+5, %$ok, %$y+5, %$y+6
+        gmul    %$y+6, J(kj), I(8)
+        gubits  %$y+6, %$y+5, %$y+6, I(8)
+        IQ_AT_HAND %$y+7, H+4
+        gmul    %$y+8, %$y+3, I(7)
+        gubits  %$y+7, %$y+7, %$y+8, I(7)
+        IQ_PARITY  %$y+7
+        gadd    %$y+12, %$y+6, I(GT_3XXS)
+        gld     %$y+9, PTR(4), %$y+12
+        IQ_SIGNED  %$y+7, %$y+9, %$y+H
+    %assign H H+1
+  %endrep
+        BYTES   1
+        ADD_X8  0
+        STEPS_END
+
+part_iq3_s:                             ; d, 8 x 8 numbers, 8 x 8 ninth bits, 8 x 32 signs, 8 scales of 4 bits
+        QUARTER_AT 28
+        gshl    %$zw, %$zx, I(2)
+        gadd    %$zw, %$zw, I(1)
+        FOUR    0, %$zw
+        gshl    %$y+8, %$zx, I(1)
+        gadd    %$y+8, %$y+8, I(19)
+        IQ_PUT     4, %$y+8
+        gadd    %$y+8, %$y+8, I(1)
+        IQ_PUT     5, %$y+8
+        gshr    %$y+8, %$zx, I(1)
+        gadd    %$y+8, %$y+8, I(17)
+        IQ_PUT     6, %$y+8
+        IQ_D_OF    %$y+3, 1.0
+        BLOCK_WORD %$y+4, I(27)
+        gmul    %$y+5, %$zx, I(8)
+        gubits  %$y+6, %$y+4, %$y+5, I(4)
+        IQ_ODD  %$y+3, %$y+6, R(%$d, kr, 1)
+        gadd    %$y+5, %$y+5, I(4)
+        gubits  %$y+6, %$y+4, %$y+5, I(4)
+        IQ_ODD  %$y+3, %$y+6, R(%$e, kr, 1)
+        jend
+        gand    %$zw, %$zx, I(1)
+        gshl    %$zw, %$zw, I(4)
+        IQ_SPREAD
+        STEPS
+        STEP
+        IQ_STEP_AT
+  %assign H 0
+  %rep 2
+        IQ_AT_HAND %$y+5, H*2
+        IQ_AT_HAND %$y+6, H*2+1
+        gcmp    LT, %$ok, %$k, I(4)
+        gsel    %$y+5, %$ok, %$y+5, %$y+6
+        gmul    %$y+6, J(kj), I(8)
+        gubits  %$y+6, %$y+5, %$y+6, I(8)
+        IQ_AT_HAND %$y+5, 6
+        gadd    %$y+8, %$zw, %$y+2
+        gadd    %$y+8, %$y+8, I(H*8)
+        gubits  %$y+8, %$y+5, %$y+8, I(1)
+        gshl    %$y+8, %$y+8, I(8)
+        gor     %$y+6, %$y+6, %$y+8
+        IQ_AT_HAND %$y+7, H+4
+        gmul    %$y+8, %$y+3, I(8)
+        gubits  %$y+7, %$y+7, %$y+8, I(8)
+        gadd    %$y+12, %$y+6, I(GT_3S)
+        gld     %$y+9, PTR(4), %$y+12
+        IQ_SIGNED  %$y+7, %$y+9, %$y+H
+    %assign H H+1
+  %endrep
+        BYTES   1
+        ADD_X8  0
+        STEPS_END
+
+part_iq1_s:                             ; d, 32 x 8 bits of numbers, 8 x (4 x 3 bits more, a scale, which table)
+        QUARTER_AT 13
+        gshl    %$zw, %$zx, I(1)
+        gadd    %$y+8, %$zw, I(1)
+        IQ_PUT     0, %$y+8
+        gadd    %$y+8, %$zw, I(2)
+        IQ_PUT     1, %$y+8
+        gadd    %$y+8, %$zx, I(9)
+        IQ_PUT     2, %$y+8
+        IQ_D_OF    %$y+3, 0.125
+        IQ_AT_HAND %$y+4, 2
+        gubits  %$y+5, %$y+4, I(12), I(3)
+        IQ_ODD  %$y+3, %$y+5, R(%$d, kr, 1)
+        gubits  %$y+5, %$y+4, I(28), I(3)
+        IQ_ODD  %$y+3, %$y+5, R(%$e, kr, 1)
+        gfloat  %$y+6, 9.0              ; the numbers of this table are all 9 too large
+        gmul    R(%$m, kr, 1), R(%$d, kr, 1), %$y+6
+        gmul    R(%$n, kr, 1), R(%$e, kr, 1), %$y+6
+        jend
+        STEPS
+        STEP    1
+        IQ_STEP_AT
+  %assign H 0
+  %rep 2
+        IQ_AT_HAND %$y+5, 2
+        gubits  %$y+5, %$y+5, I(H*16), I(16)
+        IQ_AT_HAND %$y+6, H
+        gmul    %$y+8, %$y+3, I(8)
+        gubits  %$y+6, %$y+6, %$y+8, I(8)
+        gmul    %$y+8, %$y+3, I(3)
+        gubits  %$y+8, %$y+5, %$y+8, I(3)
+        gshl    %$y+8, %$y+8, I(8)
+        gor     %$y+6, %$y+6, %$y+8
+        gshr    %$y+8, %$y+5, I(15)
+        gshl    %$y+8, %$y+8, I(11)
+        gor     %$y+6, %$y+6, %$y+8
+        IQ_HALF_OF_ENTRY %$y+H, %$y+6, GT_1
+    %assign H H+1
+  %endrep
+        BYTES   0
+        ADD_X8  1
+        STEPS_END
+
+part_iq1_m:                             ; 32 x 8 bits of numbers, 32 x 4 bits more, 16 scales of 3 bits, and d in
+        QUARTER_AT 14                   ;   what is left of their four halfwords
+        gshl    %$zw, %$zx, I(1)
+        IQ_PUT     0, %$zw
+        gadd    %$y+8, %$zw, I(1)
+        IQ_PUT     1, %$y+8
+        gadd    %$y+8, %$zx, I(8)
+        IQ_PUT     2, %$y+8
+        BLOCK_WORD %$y+3, I(12)
+        BLOCK_WORD %$y+4, I(13)
+        gubits  %$y+5, %$y+3, I(12), I(4)
+        gubits  %$y+6, %$y+3, I(28), I(4)
+        gshl    %$y+6, %$y+6, I(4)
+        gor     %$y+5, %$y+5, %$y+6
+        gubits  %$y+6, %$y+4, I(12), I(4)
+        gshl    %$y+6, %$y+6, I(8)
+        gor     %$y+5, %$y+5, %$y+6
+        gubits  %$y+6, %$y+4, I(28), I(4)
+        gshl    %$y+6, %$y+6, I(12)
+        gor     %$y+5, %$y+5, %$y+6
+        gun     HALF, %$y+6, %$y+5
+        gfloat  %$y+7, 0.125
+        gmul    %$y+9, %$y+6, %$y+7     ; d
+        gcmp    LT, %$ok, %$zx, I(2)
+        gsel    %$y+3, %$ok, %$y+3, %$y+4
+        gand    %$y+4, %$zx, I(1)
+        gshl    %$y+4, %$y+4, I(4)      ; the four scales of the quarter
+        gubits  %$y+5, %$y+3, %$y+4, I(3)
+        IQ_ODD  %$y+9, %$y+5, R(%$da, kr, 1)
+        gadd    %$y+6, %$y+4, I(3)
+        gubits  %$y+5, %$y+3, %$y+6, I(3)
+        IQ_ODD  %$y+9, %$y+5, R(%$db, kr, 1)
+        gadd    %$y+6, %$y+4, I(6)
+        gubits  %$y+5, %$y+3, %$y+6, I(3)
+        IQ_ODD  %$y+9, %$y+5, R(%$ea, kr, 1)
+        gadd    %$y+6, %$y+4, I(9)
+        gubits  %$y+5, %$y+3, %$y+6, I(3)
+        IQ_ODD  %$y+9, %$y+5, R(%$eb, kr, 1)
+        gfloat  %$y+7, 9.0
+        gmul    R(%$ma, kr, 1), R(%$da, kr, 1), %$y+7
+        gmul    R(%$mb, kr, 1), R(%$db, kr, 1), %$y+7
+        gmul    R(%$na, kr, 1), R(%$ea, kr, 1), %$y+7
+        gmul    R(%$nb, kr, 1), R(%$eb, kr, 1), %$y+7
+        jend
+        STEPS
+        jrep    kr, J(2)
+        SCALES16
+        MINS16
+        jend
+        STEP    1
+        IQ_STEP_AT
+  %assign H 0
+  %rep 2
+        IQ_AT_HAND %$y+5, 2
+        gubits  %$y+5, %$y+5, I(H*16), I(16)
+        IQ_AT_HAND %$y+6, H
+        gmul    %$y+8, %$y+3, I(8)
+        gubits  %$y+6, %$y+6, %$y+8, I(8)
+        gshl    %$y+8, %$y+3, I(2)
+        gubits  %$y+8, %$y+5, %$y+8, I(4)
+        gshl    %$y+8, %$y+8, I(8)
+        gor     %$y+6, %$y+6, %$y+8
+        IQ_HALF_OF_ENTRY %$y+H, %$y+6, GT_1
+    %assign H H+1
+  %endrep
+        BYTES   0
+        ADD_X8  1
         STEPS_END
 
 ; ---- numbers of a column one by one ------------------------------------------
