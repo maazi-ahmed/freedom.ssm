@@ -109,6 +109,7 @@ option_table:
         OPT     OK_FLAG,  opt_no_coop,     "--no-coopmat"
         OPT     OK_INT,   opt_tiles,       "--tiles-from"
         OPT     OK_FLAG,  opt_gpu_times,   "--gpu-times"
+        OPT     OK_INT,   opt_gpu_memory,  "--gpu-memory"
         OPT     OK_TEXT,  opt_dev,         "-dev", "--device"
         OPT     OK_TEXT,  opt_cpu,         "--cpu"
         ; the choice of words

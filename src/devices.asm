@@ -44,6 +44,11 @@ section .mbss
         alignb  8
 gpu_from        resd 1                  ; the first layer that is on a device
 gpu_can_from    resd 1                  ;   and that could be there
+gpu_all_can     resd 1                  ; 1 = what follows the layers can go
+gpu_wished      resd 1                  ; what gpu_wish said for this model
+gpu_first_ctx   resd 1                  ; the context before it was made smaller, 0 = it was not,
+gpu_ctx_kept    resd 1                  ;   1 = that does not help
+        alignb  8
 gpu_room        resq GPU_MOST           ; bytes that are free,
 gpu_part        resq GPU_MOST           ;   and that belong there
 gpu_sums        resq LAYERS_MAX + 2     ; bytes of every layer, the last number is what follows them
@@ -90,6 +95,8 @@ gpu_choose:
         call    gpu_clear
         call    gpu_wish                ; -> eax = layers that are wanted, -1 = as many as fit, -2 = all
         mov     ebp, eax
+        mov     [gpu_wished], eax
+        mov     dword [gpu_can_from], 0
         test    eax, eax
         jz      .done
         cmp     dword [rc_seq], 0       ; a model in two halves runs on the processor (t5.asm)
@@ -115,6 +122,7 @@ gpu_choose:
         mov     rsi, [plan_end]
         call    gpu_can
         mov     [gpu_all], eax
+        mov     [gpu_all_can], eax
 .layer:
         test    r14d, r14d
         jz      .known
@@ -170,6 +178,59 @@ gpu_choose:
         mov     [n_batch], eax
 .done:
         RESTORE rbx, rbp, r12, r13, r14, r15
+        ret
+
+; When the length of the text is ours to choose, a shorter one is better than layers that stay here.
+; After gpu_choose: -> eax = 1: n_ctx is another one now, everything has to be planned again
+GPU_CTX_LEAST   equ 4096
+gpu_tight:
+        cmp     dword [ctx_auto], 0
+        je      .no
+        cmp     dword [gpu_ctx_kept], 0
+        jne     .no
+        cmp     dword [gpu_wished], -1
+        jne     .no
+        cmp     dword [gpu_used], 0
+        je      .no
+        mov     eax, [gpu_can_from]
+        cmp     eax, [hp_layers]
+        jae     .no
+        cmp     dword [gpu_layers], 0
+        je      .smaller
+        cmp     dword [gpu_all_can], 0
+        je      .layers
+        cmp     dword [gpu_all], 0
+        je      .smaller
+.layers:
+        cmp     eax, [gpu_from]
+        je      .no                     ; all that can go is there
+.smaller:
+        mov     eax, [n_ctx]
+        cmp     eax, GPU_CTX_LEAST
+        jbe     .not_enough
+        cmp     dword [gpu_first_ctx], 0
+        jne     .known
+        mov     [gpu_first_ctx], eax
+.known:
+        lea     eax, [rax+rax*2]
+        shr     eax, 2
+        and     eax, -256
+        mov     ecx, GPU_CTX_LEAST
+        cmp     eax, ecx
+        cmovb   eax, ecx
+.set:
+        mov     [n_ctx], eax
+        mov     eax, 1
+        ret
+.not_enough:                            ; the weights alone are too much
+        mov     dword [gpu_ctx_kept], 1
+        mov     eax, [gpu_first_ctx]
+        test    eax, eax
+        jnz     .set
+.no:
+        xor     eax, eax
+        mov     [gpu_first_ctx], eax
+        mov     [gpu_ctx_kept], eax
         ret
 
 gpu_missing:                            ; --gpu-list: operations that no program does, and that is all
@@ -442,6 +503,13 @@ gpu_measure:
         jns     .room
         xor     eax, eax
 .room:
+        mov     ecx, [opt_gpu_memory]   ; (millions of bytes, 0 = all of it)
+        test    ecx, ecx
+        jz      .room_known
+        shl     rcx, 20
+        cmp     rax, rcx
+        cmova   rax, rcx
+.room_known:
         lea     rcx, [gpu_room]
         mov     [rcx+rbp*8], rax
         inc     ebp
@@ -3252,6 +3320,8 @@ gpu_close:
         jnz     .free
         ret
 %else
+gpu_tight:
+        xor     eax, eax
 gpu_choose:
 gpu_ready:
 gpu_region:

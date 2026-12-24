@@ -54,6 +54,9 @@ engine_init:                            ; after model_load; n_ctx, n_batch, n_th
         jne     .plan
         call    net_cut                 ; layers of other computers
         call    gpu_choose
+        call    gpu_tight
+        test    eax, eax
+        jnz     .plan
 .size:
         xor     edi, edi
         call    engine_layout           ; how much is needed

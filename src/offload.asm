@@ -105,6 +105,7 @@ opt_tiles       resd 1                  ; for tests: from so many columns on the
 opt_no_coop     resd 1                  ; matrix units of the devices are not used
 opt_gpu_apart   resd 1                  ; for tests: memory of the devices is only reached with copies
 opt_gpu_times   resd 1
+opt_gpu_memory  resd 1                  ; --gpu-memory: MiB of each device, the most that is taken
 
 section .mbss
         alignb  8
