@@ -1321,7 +1321,7 @@ class Translator:
         store = lambda r, at, by: E._ldst_post(LOG2[size], 0, r, at, by)
         what = m.split()[-1][:-1]
         down, self.down = self.down, False
-        if down and m != "rep movsd":
+        if down and not m.startswith("rep movs"):
             raise SystemExit(f"{m} backwards at {ins.address:#x}")
         if m.startswith("rep"):
             none = self.hole()          # rcx = 0
