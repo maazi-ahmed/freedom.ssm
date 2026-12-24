@@ -23,6 +23,9 @@ command:
         cmp     dword [opt_pull], 0
         jne     command_pull
 
+        mov     eax, [opt_bench]
+        test    eax, [opt_serve]
+        jnz     lg_run
         ; a server, or a conversation in this window?
         mov     rax, [opt_host]
         or      rax, [opt_api_key]

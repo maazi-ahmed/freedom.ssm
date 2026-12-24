@@ -177,30 +177,11 @@ bench_run:
         ja      .bad_reps
         mov     [bn_reps], eax
 .reps_said:
-        ; --output
-        mov     rdi, [opt_output]
-        test    rdi, rdi
-        jz      .form_said
-        mov     eax, [rdi]
-        cmp     ax, 'md'
-        je      .form_said
-        mov     dword [bn_form], BO_CSV
-        cmp     eax, 'csv'
-        je      .form_said
-        mov     dword [bn_form], BO_JSON
-        cmp     eax, 'json'
-        jne     .bad_form
-        cmp     byte [rdi+4], 0
-        je      .form_said
-        mov     dword [bn_form], BO_JSONL
-        cmp     byte [rdi+4], 'l'
-        je      .form_said
-.bad_form:
-        DIE     "--output is md, csv, json or jsonl"
+        call    bench_form
+        ; a context that holds the longest test
 .bad_reps:
         DIE     "-r says for bench how often each test runs, 1 to 100"
 .form_said:
-        ; a context that holds the longest test
         cmp     dword [opt_ctx], 0
         jg      .context_said
         lea     rsi, [bn_p]
@@ -332,6 +313,29 @@ bench_run:
         call    bench_foot
         xor     edi, edi
         jmp     plat_exit
+
+bench_form:                             ; --output
+        mov     rdi, [opt_output]
+        test    rdi, rdi
+        jz      .said
+        mov     eax, [rdi]
+        cmp     ax, 'md'
+        je      .said
+        mov     dword [bn_form], BO_CSV
+        cmp     eax, 'csv'
+        je      .said
+        mov     dword [bn_form], BO_JSON
+        cmp     eax, 'json'
+        jne     .bad
+        cmp     byte [rdi+4], 0
+        je      .said
+        mov     dword [bn_form], BO_JSONL
+        cmp     byte [rdi+4], 'l'
+        je      .said
+.bad:
+        DIE     "--output is md, csv, json or jsonl"
+.said:
+        ret
 
 bench_fill:                             ; tokens[] = some of the vocabulary
         lea     rdi, [tokens]

@@ -112,6 +112,8 @@ option_table:
         OPT     OK_CALL,  batch_option,    "-b", "--batch-size", "-ub", "--ubatch-size"
         OPT     OK_CALL,  threads_option,  "-t", "--threads"
         OPT     OK_TEXT,  opt_output,      "-o", "--output"
+        OPT     OK_TEXT,  opt_clients,     "--clients"
+        OPT     OK_INT,   opt_requests,    "--requests", "--num-prompts"
         OPT     OK_TEXT,  opt_kv,          "--kv"
         OPT     OK_TEXT,  opt_ngl,         "-ngl", "--gpu-layers", "--n-gpu-layers"
         OPT     OK_TEXT,  opt_shares,      "-ts", "--tensor-split"
@@ -309,8 +311,8 @@ word_table:
         COMMAND word_help,   "help"
         dd      0
 
-help_text:
 first_device:   db "0", 0
+help_text:
         db NAME, " ", VERSION, " - runs language models from GGUF files on the processor.", 10
         db "Written from scratch in x86-64 assembly.  ", HOME_URL, 10, 10
         db "  freedom                                opens the chat page; choose and download a model there", 10
@@ -323,6 +325,7 @@ first_device:   db "0", 0
         db "  freedom search WORDS                   looks for models on Hugging Face", 10
         db "  freedom pull | list | rm | bench       downloads, shows, deletes, measures models", 10
         db "  freedom bench MODEL -p 128,512 -n 64 -t 4,8 -ngl 0,99 -r 5 -o md|csv|json|jsonl    as llama-bench", 10
+        db "  freedom bench [MODEL] --serve own|http://ADDRESS:PORT --clients 1,4,16,64 -p 128 -n 64    a server under load", 10
         db "  freedom devices                        shows and tries the graphics processors", 10, 10
         db "The options of llama.cpp work too:  freedom -hf USER/REPO:Q4_K_M -c 8192 --temp 0.7", 10, 10
         db "Model", 10
@@ -524,6 +527,19 @@ read_options:
 .no_option:                             ; a model can stand anywhere
         cmp     byte [r12], '-'
         je      .unknown
+        cmp     dword [opt_bench], 0    ; bench --serve: what it asks
+        je      .model_name
+        cmp     dword [opt_serve], 0
+        je      .model_name
+        cmp     dword [r12], 'own'
+        je      .server_word
+        cmp     dword [r12], 'http'
+        jne     .model_name
+.server_word:
+        mov     rdi, r12
+        call    lg_word
+        jmp     .next
+.model_name:
         cmp     qword [opt_model], 0
         jne     .unknown
         mov     [opt_model], r12
@@ -594,7 +610,6 @@ read_options:
         mov     dword [r13], 0
         jmp     .next
 .done:
-        RESTORE rbx, rbp, r12, r13, r14, r15
         cmp     qword [opt_split], 0
         je      .devices
         mov     rdi, [opt_split]
@@ -611,6 +626,7 @@ read_options:
         mov     [opt_dev], rax
 .devices:
         call    flags_end
+        RESTORE rbx, rbp, r12, r13, r14, r15
         ret
 .same:                                  ; r15, ebp = the text at r12 ?
         mov     rdi, r12
@@ -630,10 +646,10 @@ read_options:
 .show:
         mov     rdi, r12
         call    out_z
-        PRINT   10, "freedom --help lists the options.", 10
         cmp     byte [r12], '-'
         jne     .lists
         call    option_guess
 .lists:
+        PRINT   10, "freedom --help lists the options.", 10
         mov     edi, 1
         jmp     plat_exit

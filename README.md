@@ -175,6 +175,8 @@ llama.cpp was built with MSVC, for the processor only. Writing is limited by the
 freedom bench MODEL -p 128,512 -n 64 -ngl 0,99 -r 3
 ```
 
+`freedom bench MODEL --serve own --clients 1,4,16,64` measures the server under load: that many clients send requests with prompts of `-p` tokens and ask for replies of `-n` tokens (to `/v1/completions`, streamed). It reports requests and tokens a second, the time to the first piece of a reply and the time between pieces (mean, median, 99th of 100). With `--serve http://ADDRESS:PORT` it asks a server that runs already, ours or another one with that API, so both can be measured in the same way (`--api-key`, `--requests` for how many).
+
 ## Build
 
 Install NASM (`winget install NASM.NASM`, `apt install nasm`, `brew install nasm`), then run `build.bat` on Windows or `./build.sh` on Linux and macOS. The result is in the folder `bin`.
