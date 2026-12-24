@@ -126,6 +126,8 @@ struc PZ                                ; a piece of the plan for a device
   .op_end       resq 1
   .up           resd 1                  ; buffers (bits) that it needs from here,
   .down         resd 1                  ;   and that are needed here afterwards
+  .wrote        resd 1                  ; those that it, and the pieces before it on the same device, change
+                resd 1
 endstruc
 
 section CODE

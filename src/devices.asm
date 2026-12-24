@@ -1765,8 +1765,11 @@ gpu_cut:
         add     rdx, OP_size
         cmp     r10d, [rbx+PZ.dev]
         je      .no_up
-        mov     dword [rbx+PZ.up], 1 << B_X
+        mov     r11, rbx                ; the first one of a run: all that these read goes over with it
+        xor     r9d, r9d
+        mov     dword [rbx+PZ.up], 0
 .no_up:
+        call    piece_touches
         mov     r10d, [rbx+PZ.dev]
         mov     eax, 1 << B_L
         cmp     rdx, [plan_end]
@@ -1782,9 +1785,118 @@ gpu_cut:
         mov     r10d, -1
         add     rdx, OP_size
         jmp     .piece
-.ret:
+.ret:                                   ; other buffers that were changed there and are read later on
+        xor     r8d, r8d
+.back:
+        sub     rdx, OP_size
+        cmp     rdx, [plan_base]
+        jb      .back_done
+        lea     rcx, [b_gpu]
+        cmp     [rdx+OP.fn], rcx
+        je      .back_piece
+        mov     ecx, [rdx+OP.to]
+        shr     ecx, 24
+        bts     r8d, ecx
+        mov     ecx, [rdx+OP.from]
+        shr     ecx, 24
+        bts     r8d, ecx
+        jmp     .back
+.back_piece:
+        mov     rbx, [rdx+OP.p]
+        mov     eax, [rbx+PZ.wrote]
+        and     eax, r8d
+        and     eax, (1 << B_MG) - 2
+        or      [rbx+PZ.down], eax
+        or      r8d, [rbx+PZ.up]
+        jmp     .back
+.back_done:
         RESTORE rbx, rbp, r12, r13, r14, r15
         ret
+
+; What the programs of the piece rbx read before they write it: to PZ.up of the first piece r11; r9d = buffers that have
+; been written since.  Changes rax, rcx, rsi, rdi
+piece_touches:
+        SAVE    rbx, rbp, r12, r13, r14
+        mov     ebp, [rbx+PZ.first]
+.go:
+        cmp     ebp, [rbx+PZ.last]
+        jae     .done
+        imul    r12, rbp, GO_size
+        add     r12, [go_base]
+        inc     ebp
+        cmp     qword [r12+GO.program], 0
+        je      .go
+        mov     r13d, -1                ; which address is only written to
+        mov     rax, [r12+GO.program]
+        lea     rsi, [go_writes]
+.look:
+        mov     ecx, [rsi]
+        test    ecx, ecx
+        jz      .known
+        lea     rdi, [image_base]
+        add     rcx, rdi
+        add     rsi, 8
+        cmp     rcx, rax
+        jne     .look
+        mov     r13d, [rsi-4]
+.known:
+        lea     rcx, [sh_each]
+        cmp     rax, rcx
+        jne     .marks
+        cmp     dword [r12+GO.j1+8], EA_COPY
+        je      .copy
+        cmp     dword [r12+GO.j1+8], EA_SPREAD
+        jne     .marks
+.copy:
+        xor     r13d, r13d
+.marks:
+        xor     r14d, r14d              ; all that it reads
+.read:
+        cmp     r14d, [r12+GO.addrs]
+        jae     .written
+        mov     eax, r14d
+        shl     eax, 4
+        lea     rsi, [r12+rax+GO.sym]
+        inc     r14d
+        cmp     dword [rsi+GY.kind], SY_BUF
+        jne     .read
+        mov     ecx, [rsi+GY.ref]
+        shr     ecx, 24
+        lea     eax, [r14-1]
+        cmp     eax, r13d
+        je      .read
+        bt      r9d, ecx
+        jc      .read
+        cmp     ecx, B_MG
+        jae     .read
+        mov     eax, [r11+PZ.up]
+        bts     eax, ecx
+        mov     [r11+PZ.up], eax
+        jmp     .read
+.written:
+        test    r13d, r13d
+        jns     .one
+        xor     r13d, r13d              ; (what others change is the first one)
+.one:
+        mov     eax, r13d
+        shl     eax, 4
+        lea     rsi, [r12+rax+GO.sym]
+        cmp     dword [rsi+GY.kind], SY_BUF
+        jne     .go
+        mov     ecx, [rsi+GY.ref]
+        shr     ecx, 24
+        bts     r9d, ecx
+        jmp     .go
+.done:
+        mov     [rbx+PZ.wrote], r9d
+        RESTORE rbx, rbp, r12, r13, r14
+        ret
+
+section .rdata
+        align   4, db 0
+go_writes:      dd      sh_mul, 2, sh_norm, 0, sh_attn, 3, sh_total, 0, sh_spread, 0
+                dd      0
+section CODE
 
 ; ---- running a piece -------------------------------------------------------------------
 
