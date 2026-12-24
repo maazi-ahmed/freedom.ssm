@@ -700,6 +700,7 @@ wk_load:
         mov     [opt_ids], rax
         mov     eax, [wk_su+SU.rough]
         mov     [opt_rough], eax
+        call    act_init                ; (the table of activations follows it)
         lea     rsi, [wk_su+SU.rope]    ; RoPE as the command line of the main program says
         lea     rdi, [rp_said]
         mov     ecx, 9
