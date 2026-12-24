@@ -37,6 +37,7 @@ struc CN
   .body         resq 1                  ; memory of its own
   .body_n       resq 1
   .json         resq 1                  ; LS of the object in the body
+  .came         resq 1                  ; when the request was there
   .arena        resb AR_size            ; what the request needs
   .scratch      resb AR_size            ; what one piece of a stream needs
   .out          resb OUT_ROOM
@@ -100,6 +101,17 @@ engine_take:
         jmp     .look
 .mine:
         pop     rax
+        ret
+
+replies_now:                            ; -> eax = requests that have the engine, edx = those that wait for it
+        mov     edx, [engine_next]
+        sub     edx, [engine_turn]
+        xor     eax, eax
+        test    edx, edx
+        jle     .ret
+        inc     eax
+        dec     edx
+.ret:
         ret
 
 engine_leave:
@@ -1211,6 +1223,8 @@ route:
         test    eax, eax
         jz      .ret
 .run:
+        call    plat_time_us
+        mov     [rbx+CN.came], rax
         mov     r13d, [r12+4]
         lea     rax, [image_base]
         add     r13, rax

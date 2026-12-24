@@ -90,6 +90,8 @@
         SOURCE  "server.asm"
         SOURCE  "apis.asm"
         SOURCE  "embed.asm"
+        SOURCE  "meters.asm"
+        SOURCE  "infill.asm"
         SOURCE  "gpu.asm"
         SOURCE  "command.asm"
 

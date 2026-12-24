@@ -27,7 +27,9 @@ route_table:
         ROUTE   'GET ', "/v1/models", h_models, R_OPEN | R_DESK
         ROUTE   'GET ', "/models", h_models, R_OPEN | R_DESK
         ROUTE   'GET ', "/props", h_props, R_DESK
+        ROUTE   'POST', "/props", h_props_set, R_DESK
         ROUTE   'GET ', "/slots", h_slots, R_DESK
+        ROUTE   'GET ', "/metrics", h_metrics, 0
         ROUTE   'POST', "/v1/chat/completions", h_chat, R_JSON
         ROUTE   'POST', "/chat/completions", h_chat, R_JSON
         ROUTE   'POST', "/v1/messages", h_messages, R_JSON
@@ -39,6 +41,7 @@ route_table:
         ROUTE   'POST', "/v1/completions", h_text, R_JSON
         ROUTE   'POST', "/completions", h_own, R_JSON
         ROUTE   'POST', "/completion", h_own, R_JSON
+        ROUTE   'POST', "/infill", h_infill, R_JSON
         ROUTE   'POST', "/v1/embeddings", h_embeddings, R_JSON
         ROUTE   'POST', "/embeddings", h_embedding, R_JSON
         ROUTE   'POST', "/embedding", h_embedding, R_JSON
@@ -93,6 +96,7 @@ rq_model        resb VAL_size           ; how the request calls the model
 rq_prompt       resb VAL_size
 rq_text         resb VAL_size           ; the text of a conversation as the model gets it
 rq_since        resq 1                  ; when somebody looked whether the other side is still there
+rq_token_at     resq 1                  ; when the last token was written, 0 = there was none
 ; what tools_vars finds out, for the prompt that is made at this moment (with the desk):
 rq_tools        resq 1                  ; LS of the tools that the model can call, 0 = none
 rq_names        resq 1                  ; LS of the names of those that are allowed, 0 = all of them
@@ -672,7 +676,10 @@ h_props:                                ; GET /props
         lea     rdi, [cur_path]
         call    put_z_text
         PUT     ',"modalities":{"vision":false,"video":false,"audio":false},"endpoint_slots":true,', \
-                '"endpoint_props":false,"endpoint_metrics":false,"chat_template":'
+                '"endpoint_props":'
+        mov     edi, [opt_props]
+        call    put_bool
+        PUT     ',"endpoint_metrics":true,"chat_template":'
         mov     rsi, [ct_text]
         mov     rdx, [ct_text+8]
         call    put_text
@@ -711,6 +718,12 @@ h_props:                                ; GET /props
         PUT     ',"build_info":"', NAME, " ", VERSION, '","is_sleeping":false}'
         SB_END
         ret
+
+h_props_set:                            ; POST /props: there is nothing that could be changed, in llama-server too
+        cmp     dword [opt_props], 0
+        jne     success
+        mov     dword [rbx+CN.status], 501
+        DIE     "This server does not support changing global properties. Start it with `--props`"
 
 h_slots:                                ; GET /slots
         call    need_model
@@ -2483,6 +2496,7 @@ reply_request:                          ; rax = what makes tokens of the request
         call    plat_time_us
         mov     [rq_since], rax
         mov     [stream_since], rax
+        mov     qword [rq_token_at], 0
         mov     qword [pb_rows], 0
         mov     dword [pb_told], 0
         mov     ecx, [rq_budget]
@@ -2500,6 +2514,7 @@ reply_request:                          ; rax = what makes tokens of the request
         mov     edi, [stop_cut]
         call    probs_cut
 .finish:
+        call    meter_reply
         call    reply_finish
         lea     rdi, [rbx+CN.arena]
         call    desk_take
@@ -2647,7 +2662,10 @@ check_gone:                             ; when nobody listens any more, the repl
         ret
 
 reply_tick:                             ; after every token: a long call of a tool makes no pieces that could be sent
+        inc     qword [mt_batches]
+        inc     qword [mt_busy]
         call    plat_time_us
+        call    meter_token
         mov     rcx, rax
         sub     rcx, [rq_since]
         cmp     rcx, 500000
@@ -2688,6 +2706,8 @@ reply_progress:                         ; after every batch of the prompt: edi =
         SAVE    rbx, r12, r13
         mov     rbx, [rq_conn]
         mov     r12d, edi
+        inc     qword [mt_batches]
+        inc     qword [mt_busy]
         call    check_gone
         cmp     dword [rq_stream], 0
         je      .ret

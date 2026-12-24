@@ -1069,6 +1069,60 @@ def vectors():
         check(f'refused: {words}', code == 1 and words in err, err)
 
 
+def extras():
+    """What programs that watch the server, editors and people with several conversations need."""
+    folder = WORK / 'extras'
+    folder.mkdir()
+    fim = {f'tokenizer.ggml.fim_{k}_token_id': 400 + i for i, k in enumerate(('pre', 'suf', 'mid', 'rep', 'sep'))}
+    (folder / 'code.gguf').write_bytes(models.model(3, more=fim))
+    (folder / 'few.gguf').write_bytes(models.model(3, more={k: v for k, v in fim.items() if not k.endswith(('rep_token_id', 'sep_token_id'))}))
+    (folder / 'none.gguf').write_bytes(models.model(3))
+    s = Server(folder, 'code', '-c', 512, '--props')
+    try:
+        # numbers for Prometheus
+        def numbers():
+            status, h, d = s.ask('GET', '/metrics')
+            check('metrics', status == 200 and h['Content-Type'].startswith('text/plain; version=0.0.4'), (status, h))
+            lines = d.decode().splitlines()
+            check('every line of the metrics', all(re.fullmatch(r'# (HELP|TYPE) [a-z]+:[a-z0-9_]+ .+|[a-z]+:[a-z0-9_]+(\{[^{}]*\})? [0-9.e+-]+', x) for x in lines), lines)
+            return {re.sub(r'\{model_name="code"\}|model_name="code",', '', x).rsplit(' ', 1)[0]: float(x.rsplit(' ', 1)[1]) for x in lines if x[0] != '#'}
+        before = numbers()
+        check('nothing yet', before['llamacpp:prompt_tokens_total'] == before['vllm:time_to_first_token_seconds_count'] == 0, before)
+        u = s.chat([{'role': 'user', 'content': 'w300 w301'}], max_tokens=9, ignore_eos=True)[1]['usage']
+        s.events('/completion', prompt='w300 w301 w302', n_predict=4, ignore_eos=True)
+        after = numbers()
+        check('what was counted', after['llamacpp:tokens_predicted_total'] == after['vllm:generation_tokens_total'] == 13
+              and after['llamacpp:prompt_tokens_total'] + after['llamacpp:prompt_tokens_cached_total'] == u['prompt_tokens'] + 7
+              and after['llamacpp:requests_processing'] == 0 and after['llamacpp:predicted_tokens_seconds'] > 0
+              and after['vllm:time_to_first_token_seconds_count'] == after['vllm:e2e_request_latency_seconds_count'] == 2
+              and after['vllm:inter_token_latency_seconds_bucket{le="+Inf"}'] == 11 and after['vllm:request_success_total{finished_reason="length"}'] == 2,
+              (after, u))
+        check('properties cannot be changed yet', s.post('/props') == (200, {'success': True}) and s.get('/props')['endpoint_props'] is True)
+
+        # what stands between two texts
+        ids = lambda t: s.post('/tokenize', content=t)[1]['tokens']
+        ask = {'n_predict': 6, 'temperature': 0}
+        text = lambda prompt: s.post('/completion', prompt=prompt, **ask)[1]['content']
+        extra = [{'filename': 'x.c', 'text': 'w310 w311'}, {'text': 'w312'}]
+        head = [403, *ids('myproject\n'), 404, *ids('x.c\n'), *ids('w310 w311'), 404, *ids('tmp\n'), *ids('w312'), 404, *ids('filename\n')]
+        want = [*head, 1, 400, *ids('w300 w301'), *ids('w305'), 401, *ids('w302'), 402]
+        d = s.post('/infill', input_prefix='w300 w301', input_suffix='w302', input_extra=extra, prompt='w305', **ask)[1]
+        check('infill', d['content'] == text(want) and d['tokens_evaluated'] == len(want), (d, want))
+        e, _ = s.events('/infill', input_prefix='w300 w301', input_suffix='w302', input_extra=extra, prompt='w305', **ask)
+        check('infill as a stream', ''.join(x['content'] for x in e) == d['content'], e)
+        for body in ({'input_suffix': ''}, {'input_prefix': ''}, {'input_prefix': '', 'input_suffix': '', 'prompt': 5},
+                     {'input_prefix': '', 'input_suffix': '', 'input_extra': [{'filename': 'x'}]}, {'input_prefix': '', 'input_suffix': '', 'input_extra': 5}):
+            status, d = s.post('/infill', **body)
+            check(f'no infill: {body}', status == 400 and d['error']['type'] == 'invalid_request_error', (status, d))
+        d = s.post('/infill', model='few', input_prefix='w300 w301', input_suffix='w302', input_extra=extra[:1], **ask)[1]
+        want = [*ids('\n\n--- snippet ---\n\n'), *ids('w310 w311'), 1, 400, *ids('w300 w301'), 401, *ids('w302'), 402]
+        check('infill without marks for files', d['content'] == text(want), (d, want))
+        status, d = s.post('/infill', model='none', input_prefix='a', input_suffix='b')
+        check('a model that cannot do it', status == 501 and 'prefix token is missing' in d['error']['message'], (status, d))
+    finally:
+        check('the program did not end', s.end(), s.log[-900:])
+
+
 def with_key():
     s = Server(WORK / 'files', 'a', '--api-key', 'one,two', '--host', '127.0.0.1')
     try:
@@ -1183,7 +1237,7 @@ def manager():
 if __name__ == '__main__':
     start = time.time()
     try:
-        steps = {'downloads': downloads, 'terminal': terminal, 'interface': interface, 'apis': apis, 'vectors': vectors, 'with_key': with_key, 'manager': manager}
+        steps = {'downloads': downloads, 'terminal': terminal, 'interface': interface, 'apis': apis, 'vectors': vectors, 'extras': extras, 'with_key': with_key, 'manager': manager}
         if {'interface', 'apis', 'with_key'} & set(sys.argv):
             terminal()
         for name, step in steps.items():

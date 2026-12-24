@@ -41,6 +41,8 @@ opt_open        resd 1
 opt_no_open     resd 1
 opt_offline     resd 1
 opt_no_autoload resd 1
+opt_props       resd 1
+                resd 1
 opt_nothing     resq 1                  ; for options that change nothing here
 
 section .data
@@ -147,6 +149,8 @@ option_table:
         OPT     OK_FLAG,  opt_no_open,     "--no-open", "--no-browser"
         OPT     OK_FLAG,  opt_no_autoload, "--no-models-autoload"
         OPT     OK_INT,   opt_ping,        "--sse-ping-interval"
+        OPT     OK_FLAG,  opt_props,       "--props"
+        OPT     OK_FLAG,  opt_spm_infill,  "--spm-infill"
         ; vectors for texts
         OPT     OK_TEXT,  opt_pooling,     "--pooling"
         OPT     OK_TEXT,  opt_attention,   "--attention"
@@ -175,7 +179,7 @@ option_table:
                                            "--no-mmap", "--mmap", "--warmup", "--no-warmup", "-v", "--verbose", \
                                            "--log-disable", "--no-perf", "--perf", "-e", "--escape", "-kvo", "-nkvo", \
                                            "--kv-offload", "--no-kv-offload", "-cb", "--cont-batching", "-nocb", \
-                                           "--no-cont-batching", "--slots", "--no-slots", "--props", "--metrics", \
+                                           "--no-cont-batching", "--slots", "--no-slots", "--metrics", \
                                            "--swa-full", "-nr", "--no-repack", "--repack", "--no-mmproj", "-ag", \
                                            "--no-display-prompt", "-co", "--color", "-i", "--interactive", "--simple-io", \
                                            "--context-shift", "--no-context-shift", "--cache-prompt", "--models-autoload", \
