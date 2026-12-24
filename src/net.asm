@@ -81,6 +81,8 @@ struc SU                                ; SETUP; behind it for every part its si
   .batch        resd 1
   .exact        resd 1
   .all          resd 1
+  .rough        resd 1                  ; --rough-gelu
+  .spare        resd 1
   .first        resd 1
   .last         resd 1
   .layers       resd 1
@@ -159,6 +161,7 @@ net_new_of      resq 1                  ; where every operation of the old plan 
 net_keep_new    resq 1
 net_embd_new    resq 1
 net_fake        resb OP_size            ; an operation that moves nothing, see batch_crop
+net_escape      resq 64                 ; for every reply of the server: where it goes when a worker is gone
 net_orig        resq 1                  ; the tensors as the file has them: loading rewrites some in memory
 
 section .rdata
@@ -945,7 +948,8 @@ net_refs:
 .ret:
         ret
 
-; What goes over at the border rdi (an operation): buffers that are named on both sides of it.  -> eax
+; What goes over at the border rdi (an operation): buffers that are named on both sides of it, and always the state
+; of the columns and the inputs of every layer (B_P), which layers read without naming it.  -> eax
 net_mask:
         SAVE    rbx, r12
         xor     ebx, ebx                ; before
@@ -968,7 +972,7 @@ net_mask:
         mov     eax, ebx
         and     eax, r12d
         and     eax, NET_CARRIED
-        or      eax, 1 << B_X
+        or      eax, (1 << B_X) | (1 << B_P)
         RESTORE rbx, r12
         ret
 
@@ -993,7 +997,17 @@ net_sum:
         jae     .layers
         mov     ecx, OP.wait
 .field:
+        cmp     ecx, OP.m               ; (b_scan1 has an address in m and f, which is another one everywhere)
+        je      .address
+        cmp     ecx, OP.f
+        jne     .take
+.address:
+        lea     r8, [b_scan1]
+        cmp     [rbx+OP.fn], r8
+        je      .skip
+.take:
         SUM     [rbx+rcx]
+.skip:
         add     ecx, 4
         cmp     ecx, OP_size
         jb      .field
@@ -1460,6 +1474,8 @@ net_load_peer:
         mov     [r15+SU.exact], eax
         mov     eax, [all_logits]
         mov     [r15+SU.all], eax
+        mov     eax, [opt_rough]
+        mov     [r15+SU.rough], eax
         mov     eax, [rbx+PR.first]
         mov     [r15+SU.first], eax
         mov     eax, [rbx+PR.last]
@@ -2170,8 +2186,42 @@ net_check:
         lea     rdi, [net_why]
         mov     esi, [net_why_n]
         call    out_str
-        jmp     fail_end
+        call    net_seat
+        test    rax, rax
+        js      fail_end                ; no server: the program ends
+        lea     rcx, [net_escape]
+        cmp     qword [rcx+rax*8], 0
+        je      fail_end
+        push    rax
+        push    rax
+        call    log_on                  ; (says it, as fail_end does)
+        call    log_off
+        pop     rax
+        pop     rax
+        lea     rcx, [net_escape]
+        mov     rsp, [rcx+rax*8]
+        mov     qword [rcx+rax*8], 0
+        xor     ecx, ecx
+        jmp     net_turn.back
 .ret:
+        ret
+
+; turn_run for a reply of the server -> eax = what it says, ecx = 1; or ecx = 0: a worker is gone, err_text says it.
+; (try cannot be used: what it remembers is one for all, and the replies take turns)
+net_turn:
+        SAVE    rbx, rbp, r12, r13, r14, r15
+        call    net_seat
+        test    rax, rax
+        js      .plain
+        lea     rcx, [net_escape]
+        mov     [rcx+rax*8], rsp
+.plain:
+        mov     rax, [rq_text]
+        mov     rdx, [rq_text+8]
+        call    turn_run
+        mov     ecx, 1
+.back:
+        RESTORE rbx, rbp, r12, r13, r14, r15
         ret
 
 ; ---- a model that is only in memory (a worker without the file) --------------

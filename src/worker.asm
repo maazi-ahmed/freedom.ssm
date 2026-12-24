@@ -472,16 +472,22 @@ wk_setup:
         mov     [net_images_n], eax
         lea     rdi, [wk_su+SU.name]
         call    gguf_open
-        ; (small ones are there in any case, as zeros: some are looked at while the model is loaded)
+        ; (small ones are there in any case, as zeros: some are looked at while the model is loaded.  So are plain
+        ; matrices whose rows are no multiple of 16: they are all rewritten then, see tn_pad)
         mov     rbx, [gg_tens]
         mov     r13, [gg_ntens]
 .small:
         test    r13, r13
         jz      .tensors
-        cmp     qword [rbx+TN.bytes], 4 << 20
-        ja      .small_next
-        cmp     dword [rbx+TN.class], CL_NONE
+        cmp     dword [rbx+TN.blkn], 0  ; (a type that is not known: its place was not checked)
         je      .small_next
+        cmp     qword [rbx+TN.bytes], 4 << 20
+        jbe     .room
+        cmp     dword [rbx+TN.class], CL_F
+        jne     .small_next
+        test    byte [rbx+TN.ne0], 15
+        jz      .small_next
+.room:
         call    wk_room
         test    eax, eax
         jz      .memory
@@ -513,7 +519,7 @@ wk_setup:
         sub     r14, 8
         cmp     r14, [rbx+TN.bytes]
         jne     .bad
-        cmp     dword [rbx+TN.class], CL_NONE
+        cmp     dword [rbx+TN.blkn], 0  ; (a type that is not known: its place was not checked)
         je      .bad
         call    wk_room
         test    eax, eax
@@ -691,6 +697,8 @@ wk_load:
         mov     [opt_kv], rax
         lea     rax, [wk_none]          ; no vocabulary is needed: tokens come as numbers
         mov     [opt_ids], rax
+        mov     eax, [wk_su+SU.rough]
+        mov     [opt_rough], eax
         mov     rdi, r12
         call    model_read
         cmp     qword [gg_ntens], 0

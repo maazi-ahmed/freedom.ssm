@@ -33,6 +33,7 @@ jobs:
           python tests/lint.py
           python -X utf8 tests/server.py -v
           python -X utf8 tests/program.py -v
+          python -X utf8 tests/workers.py
       - name: A real model from Hugging Face
         continue-on-error: true
         shell: bash
@@ -68,6 +69,7 @@ jobs:
           python3 tests/decimals.py
           python3 tests/server.py -v
           python3 tests/program.py -v
+          python3 tests/workers.py
       - name: What the program for ARM64 has to do as well
         run: python3 tests/arm64_same.py make same bin/freedom
       - uses: actions/upload-artifact@v5
@@ -141,6 +143,7 @@ jobs:
           python3 tests/decimals.py
           python3 tests/server.py -v
           python3 tests/program.py -v
+          python3 tests/workers.py
       - name: Layers on a graphics processor, which lavapipe plays here
         run: |
           bin/freedom devices | grep -q "no graphics"
@@ -184,6 +187,7 @@ jobs:
           bin/freedom --version
           python tests/server.py -v
           python tests/program.py -v
+          python tests/workers.py
       - name: A real model from Hugging Face
         continue-on-error: true
         shell: bash
@@ -218,6 +222,7 @@ jobs:
           bin/freedom --version
           python tests/server.py -v
           python tests/program.py -v
+          python tests/workers.py
       - name: A real model from Hugging Face
         continue-on-error: true
         shell: bash

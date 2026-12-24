@@ -2528,11 +2528,11 @@ reply_request:                          ; rax = what makes tokens of the request
         call    try
         test    ecx, ecx
         jz      .failed
-        mov     rax, [rq_text]
-        mov     rdx, [rq_text+8]
-        call    turn_run
+        call    net_turn                ; turn_run with [rq_text]
         mov     qword [eval_tell], 0
         mov     qword [token_tell], 0
+        test    ecx, ecx
+        jz      .lost
         mov     [rq_end], eax
         test    eax, eax
         js      .too_long
@@ -2561,6 +2561,26 @@ reply_request:                          ; rax = what makes tokens of the request
         jmp     .leave
 .too_long:
         call    answer_too_long
+        jmp     .leave
+.lost:                                  ; a worker is gone (net.asm)
+        mov     dword [rbx+CN.status], 500
+        cmp     dword [rbx+CN.streaming], 0
+        jne     .lost_stream
+        call    answer_failed
+        jmp     .leave
+.lost_stream:                           ; the answer has begun: the error is its last event
+        call    piece_begin             ; (PIECE_BEGIN and PIECE_END, which come further down)
+        SB_BEGIN
+        PUT     '{"type":"error","error":{"code":500,"type":"server_error","message":'
+        mov     esi, [err_len]
+        shl     rsi, 32
+        or      rsi, V_STR
+        lea     rdx, [err_text]
+        call    put_text
+        PUT     '}}'
+        SB_END
+        call    desk_leave
+        call    event_send
 .leave:
         cmp     dword [seat_alone], 0
         je      .over

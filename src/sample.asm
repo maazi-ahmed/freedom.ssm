@@ -33,10 +33,11 @@ struc SMP                               ; the settings
   .min_keep     resd 1
   .max          resd 1                  ; tokens of a reply
   .no_eos       resd 1                  ; 1 = it never ends by itself
+  .reuse        resd 1                  ; --cache-reuse: tokens that have moved in the prompt, at least so many
   .seed         resq 1                  ; -1 = different every time
   .seq          resq 1                  ; the steps of the choice (SQ_*), 0 = the usual ones
 endstruc
-SMP_COUNT        equ 24                  ; dwords in front of the seed
+SMP_COUNT        equ 25                  ; dwords in front of the seed
 
 UNSET           equ 0x80000000          ; not on the command line
 
@@ -122,6 +123,7 @@ sp_table:
         SETTING min_keep,  SK_INT,   0,     "min_keep",          ""
         SETTING max,       SK_INT,   -1,    "n_predict",         ""
         SETTING no_eos,    SK_BOOL,  0,     "ignore_eos",        ""
+        SETTING reuse,     SK_INT,   0,     "n_cache_reuse",     ""
 sp_table_end:
 
         align   8, db 0

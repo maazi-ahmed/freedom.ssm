@@ -1590,6 +1590,7 @@ turn_add:
 section .bss
 rc_piece        resb 2048
 turn_fresh      resd 1                  ; 1 = all of the prompt is read, whatever the cache has
+turn_reusable   resd 1                  ; 1 = what is in the cache may be used
 section CODE
 
 ; The tokens in the cache with which the prompt begins do not have to be read again.
@@ -1599,6 +1600,7 @@ reuse_cache:
         SAVE    rbx, rbp, r12, r13, r14, r15
         xor     r14d, r14d
         xor     r15d, r15d
+        mov     dword [turn_reusable], 0
         call    keep_choose             ; perhaps an earlier text has more of it than the one in the cache
         cmp     dword [turn_fresh], 0
         jne     .end
@@ -1614,6 +1616,7 @@ reuse_cache:
         jne     .end
         test    bl, bl
         jnz     .end
+        mov     dword [turn_reusable], 1
 .same:
         cmp     r12d, [n_past]
         jae     .end
@@ -1717,9 +1720,16 @@ reuse_cache:
         dec     eax                     ; one must be read, for the scores after it
         cmp     edi, eax
         cmova   edi, eax
+        mov     r12d, [n_past]          ; what was there
         call    cache_rewind
         cmp     edi, eax
         cmovb   eax, edi
+        cmp     dword [turn_reusable], 0
+        je      .counted
+        mov     edi, eax                ; --cache-reuse: what follows may still be there, further back
+        mov     esi, r12d
+        call    cache_reuse             ; -> eax = kept
+.counted:
         mov     [turn_kept], eax
         RESTORE rbx, rbp, r12, r13, r14, r15
         ret

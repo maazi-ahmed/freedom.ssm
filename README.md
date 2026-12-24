@@ -98,7 +98,7 @@ A request can name another model that is on the computer; it is loaded for it. W
 
 The thoughts of models that think are in `reasoning_content`, apart from the answer. When the last message is one of the assistant, the reply goes on where it ends.
 
-**The options of llama.cpp** work by the same names. Those that change something here do what they do there, among them `--logit-bias`, `--samplers` and `--sampling-seq`, `--api-key-file`, `--log-file` and `--log-disable`, `--override-kv`, `--rope-scaling`, `--rope-scale`, `--rope-freq-base`, `--rope-freq-scale` and the `--yarn-*` options, `--cors-origins` and the other `--cors-*`, `--context-shift` with `--keep`, and `--main-gpu`. Those that have nothing to do here (`--mlock`, `--no-mmap`, `--flash-attn`, `--numa` and the like) are accepted; a few say in one line what does not exist (`--split-mode row`, `--grp-attn-n`, cache types other than BF16 and f32). An option that is not known gets the nearest one that is. Two differences: in `--samplers`, penalties, DRY and top-n-sigma always come first; and when none of the samplers sorts the candidates (top-k 0 and top-p 1), a seed picks other tokens than in llama.cpp, with the same probabilities.
+**The options of llama.cpp** work by the same names. Those that change something here do what they do there, among them `--logit-bias`, `--samplers` and `--sampling-seq`, `--api-key-file`, `--log-file` and `--log-disable`, `--override-kv`, `--rope-scaling`, `--rope-scale`, `--rope-freq-base`, `--rope-freq-scale` and the `--yarn-*` options, `--cors-origins` and the other `--cors-*`, `--context-shift` with `--keep`, `--cache-reuse`, and `--main-gpu`. Those that have nothing to do here (`--mlock`, `--no-mmap`, `--flash-attn`, `--numa` and the like) are accepted; a few say in one line what does not exist (`--split-mode row`, `--grp-attn-n`, cache types other than BF16 and f32). An option that is not known gets the nearest one that is. Two differences: in `--samplers`, penalties, DRY and top-n-sigma always come first; and when none of the samplers sorts the candidates (top-k 0 and top-p 1), a seed picks other tokens than in llama.cpp, with the same probabilities. `--cache-reuse` moves what has moved down in the cache (text taken from the front or the middle of a prompt), on the processor and for models with rotary positions and no window; elsewhere a note says that it is read again.
 
 ## What it runs
 
@@ -127,6 +127,24 @@ On Linux this needs the library `libvulkan.so.1` and a driver:
 | NVIDIA | the driver of NVIDIA has its part of Vulkan, only the library is needed besides: `libvulkan1`, `vulkan-loader` |
 
 The program itself stays one file without libraries. When there could be a graphics processor, it starts itself once more through the loader of the system (`ld-linux-x86-64.so.2` and the like, so `ps` shows that as its program); this takes about a millisecond. Without the library nothing of this happens. If the library is at an unusual place, `LD_LIBRARY_PATH` says where.
+
+## Several computers
+
+The layers of one model can be spread over computers in a network, so that a model runs that none of them has room for. Every computer gets the same program. All but one wait as workers; the one that you talk to names them:
+
+```
+# on 192.168.1.11, .12 and .13 (--host 0.0.0.0 lets the network in; without it only the same computer can)
+freedom worker --host 0.0.0.0 --key "some long words"
+
+# on the fourth: chat, or "freedom serve" for the web page and the API
+freedom serve MODEL --workers 192.168.1.11:50052,192.168.1.12:50052,192.168.1.13:50052 --key "some long words"
+```
+
+The workers calculate the first layers, in the order in which they are named, and the computer that you talk to the last ones. Both say what they do (`layers 12-23 on 192.168.1.12:50052, ...`). Layers are given by the free memory of the computers; `-ts 3,3,3,1` says the parts instead, one for each worker and then the one for this computer. A worker with a copy of the same file (`-m FILE` or `-m FOLDER`) reads its layers from its own disk, otherwise the main program sends it their weights when a model is opened. `--rpc` is another name for `--workers`.
+
+The network carries no single calculations, only what goes from one range of layers to the next: one round trip to every worker for each batch of tokens. For a model with vectors of 4096 numbers that is 16 KB for a token and a way; with three workers about 80 KB for a token in all, since what one worker gives to the next goes through the main program. In a network of 1 Gbit/s this adds under a millisecond to a token and limits the reading of a prompt to some 1500 tokens a second; 10 Gbit/s has ten times that room. These are calculations: **this was only tested with all programs on one computer**, not with DGX Sparks and not over a real network.
+
+Nothing is encrypted, and `--key` only keeps others from using a worker: use this in a network that you trust. Not yet possible with workers: encoders, embedding and diffusion models, adapters (`--lora`), and putting conversations aside for later. When a worker goes away the reply ends with an error; the next request connects again. A worker serves one main program at a time. On a worker's graphics processor, `-ngl` counts from the end of the whole model, so leave it out.
 
 ## Does it calculate the same as llama.cpp?
 
