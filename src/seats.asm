@@ -21,6 +21,7 @@ SS_WAITS        equ 2                   ; it wants scores
 SS_AWAY         equ 3                   ; it sends, and somebody is slow
 
 SEATS_AUTO      equ 4                   ; without --parallel, if there is memory
+SEATS_LARGE     equ 16                  ;   and with a graphics processor, if there is room there
 
 struc SEAT                              ; a reply
   .run          resb RUN_size           ; the tokens it wants to have calculated, all of them together
@@ -43,6 +44,7 @@ endstruc
 section .data
         align   8, db 0
 draft_scores    dd 1                    ; scores that a reply can want at once
+seats_auto      dd SEATS_AUTO           ; what "as the memory allows" begins with
 opt_parallel    dd -1                   ; --parallel, -1 = as the memory allows
 opt_unified     dd -1                   ; 1 = --kv-unified: every text can have the whole context, 0 = a part of it
 opt_share       dd 0                    ; --prompt-share: tokens of prompts in a batch while others write, 0 = a quarter
@@ -112,7 +114,7 @@ seats_want:                             ; -> eax = replies at the same time that
         mov     eax, [opt_parallel]
         test    eax, eax
         jg      .said
-        mov     eax, SEATS_AUTO
+        mov     eax, [seats_auto]
 .said:
         cmp     eax, SEATS_MAX
         jbe     .ret
@@ -150,6 +152,20 @@ seats_before:                           ; before the memory for the model is sha
         mov     [logit_cols], ebx
         jmp     .ret
 .server:
+        mov     dword [seats_auto], SEATS_AUTO
+  %ifdef VULKAN
+        mov     rax, [opt_ngl]          ; with a graphics processor, try for more (-ngl 0 says without)
+        test    rax, rax
+        jz      .may
+        cmp     word [rax], '0'
+        je      .sized
+.may:
+        call    gpu_open
+        test    eax, eax
+        jz      .sized
+        mov     dword [seats_auto], SEATS_LARGE
+.sized:
+  %endif
         call    seats_want
         mov     r8d, eax
         mov     eax, [hp_vocab]
@@ -182,6 +198,14 @@ seats_after:                            ; and behind that
         jg      .ret
         call    gpu_texts_most          ; as many as the graphics processors have room for,
         mov     [seats_n], eax
+  %ifdef VULKAN
+        cmp     dword [gpu_layers], 0   ; on the processor more at a time only makes each one slower
+        jne     .devices
+        cmp     eax, SEATS_AUTO
+        jbe     .devices
+        mov     dword [seats_n], SEATS_AUTO
+.devices:
+  %endif
         call    plat_memory             ;   and half of the memory here
         shr     rax, 1
         xor     edx, edx

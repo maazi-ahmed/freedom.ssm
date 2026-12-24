@@ -360,6 +360,8 @@ def terminal():
 class Server:
     def __init__(self, folder, *args):
         self.port = free_port()
+        if '--gpu' in sys.argv:             # every server with all layers on the graphics processor
+            args = (*args, '-ngl', 99)
         self.p = subprocess.Popen([str(PROGRAM), 'serve', '--port', str(self.port), '--no-open', *map(str, args)],
                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=environment(folder))
         self.log = b''
@@ -1241,6 +1243,14 @@ def together():
         alone = [heart(p, s.post(p, **b)[1]) for p, b in asks]
     finally:
         check('the program did not end', s.end(), s.log[-900:])
+    # without -np: four, and more with a graphics processor, where many cost little more than one
+    for args, seats in (((), 16),) if '--gpu' in sys.argv else ((('-ngl', 0), 4), ((), 4)):
+        s = Server(folder, 'one', '-c', 2048, *args)
+        try:
+            n = s.get('/props')['total_slots']
+            check(f'as many seats as suit the machine {args}', n == seats, n)
+        finally:
+            check('the program did not end', s.end(), s.log[-900:])
     s = Server(folder, 'one', '-c', 8192, '-np', 4)
     try:
         check('every slot has a part of the context', [(x['id'], x['n_ctx'], x['is_processing']) for x in s.get('/slots')] == [(n, 2048, False) for n in range(4)]
@@ -1650,6 +1660,9 @@ def moved():
                 counts[reuse] = [x['timings']['cache_n'] for x in got]
             finally:
                 check('the program did not end', s.end(), s.log[-900:])
+        if '--gpu' in sys.argv:         # a cache on a graphics processor is not moved, all is read again
+            check(f'... with a graphics processor ({kv}, {seats})', replies[8] == replies[0], (replies, counts))
+            continue
         if seats > 1:                   # which seat takes a request is not ours to say
             check('... also with several seats', replies[8] == replies[0], (replies, counts))
             continue
@@ -1665,7 +1678,7 @@ def moved():
         d = s.post('/completion', prompt=' '.join(words[9:]), n_predict=1)[1]
         check('pieces that are too short are read again', d['timings']['cache_n'] < 3, d['timings'])
         d = s.post('/completion', prompt=' '.join(words[18:]), n_predict=1, n_cache_reuse=20)[1]
-        check('a request says its own length', d['timings']['cache_n'] > 90, d['timings'])
+        check('a request says its own length', '--gpu' in sys.argv or d['timings']['cache_n'] > 90, d['timings'])
     finally:
         check('the program did not end', s.end(), s.log[-900:])
 
