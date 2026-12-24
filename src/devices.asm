@@ -103,6 +103,8 @@ gpu_choose:
         mov     [n_batch], eax
 .batch_said:
         call    gpu_translate
+        cmp     dword [opt_gpu_list], 0
+        jne     gpu_missing
         ; from the last layer backwards, as long as they can go
         mov     r14d, [hp_layers]
         lea     rax, [layer_ops]
@@ -166,6 +168,31 @@ gpu_choose:
 .done:
         RESTORE rbx, rbp, r12, r13, r14, r15
         ret
+
+gpu_missing:                            ; --gpu-list: operations that no program does, and that is all
+        SAVE    rbx, r12
+        mov     rbx, [op_first]
+        mov     r12, [plan_base]
+.op:
+        cmp     r12, [plan_end]
+        jae     .done
+        cmp     dword [rbx+4], 0
+        jge     .next
+        PRINT   "no program for operation "
+        mov     rdi, [r12+OP.fn]
+        lea     rax, [image_base]
+        sub     rdi, rax
+        call    out_hex
+        PRINT   10
+.next:
+        add     rbx, 8
+        add     r12, OP_size
+        jmp     .op
+.done:
+        xor     edi, edi
+        call    out_flush
+        xor     edi, edi
+        jmp     plat_exit
 
 gpu_clear:                              ; no layer is on a device
         lea     rdx, [layers]
@@ -1015,6 +1042,18 @@ gpu_buffers:                            ; r12 = GD, r13 = GH: buffers, and what 
         call    gpu_alloc
         test    eax, eax
         jz      gpu_piece.no
+        mov     esi, [n_batch]
+        imul    esi, [moe_used]
+        test    esi, esi
+        jz      .no_experts
+        shl     rsi, 3
+        mov     rdi, r12
+        mov     edx, GPU_OWN
+        lea     rcx, [r13+GH.choice]
+        call    gpu_alloc
+        test    eax, eax
+        jz      gpu_piece.no
+.no_experts:
         RESTORE rbx, rbp, r14, r15
         ret
 
@@ -1280,6 +1319,8 @@ gpu_settle:
         lea     rbx, [r15+rax+GO.sym]
         mov     eax, [rbx+GY.kind]
         mov     rsi, [rbx+GY.what]
+        cmp     eax, SY_CHOICE
+        je      .choice
         cmp     eax, SY_KEYS            ; is it different for every text?
         jb      .same
         mov     dword [r15+GO.own], 1
@@ -1311,6 +1352,9 @@ gpu_settle:
         jmp     .set
 .batch:
         mov     rax, [r13+GH.batch+GM.address]
+        jmp     .set
+.choice:
+        mov     rax, [r13+GH.choice+GM.address]
         jmp     .set
 .rope:
         mov     rax, [r13+GH.batch+GM.address]
@@ -2745,6 +2789,11 @@ gt_names:
         GTNAME  sh_store, "store"
         GTNAME  sh_attn, "attend"
         GTNAME  sh_pick, "pick"
+        GTNAME  sh_route, "route"
+        GTNAME  sh_beside, "beside"
+        GTNAME  sh_total, "total"
+        GTNAME  sh_spread, "spread"
+        GTNAME  sh_grow, "grow"
         GTNAME  0, "?"
 section CODE
 
@@ -2764,6 +2813,13 @@ gpu_compare:
         lea     rdx, [c_query]          ; (is done elsewhere there)
         cmp     [r15+OP.fn], rdx
         je      .ret
+        mov     r8d, [r15+OP.n]
+        lea     rdx, [c_route]
+        cmp     [r15+OP.fn], rdx
+        cmove   ecx, r8d
+        lea     rdx, [b_moe]
+        cmp     [r15+OP.fn], rdx
+        cmove   ecx, r8d
         lea     rdx, [b_attn]
         cmp     [r15+OP.fn], rdx
         jne     .sized
@@ -2897,7 +2953,7 @@ gpu_close:
         mov     ebp, GPU_PIECES
         call    .free
         lea     rbx, [r13+GH.bufs]
-        mov     ebp, BUFS + 3
+        mov     ebp, BUFS + 4
         call    .free
         inc     r14d
         cmp     r14d, [gpu_used]

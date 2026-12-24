@@ -999,7 +999,7 @@ jt_BARRIER:
         xor     edx, edx
         call    jt_constant
         mov     r9d, eax
-        mov     eax, 0x108
+        mov     eax, 0x148              ; (memory of the group, and all other)
         call    jt_constant
         O       224, r9d, r9d, eax
         ret
@@ -1213,9 +1213,11 @@ jt_JWHEN:
         sete    cl
         cmp     r10d, G_EQ
         je      .known
+        cmp     r9d, eax
         setne   cl
         cmp     r10d, G_NE
         je      .known
+        cmp     r9d, eax
         setb    cl
         cmp     r10d, G_LT
         je      .known
