@@ -107,6 +107,7 @@ keep_shape:                             ; -> rax = the checksum for KI.shape, rd
         MIX     [rbx+LY.kcell]
         MIX     [rbx+LY.vcell]
         MIX     [rbx+LY.block]
+        MIX     [rbx+LY.ratio]
         MIX     [rbx+LY.window]
         add     rbx, LY_size
         dec     ecx
@@ -189,12 +190,17 @@ keep_walk:
         mov     rsi, [rbx+LY.kcache]
         mov     eax, [rbx+LY.kcell]
         call    keep_heads
+        cmp     dword [rbx+LY.same], 0
+        jne     .same
         mov     rsi, [rbx+LY.vcache]
         mov     eax, [rbx+LY.vcell]
         call    keep_heads
+.pool:
         mov     ecx, [rbx+LY.block]
         test    ecx, ecx
         jz      .next
+        cmp     dword [rbx+LY.ratio], 0
+        cmovne  ecx, [rbx+LY.ratio]
         cmp     dword [rbx+LY.follows], 0
         jne     .next
         mov     eax, [kw_past]
@@ -206,6 +212,24 @@ keep_walk:
         shl     rdx, 2
         mov     rsi, [rbx+LY.pool]
         call    keep_part
+        jmp     .next
+.same:                                  ; keys that are values, too: cells made of several tokens stand behind them
+        cmp     [rbx+LY.maker], rbx
+        jne     .pool
+        mov     ecx, [rbx+LY.ratio]
+        test    ecx, ecx
+        jz      .pool
+        mov     eax, [kw_past]
+        xor     edx, edx
+        div     ecx
+        mov     ecx, [rbx+LY.kcell]
+        mov     edx, eax
+        imul    rdx, rcx
+        mov     esi, [rbx+LY.ring]
+        imul    rsi, rcx
+        add     rsi, [rbx+LY.kcache]
+        call    keep_part
+        jmp     .pool
 .next:
         add     rbx, LY_size
         dec     ebp
