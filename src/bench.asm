@@ -178,10 +178,10 @@ bench_run:
         mov     [bn_reps], eax
 .reps_said:
         call    bench_form
-        ; a context that holds the longest test
+        jmp     .form_said
 .bad_reps:
         DIE     "-r says for bench how often each test runs, 1 to 100"
-.form_said:
+.form_said:                             ; a context that holds the longest test
         cmp     dword [opt_ctx], 0
         jg      .context_said
         lea     rsi, [bn_p]
