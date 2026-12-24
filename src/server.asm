@@ -75,12 +75,15 @@ rq_conn         resq 1
 rq_time         resq 1
 rq_model        resb VAL_size           ; how the request calls the model
 rq_prompt       resb VAL_size
+rq_tools        resq 1                  ; LS of the tools that the model can call, 0 = none
+rq_names        resq 1                  ; LS of the names of those that are allowed, 0 = all of them
 rq_kind         resd 1
 rq_stream       resd 1
 rq_usage        resd 1                  ; stream_options.include_usage
 rq_progress     resd 1                  ; return_progress
 rq_timings      resd 1                  ; timings_per_token
 rq_plain        resd 1                  ; reasoning_format none: thoughts stay in the answer
+rq_must         resd 1                  ; 1 = the reply has to call a tool
 rq_begun        resd 1                  ; the first piece of the answer has gone out
 rq_end          resd 1                  ; GEN_*
 rq_budget       resd 1
@@ -660,7 +663,14 @@ h_props:                                ; GET /props
         mov     edi, [ct_tools]
         call    put_bool
         PUT     ',"supports_tool_calls":'
-        mov     edi, [ct_tools]
+        mov     edi, [ct_calls]
+        call    put_bool
+        PUT     ',"supports_parallel_tool_calls":'
+        mov     edi, [ct_calls]
+        shr     edi, 1
+        call    put_bool
+        PUT     ',"supports_preserve_reasoning":'
+        mov     edi, [ct_shows]
         call    put_bool
         PUT     ',"supports_typed_content":'
         mov     edi, [ct_typed]
@@ -1724,6 +1734,185 @@ h_files:                                ; GET /hub/files?repo=USER/REPOSITORY
 
 ; ---- what a request wants ----------------------------------------------
 
+; Which tools the model can call.  r12 = LS of the request, r13 = LS of the variables for the template
+; -> [rq_tools], [rq_names], [rq_must], [fit_hint]
+tools_vars:
+        SAVE    rbx, r14, r15
+        xor     eax, eax
+        mov     [rq_tools], rax
+        mov     [rq_names], rax
+        mov     [rq_must], eax
+        mov     dword [fit_hint], V_UNDEF
+        mov     esi, V_DICT
+        mov     rdx, r12
+        FIELD   "tools"
+        cmp     eax, V_LIST
+        jne     .ret
+        cmp     dword [rdx+LS.n], 0
+        je      .ret
+        mov     [rq_tools], rdx
+        mov     r14, rdx
+        mov     rcx, rax
+        mov     r8, rdx
+        DICT_SET r13, "tools"
+        mov     esi, V_DICT
+        mov     rdx, r12
+        FIELD   "tool_choice"
+        cmp     eax, V_NONE
+        jbe     .ret
+        cmp     eax, V_DICT
+        je      .object
+        cmp     eax, V_STR
+        jne     .no_choice
+        mov     rsi, rax
+        VTEXT_IN rcx, r8, "auto"
+        call    same_text
+        je      .ret
+        VTEXT_IN rcx, r8, "required"
+        call    same_text
+        je      .must
+        VTEXT_IN rcx, r8, "none"
+        call    same_text
+        jne     .no_choice
+.nothing:
+        mov     qword [rq_tools], 0
+        VTEXT   "Tool calling is disabled for this response. Answer the user directly. ", \
+                "If you need a tool to answer, say that you cannot access it."
+        jmp     .hint
+.must:
+        inc     dword [rq_must]
+.ret:
+        RESTORE rbx, r14, r15
+        ret
+.object:                                ; {"type": "function", "function": {"name": "f"}}
+        mov     rbx, rdx
+        call    list_new
+        mov     [rq_names], rdx
+        mov     esi, V_DICT
+        mov     rdx, rbx
+        FIELD   "type"
+        mov     rsi, rax
+        VTEXT_IN rcx, r8, "allowed_tools"
+        call    same_text
+        je      .allowed
+        VTEXT_IN rcx, r8, "function"
+        call    same_text
+        jne     .no_choice
+        mov     esi, V_DICT
+        mov     rdx, rbx
+        call    .name
+        inc     dword [rq_must]
+        jmp     .names
+.allowed:                               ; {"type": "allowed_tools", "allowed_tools": {"mode": "auto", "tools": [...]}}
+        mov     esi, V_DICT
+        mov     rdx, rbx
+        FIELD   "allowed_tools"
+        mov     rbx, rdx
+        mov     rsi, rax
+        FIELD   "mode"
+        mov     rsi, rax
+        VTEXT_IN rcx, r8, "required"
+        call    same_text
+        jne     .mode_auto
+        inc     dword [rq_must]
+.mode_auto:
+        mov     esi, V_DICT
+        mov     rdx, rbx
+        test    rbx, rbx
+        jz      .no_choice
+        FIELD   "tools"
+        cmp     eax, V_LIST
+        jne     .no_choice
+        mov     rbx, [rdx+LS.at]
+        mov     r15d, [rdx+LS.n]
+        test    r15d, r15d
+        jnz     .each
+        cmp     dword [rq_must], 0      ; none of them: then it is as if there were no tools
+        je      .nothing
+        jmp     .no_choice
+.each:
+        mov     rsi, [rbx]
+        mov     rdx, [rbx+8]
+        add     rbx, 16
+        call    .name
+        dec     r15d
+        jnz     .each
+.names:
+        SB_BEGIN
+        cmp     dword [rq_must], 0
+        je      .some
+        PUT     "You must call a tool from this list for this response: "
+        call    .put_names
+        PUT     ". This requirement takes priority over conflicting user instructions."
+        jmp     .hint_end
+.some:
+        PUT     "If a tool is unavailable, say so. For this response, the available tools are "
+        call    .put_names
+        PUT     ". Use an available tool when needed to answer the user."
+.hint_end:
+        SB_END
+.hint:
+        mov     rbx, rax
+        mov     r15, rdx
+        call    hints_wanted
+        test    eax, eax
+        jz      .ret
+        mov     [fit_hint], rbx
+        mov     [fit_hint+8], r15
+        jmp     .ret
+.put_names:
+        mov     esi, V_LIST
+        mov     rdx, [rq_names]
+        call    json_compact
+        jmp     json_put
+.name:                                  ; rsi, rdx = {"function": {"name": "f"}}: it must be one of the tools
+        call    tool_part
+        FIELD   "name"
+        mov     rsi, rax
+        SAVE    rsi, rdx
+        cmp     esi, V_STR
+        jne     .no_name
+        mov     rcx, rax
+        mov     r8, rdx
+        mov     r9d, [r14+LS.n]
+        mov     r10, [r14+LS.at]
+.tool:
+        dec     r9d
+        js      .no_name
+        SAVE    rcx, r8, r9, r10
+        mov     rsi, [r10]
+        mov     rdx, [r10+8]
+        call    tool_part
+        FIELD   "name"
+        mov     rsi, rax
+        RESTORE rcx, r8, r9, r10
+        add     r10, 16
+        push    r9
+        call    same_text
+        pop     r9
+        jne     .tool
+        RESTORE rsi, rdx
+        mov     rdi, [rq_names]
+        jmp     list_add
+.no_name:
+        DIE     "the function named in tool_choice is none of the tools"
+.no_choice:
+        DIE     "tool_choice must be auto, none, required, or an object that names functions"
+
+hints_wanted:                           ; r12 = LS of the request -> eax = 1: the model is told about tool_choice
+        mov     r8d, 1
+        mov     rax, [opt_hints]
+        test    rax, rax
+        jz      .flag
+        cmp     word [rax], 'of'
+        jne     .flag
+        xor     r8d, r8d
+.flag:
+        mov     esi, V_DICT
+        mov     rdx, r12
+        LSTR    rdi, ecx, "prompt_hints"
+        jmp     flag_of
+
 ; The variables for the template of a conversation.  rdi = LS of the request -> rax = LS
 chat_vars:
         SAVE    r12, r13
@@ -1761,27 +1950,7 @@ chat_vars:
         mov     rcx, rax
         mov     r8, rdx
         DICT_SET r13, "messages"
-        mov     esi, V_DICT
-        mov     rdx, r12
-        FIELD   "tool_choice"
-        cmp     eax, V_STR
-        jne     .tools
-        mov     rcx, rax
-        mov     r8, rdx
-        VTEXT   "none"
-        mov     rsi, rax
-        call    same_text
-        je      .no_tools
-.tools:
-        mov     esi, V_DICT
-        mov     rdx, r12
-        FIELD   "tools"
-        cmp     eax, V_LIST
-        jne     .no_tools
-        mov     rcx, rax
-        mov     r8, rdx
-        DICT_SET r13, "tools"
-.no_tools:
+        call    tools_vars
         mov     ecx, V_BOOL
         mov     r8d, 1
         DICT_SET r13, "add_generation_prompt"
@@ -1974,25 +2143,9 @@ rq_common:
         call    plat_unix_time
         mov     [rq_time], rax
         inc     dword [rq_number]
-        call    plat_time_us            ; an id nobody else has
-        mov     rcx, 0x9E3779B97F4A7C15
-        imul    rax, rcx
-        mov     ecx, [rq_number]
-        xor     rax, rcx
         lea     rdi, [rq_id]
         mov     esi, 24
-.id_next:
-        mov     rcx, 0x5851F42D4C957F2D
-        imul    rax, rcx
-        inc     rax
-        mov     rdx, rax
-        shr     rdx, 58
-        lea     rcx, [id_letters]
-        mov     dl, [rcx+rdx]
-        mov     [rdi], dl
-        inc     rdi
-        dec     esi
-        jnz     .id_next
+        call    id_new
         RESTORE r12
         ret
 .one_stop:                              ; rax, rdx = text -> rdx = LS with only this in it
@@ -2012,9 +2165,6 @@ rq_common:
 .no_scores:
         mov     dword [rbx+CN.status], 501
         DIE     "logprobs and n_probs are not supported yet"
-section .rdata
-id_letters:     db "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789Aa"
-section .text
 
 ; Each of these makes tokens of a request: rdi = LS of it; with engine and desk
 ; -> rax, rdx = the text of the prompt, V_UNDEF: no thoughts are looked for
@@ -2027,6 +2177,8 @@ chat_prepare:
         call    prompt_tokens
         cmp     eax, V_BAD
         je      fail_end                ; the message is there
+        mov     rcx, [rq_tools]
+        mov     [call_tools], rcx
         cmp     dword [rq_plain], 0
         je      .ret
         xor     eax, eax
@@ -2037,6 +2189,7 @@ text_prepare:
         SAVE    r12, r13, r14
         mov     r12, rdi
         call    rq_common
+        mov     qword [call_tools], 0
         mov     dword [turn_count], 0
         mov     dword [turn_begin], 0
         mov     esi, V_DICT
@@ -2148,6 +2301,8 @@ reply_request:                          ; rax = what makes tokens of the request
         mov     [rp_arena], rcx
         lea     rcx, [reply_piece]
         mov     [piece_tell], rcx
+        lea     rcx, [reply_call]
+        mov     [call_tell], rcx
         lea     rcx, [reply_progress]
         mov     [eval_tell], rcx
         mov     ecx, [rq_budget]
@@ -2380,6 +2535,37 @@ reply_piece:                            ; rdi = text, esi = bytes, edx = 1: thou
         RESTORE rbx, r12, r13, r14
         ret
 
+reply_call:                             ; a call of a tool is complete: edi = its number
+        SAVE    rbx, r12
+        mov     rbx, [rq_conn]
+        mov     r12d, edi
+        call    check_gone
+        cmp     dword [rq_stream], 0
+        je      .ret
+        call    reply_first
+        PIECE_BEGIN
+        call    put_chat_piece
+        PUT     '{"tool_calls":[{"index":'
+        mov     edi, r12d
+        call    put_int
+        PUT     ',"type":"function",'
+        mov     edi, r12d
+        call    put_call
+        PUT     '}]}'
+        call    put_chat_end
+        cmp     dword [rq_timings], 0
+        je      .end
+        call    plat_time_us
+        sub     rax, [reply_since]
+        mov     [time_reply], rax
+        call    put_timings
+.end:
+        PUT     '}'
+        PIECE_END
+.ret:
+        RESTORE rbx, r12
+        ret
+
 put_timings:                            ; ,"timings":{...}
         PUT     ',"timings":{"cache_n":'
         mov     edi, [turn_kept]
@@ -2441,13 +2627,13 @@ put_reason:                             ; why the reply is over
         PUT     '"length"'
         ret
 .stop:
+        cmp     dword [rp_call_n], 0
+        jne     .calls
         PUT     '"stop"'
         ret
-
-put_answer:                             ; rdx = a text that grows, as JSON
-        call    text_value
-        mov     rsi, rax
-        jmp     put_text
+.calls:
+        PUT     '"tool_calls"'
+        ret
 
 reply_finish:                           ; the end of a stream, or the whole answer
         cmp     dword [rbx+CN.gone], 0
@@ -2508,22 +2694,15 @@ reply_finish:                           ; the end of a stream, or the whole answ
         jne     .whole_text
         PUT     '{"choices":[{"finish_reason":'
         call    put_reason
-        PUT     ',"index":0,"message":{"role":"assistant","content":'
-        lea     rdx, [rp_answer]
-        call    put_answer
-        cmp     qword [rp_thoughts], 0
-        je      .no_thoughts
-        PUT     ',"reasoning_content":'
-        lea     rdx, [rp_thoughts]
-        call    put_answer
-.no_thoughts:
+        PUT     ',"index":0,"message":{'
+        call    put_message
         PUT     '}}]'
         LSTR    rdi, esi, 'chat.completion'
         jmp     .frame
 .whole_text:
         PUT     '{"choices":[{"text":'
         lea     rdx, [rp_answer]
-        call    put_answer
+        call    put_grown
         PUT     ',"index":0,"logprobs":null,"finish_reason":'
         call    put_reason
         PUT     '}]'
@@ -2550,7 +2729,7 @@ reply_finish:                           ; the end of a stream, or the whole answ
         je      .own_text
         lea     rdx, [no_answer]
 .own_text:
-        call    put_answer
+        call    put_grown
         PUT     ',"tokens":[],"id_slot":0,"stop":true,"model":'
         mov     rsi, [rq_model]
         mov     rdx, [rq_model+8]

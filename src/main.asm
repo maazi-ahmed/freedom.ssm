@@ -34,6 +34,7 @@
 %include "jfuncs.asm"
 %include "request.asm"
 %include "chat.asm"
+%include "calls.asm"
 %include "kernels.asm"
 %include "grids.asm"
 %include "threads.asm"
@@ -99,6 +100,8 @@ start:
         call    split_init
         cmp     qword [opt_render], 0
         jne     render_file
+        cmp     qword [opt_replies], 0
+        jne     replies_file
         call    cpu_detect
         call    grids_make
         cmp     qword [opt_choose], 0

@@ -65,6 +65,16 @@ section .text
         lea     rdx, [%%s]
 %endmacro
 
+; VTEXT_IN rcx, r8, "text"   the same in other registers
+%macro VTEXT_IN 3+
+        [section .rdata]
+  %%s:  db      %3
+  %%e:
+        __SECT__
+        mov     %1, ((%%e - %%s) << 32) | V_STR
+        lea     %2, [%%s]
+%endmacro
+
 ; PUT "text"           into the text that is being written
 %macro PUT 1+
         LSTR    rdi, esi, %1
@@ -704,6 +714,22 @@ dict_set:                               ; rdi = LS, rsi, rdx = key, rcx, r8 = va
         mov     [rax+24], r8
         ret
 
+dict_drop:                              ; rdi = LS, rsi, rdx = key: takes it out
+        call    dict_find
+        test    rax, rax
+        jz      .ret
+        mov     ecx, [rdi+LS.n]
+        dec     ecx
+        mov     [rdi+LS.n], ecx
+        shl     rcx, 5
+        add     rcx, [rdi+LS.at]
+        sub     rcx, rax                ; bytes of the pairs after it
+        mov     rdi, rax
+        lea     rsi, [rax+32]
+        rep     movsb
+.ret:
+        ret
+
 dict_get:                               ; rdi = LS, rsi, rdx = key -> its value, V_UNDEF = none
         call    dict_find
         test    rax, rax
@@ -749,6 +775,13 @@ member:
         mov     rsi, ((%%e - %%s) << 32) | V_STR
         lea     rdx, [%%s]
         call    dict_set
+%endmacro
+
+; DICT_DROP ls, "name"  takes a member out
+%macro DICT_DROP 2+
+        mov     rdi, %1
+        VTEXT_IN rsi, rdx, %2
+        call    dict_drop
 %endmacro
 
 ; ---- reading JSON ----------------------------------------------------
@@ -1098,6 +1131,18 @@ json_plain:                             ; settings: one line, "a": 1, "b": 2
         mov     [js_comma], rax
         mov     [js_comma+8], rdx
         VTEXT   ": "
+        mov     [js_colon], rax
+        mov     [js_colon+8], rdx
+        RESTORE rax, rdx
+        ret
+
+json_compact:                           ; settings: "a":1,"b":2
+        call    json_plain
+        SAVE    rax, rdx
+        VTEXT   ","
+        mov     [js_comma], rax
+        mov     [js_comma+8], rdx
+        VTEXT   ":"
         mov     [js_colon], rax
         mov     [js_colon+8], rdx
         RESTORE rax, rdx

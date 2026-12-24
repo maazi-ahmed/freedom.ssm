@@ -17,20 +17,30 @@ opt_think       resq 1                  ; --reasoning on, off or auto
 opt_effort      resq 1                  ; --reasoning-effort low, medium, high ...
 opt_think_form  resq 1                  ; --reasoning-format none: thoughts stay in the answer
 opt_kwargs      resq 1                  ; --chat-template-kwargs, a JSON object
+opt_hints       resq 1                  ; --prompt-hints off: the model is not told about tool_choice
 arg_stops       resq 1                  ; LS with the text of --reverse-prompt, or 0
 tpl_arena       resb AR_size            ; the tree of the template
 run_arena       resb AR_size            ; what one rendering needs
 talk_arena      resb AR_size            ; the conversation in this window
 ct_text         resb VAL_size           ; the template
+thoughts_text   resb VAL_size           ; what thoughts_learn has got from it
 ct_typed        resd 1                  ; 1 = it wants content as [{"type": "text", "text": ...}]
 ct_system       resd 1                  ; 1 = it knows system messages
 ct_developer    resd 1                  ; 1 = and messages of a developer
 ct_tools        resd 1                  ; 1 = it shows tools to the model
 ct_think        resd 1                  ; 1 = thinking can be switched with enable_thinking
 ct_marks        resd 1                  ; which of the think_marks can appear, a bit for each pair
+ct_objects      resd 1                  ; 1 = it wants the arguments of calls as objects, 0 = as texts
+ct_langs        resd 1                  ; 1 = it translates: every message says from which language into which
+ct_thoughts     resd 1                  ; TF_*: how it wants the thoughts of earlier replies
+ct_empty        resd 1                  ; 1 = every reply must have thoughts, "" when there are none
+ct_shows        resd 1                  ; 1 = it shows the thoughts of earlier replies to the model
 fit_objects     resd 1                  ; arguments of tool calls: 1 = as objects, 0 = as texts
 fit_calls_n     resd 1                  ; how many there were
+fit_begin       resd 1                  ; 1 = a reply shall begin at the end of the prompt
 fit_system      resb VAL_size           ; what the system said, for templates that do not know it
+fit_hint        resb VAL_size           ; is added to the last message of the user; for the next prompt only
+fit_last        resd 1                  ; number of that message
 turn_count      resd 1                  ; tokens of the prompt in tokens[]
 turn_begin      resd 1                  ; the reply begins here, before that the messages
 turn_kept       resd 1                  ; tokens the cache had already
@@ -198,6 +208,8 @@ template_use:                           ; rdi, rsi = template -> ecx = 1; 0: it 
         mov     [ct_text+8], rdx
         HAS_TEXT "developer"
         mov     [ct_developer], ecx
+        HAS_TEXT "[source_lang_code]"
+        mov     [ct_langs], ecx
 
         ; is a message of the user written at all, and in which form?
         mov     dword [ct_typed], 0
@@ -234,15 +246,21 @@ template_use:                           ; rdi, rsi = template -> ecx = 1; 0: it 
         mov     rcx, rbx
         mov     r8, r12
         xor     ebx, ebx
-        cmp     esi, V_STR
-        jne     .no_switch
         cmp     ecx, V_STR
+        jne     .no_switch
+        inc     ebx                     ; (it can also be an error to switch it off)
+        cmp     esi, V_STR
         jne     .no_switch
         call    same_text
         setne   bl
 .no_switch:
         mov     [ct_think], ebx
+        mov     dword [ct_objects], 1
+        call    thoughts_learn
+        PROBE   '{"messages":[{"role":"user","content":"@u@"},{"role":"assistant","reasoning_content":"@r@","content":"@c@"},', \
+                '{"role":"user","content":"@v@"}],"add_generation_prompt":true}'
         call    marks_choose
+        call    calls_learn
         mov     ecx, 1
 .ret:
         RESTORE rbx, r12, r13
@@ -256,6 +274,221 @@ template_use:                           ; rdi, rsi = template -> ecx = 1; 0: it 
         call    log_off
         xor     ecx, ecx
         jmp     .ret
+
+TF_FIELD        equ 0                   ; thoughts of earlier replies: as they come, in "reasoning_content",
+TF_THINKING     equ 1                   ;   in "thinking",
+TF_EITHER       equ 2                   ;   the same, but then a message with calls must have no content,
+TF_PART         equ 3                   ;   as a part of the content, {"type": "thinking", "thinking": ...},
+TF_BLOCKS       equ 4                   ;   all is a list of blocks: thoughts, answer and calls
+
+; Tries out how the template shows the thoughts of an earlier reply -> [ct_thoughts], [ct_empty]
+thoughts_learn:
+        SAVE    rbx
+        mov     dword [ct_empty], 0
+        mov     dword [ct_shows], 1
+        xor     ebx, ebx
+.form:
+        mov     [ct_thoughts], ebx
+        LSTR    rdi, esi, '{"messages":[{"role":"user","content":"@u@"},{"role":"assistant","reasoning_content":"@r@",', \
+                '"content":"@c@","tool_calls":[{"id":"call00001","type":"function","function":{"name":"at_tool","arguments":{"a":"@a@"}}}]},', \
+                '{"role":"tool","tool_call_id":"call00001","name":"at_tool","content":"@t@"}],"add_generation_prompt":true}'
+        call    .look
+        jnz     .no_calls
+        cmp     ebx, TF_BLOCKS
+        jne     .found
+        mov     rax, [thoughts_text]    ; it must know this form of calls too
+        mov     rdx, [thoughts_text+8]
+        HAS_TEXT "@a@"
+        test    ecx, ecx
+        jnz     .found
+        jmp     .next
+.no_calls:
+        cmp     ebx, TF_BLOCKS
+        je      .next
+        cmp     eax, V_BAD
+        jne     .look_on
+        cmp     ebx, TF_THINKING        ; perhaps it wants only one of both
+        je      .next
+.look_on:
+        LSTR    rdi, esi, '{"messages":[{"role":"user","content":"@u@"},{"role":"assistant","reasoning_content":"@r@",', \
+                '"content":"@c@"},{"role":"user","content":"@v@"}],"add_generation_prompt":true}'
+        call    .look
+        jz      .found
+.next:
+        inc     ebx
+        cmp     ebx, TF_BLOCKS
+        jbe     .form
+        mov     dword [ct_thoughts], TF_FIELD
+        mov     dword [ct_shows], 0
+        mov     rax, [ct_text]
+        mov     rdx, [ct_text+8]
+        HAS_TEXT "<|channel|>"          ; gpt-oss shows them only sometimes, but asks whether there are some
+        test    ecx, ecx
+        jz      .found
+        mov     dword [ct_thoughts], TF_EITHER
+.found:
+        call    own_marks
+        call    .without                ; does it work without thoughts?
+        jne     .ret
+        inc     dword [ct_empty]
+        call    .without
+        jne     .ret
+        mov     dword [ct_empty], 0     ; that is not the reason
+.ret:
+        RESTORE rbx
+        ret
+.without:                               ; -> ZF set: no
+        LSTR    rdi, esi, '{"messages":[{"role":"user","content":"@u@"},{"role":"assistant","content":"@c@"},', \
+                '{"role":"user","content":"@v@"}],"add_generation_prompt":true}'
+        call    .render
+        cmp     eax, V_BAD
+        ret
+.render:
+        SAVE    rdi, rsi
+        lea     rdi, [run_arena]
+        call    use_arena
+        RESTORE rdi, rsi
+        call    json_read
+        mov     rdi, rdx
+        jmp     prompt_text
+.look:                                  ; -> ZF set: here they are; eax = V_BAD: that was an error
+        call    .render
+        mov     [thoughts_text], rax
+        mov     [thoughts_text+8], rdx
+        cmp     eax, V_STR
+        jne     .look_ret
+        mov     rsi, rax
+        VTEXT_IN rcx, r8, "@r@"
+        xor     edi, edi
+        call    find_text
+        test    rax, rax
+        js      .look_ret
+        jz      .look_yes
+        cmp     ebx, TF_PART
+        jb      .look_yes
+        cmp     byte [rdx+rax-1], "'"   ; [{'type': 'thinking', 'thinking': '@r@'}]: the template expects a text
+        je      .look_no
+        cmp     byte [rdx+rax-1], '"'
+        je      .look_no
+.look_yes:
+        cmp     eax, eax
+        ret
+.look_no:
+        xor     eax, eax
+        cmp     eax, 1
+.look_ret:
+        ret
+
+; The marks around the thoughts in [thoughts_text], when they are none of think_marks: <think:6124c78e> and
+; </think:6124c78e>, only a / is the difference -> think_table, [ct_own]
+own_marks:
+        SAVE    rbx, r12, r13, r14, r15
+        mov     dword [ct_own], 0
+        lea     rsi, [think_marks]
+        lea     rdi, [think_table]
+        mov     ecx, think_marks_end - think_marks
+        rep     movsb
+        lea     r15, [rdi-1]            ; instead of the 0 at its end
+        mov     rsi, [thoughts_text]
+        mov     rdx, [thoughts_text+8]
+        cmp     esi, V_STR
+        jne     .ret
+        VTEXT_IN rcx, r8, "@r@"
+        xor     edi, edi
+        call    find_text
+        test    rax, rax
+        js      .ret
+        mov     rbx, rdx
+        mov     r12, rsi
+        shr     r12, 32
+        lea     r14d, [rax+3]
+        mov     r13d, eax
+.back:                                  ; the mark before them
+        dec     r13d
+        js      .ret
+        cmp     byte [rbx+r13], ' '
+        jbe     .back
+        cmp     byte [rbx+r13], '>'
+        jne     .ret
+        lea     r9d, [r13+1]            ; its end
+.begin:
+        dec     r13d
+        js      .ret
+        cmp     byte [rbx+r13], '<'
+        jne     .begin
+        sub     r9d, r13d               ; its bytes
+        cmp     r9d, 3
+        jb      .ret
+        cmp     r9d, OWN_MAX - 1
+        ja      .ret
+.white:                                 ; and the one after them
+        cmp     r14d, r12d
+        jae     .ret
+        cmp     byte [rbx+r14], ' '
+        ja      .compare
+        inc     r14d
+        jmp     .white
+.compare:
+        lea     r8d, [r14+r9+1]
+        cmp     r8d, r12d
+        ja      .ret
+        lea     rsi, [rbx+r13]
+        lea     rdi, [rbx+r14]
+        xor     ecx, ecx
+        xor     edx, edx                ; 1 = the / was there
+.char:
+        cmp     ecx, r9d
+        jae     .same
+        mov     al, [rdi]
+        inc     rdi
+        cmp     al, [rsi+rcx]
+        je      .char_next
+        cmp     al, '/'
+        jne     .ret
+        test    edx, edx
+        jnz     .ret
+        inc     edx
+        jmp     .char
+.char_next:
+        inc     ecx
+        jmp     .char
+.same:
+        test    edx, edx
+        jz      .ret
+        mov     r12d, r9d
+        ; does everybody know them?
+        mov     r8, r14
+        lea     r14, [think_marks]
+.known:
+        SAVE    r8
+        call    next_mark
+        mov     r9, r8
+        RESTORE r8
+        jz      .new
+        shr     rcx, 32
+        cmp     ecx, r12d
+        jne     .known
+        lea     rsi, [rbx+r13]
+        mov     rdi, r9
+        repe    cmpsb
+        jne     .known
+        jmp     .ret
+.new:
+        mov     [r15], r12b
+        lea     rdi, [r15+1]
+        lea     rsi, [rbx+r13]
+        mov     ecx, r12d
+        rep     movsb
+        lea     ecx, [r12+1]
+        mov     [rdi], cl
+        inc     rdi
+        lea     rsi, [rbx+r8]
+        rep     movsb
+        mov     [rdi], cl               ; 0: the end
+        inc     dword [ct_own]
+.ret:
+        RESTORE rbx, r12, r13, r14, r15
+        ret
 
 token_text:                             ; edi = token -> rax, rdx = how it is written, "" for none
         mov     eax, V_STR
@@ -271,6 +504,34 @@ token_text:                             ; edi = token -> rax, rdx = how it is wr
 .ret:
         ret
 
+; TODAY "name", "format"    the date as a variable in the LS rbx, unless it has this name already
+%macro TODAY 2
+        mov     esi, V_DICT
+        mov     rdx, rbx
+        FIELD   %1
+        cmp     eax, V_UNDEF
+        jne     %%set
+        LSTR    rdi, esi, %2
+        call    today
+        mov     rcx, rax
+        mov     r8, rdx
+        DICT_SET rbx, %1
+  %%set:
+%endmacro
+
+today:                                  ; rdi, esi = format -> rax, rdx = the date
+        SAVE    rbx, r12, r13, r14
+        mov     rbx, rdi
+        mov     esi, esi
+        lea     r12, [rdi+rsi]
+        lea     rdi, [local_time]
+        call    plat_local_time
+        SB_BEGIN
+        call    time_text
+        SB_END
+        RESTORE rbx, r12, r13, r14
+        ret
+
 render:                                 ; rdi = LS of the variables -> rax, rdx = the text, V_BAD: an error, see err_text
         SAVE    rbx
         mov     rbx, rdi
@@ -284,6 +545,8 @@ render:                                 ; rdi = LS of the variables -> rax, rdx 
         mov     rcx, rax
         mov     r8, rdx
         DICT_SET rbx, "eos_token"
+        TODAY   "date_string", "%d %b %Y" ; llama.cpp gives these two names to templates
+        TODAY   "datetime", "%b %d %Y"
         mov     rdi, rbx
         lea     rax, [jinja_run]
         call    try
@@ -454,6 +717,25 @@ fit_messages:
         mov     r12, rdx
         call    list_new
         mov     r13, rdx
+        or      ebp, -1
+        cmp     dword [fit_hint], V_STR
+        jne     .last_known
+        mov     ebp, [r12+LS.n]
+.last:                                  ; the last message of the user
+        dec     ebp
+        js      .last_known
+        mov     eax, ebp
+        shl     rax, 4
+        add     rax, [r12+LS.at]
+        mov     rsi, [rax]
+        mov     rdx, [rax+8]
+        FIELD   "role"
+        mov     rsi, rax
+        VTEXT_IN rcx, r8, "user"
+        call    same_text
+        jne     .last
+.last_known:
+        mov     [fit_last], ebp
         xor     ebp, ebp
 .next:
         cmp     ebp, [r12+LS.n]
@@ -470,6 +752,7 @@ fit_messages:
         mov     r14, rdx
         call    fit_content
         call    fit_calls
+        call    fit_thoughts
         call    fit_role
         jz      .next                   ; it goes in front of the next message
         mov     esi, V_DICT
@@ -526,11 +809,11 @@ fit_role:                               ; r14 = LS of a message -> ZF set: a sys
         jz      .keep
         cmp     dword [fit_system], V_STR
         jne     .keep
-        SB_BEGIN                        ; what the system said, an empty line, the message
+        SB_BEGIN                        ; what the system said, a new line, the message
         mov     rsi, [fit_system]
         mov     rdx, [fit_system+8]
         call    put_val
-        PUT     10, 10
+        PUT     10
         mov     esi, V_DICT
         mov     rdx, r14
         FIELD   "content"
@@ -548,8 +831,8 @@ fit_role:                               ; r14 = LS of a message -> ZF set: a sys
         mov     esi, V_DICT
         mov     rdx, r14
         FIELD   "content"
-        SB_BEGIN
         mov     rsi, rax
+        SB_BEGIN                        ; (this changes rax)
         call    .put_content
         SB_END
         mov     [fit_system], rax
@@ -571,10 +854,26 @@ fit_content:                            ; r14 = LS of a message: its content bec
         mov     rdx, r14
         FIELD   "content"
         cmp     eax, V_STR
-        je      set_content
+        je      .text_known
         cmp     eax, V_LIST
         je      .parts
         mov     eax, V_STR              ; none is ""
+.text_known:
+        mov     ecx, ebp                ; (the number of the next message)
+        dec     ecx
+        cmp     ecx, [fit_last]
+        jne     set_content
+        mov     rsi, rax
+        SB_BEGIN
+        call    put_val
+        cmp     qword [sb_n], 0
+        je      .hint
+        PUT     10, 10
+.hint:
+        mov     rsi, [fit_hint]
+        mov     rdx, [fit_hint+8]
+        call    put_val
+        SB_END
         jmp     set_content
 .parts:
         SAVE    rbx, r12, r13
@@ -609,11 +908,25 @@ fit_content:                            ; r14 = LS of a message: its content bec
 .parts_done:
         SB_END
         RESTORE rbx, r12, r13
-        jmp     set_content
+        jmp     .text_known
 .no_text:
         DIE     "this program reads only text, no pictures and no sound"
 
-set_content:                            ; rax, rdx = text: the content of the message r14
+; LANGUAGE "name"      from the variables rbx (--chat-template-kwargs) to the content on the stack
+%macro LANGUAGE 1
+        mov     esi, V_DICT
+        mov     rdx, rbx
+        FIELD   %1
+        cmp     eax, V_STR
+        je      %%set
+        VTEXT   "en-GB"
+  %%set:
+        mov     rcx, rax
+        mov     r8, rdx
+        DICT_SET [rsp], %1
+%endmacro
+
+set_content:                            ; rax, rdx = text: the content of the message r14; rbx = LS of the variables
         cmp     dword [ct_typed], 0
         je      .set
         SAVE    rax, rdx
@@ -626,6 +939,11 @@ set_content:                            ; rax, rdx = text: the content of the me
         mov     rcx, [rsp+16]
         mov     r8, [rsp+8]
         DICT_SET [rsp], "text"
+        cmp     dword [ct_langs], 0
+        je      .no_langs
+        LANGUAGE "source_lang_code"
+        LANGUAGE "target_lang_code"
+.no_langs:
         call    list_new
         mov     rdi, rdx
         pop     rdx
@@ -694,6 +1012,147 @@ fit_calls:                              ; r14 = LS of a message: arguments of it
 .ret:
         ret
 
+; PART "type", "name", type and address of a value: {"type": "type", "name": value} at the end of the list rbx
+%macro PART 4
+        call    dict_new
+        push    rdx
+        VTEXT   %1
+        mov     rcx, rax
+        mov     r8, rdx
+        DICT_SET [rsp], "type"
+        mov     rcx, %3
+        mov     r8, %4
+        DICT_SET [rsp], %2
+        pop     rdx
+        mov     esi, V_DICT
+        mov     rdi, rbx
+        call    list_add
+%endmacro
+
+fit_thoughts:                           ; r14 = LS of a message: the thoughts of a reply as [ct_thoughts] says
+        mov     esi, V_DICT
+        mov     rdx, r14
+        FIELD   "role"
+        mov     rsi, rax
+        VTEXT_IN rcx, r8, "assistant"
+        call    same_text
+        jne     .no_reply
+        SAVE    rbx, r12, r13
+        mov     esi, V_DICT
+        mov     rdx, r14
+        FIELD   "reasoning_content"
+        mov     r12, rax
+        mov     r13, rdx
+        mov     ebx, [ct_thoughts]
+        cmp     ebx, TF_BLOCKS
+        je      .blocks
+        cmp     r12d, V_STR
+        je      .have
+        cmp     dword [ct_empty], 0
+        je      .ret
+        mov     ecx, V_STR
+        xor     r8d, r8d
+        DICT_SET r14, "reasoning_content"
+.ret:
+        RESTORE rbx, r12, r13
+.no_reply:
+        ret
+.have:
+        cmp     ebx, TF_FIELD
+        je      .ret
+        cmp     ebx, TF_PART
+        je      .part
+        mov     rcx, r12
+        mov     r8, r13
+        DICT_SET r14, "thinking"
+        cmp     ebx, TF_EITHER
+        jne     .ret
+        call    .calls
+        jz      .ret
+        DICT_DROP r14, "content"
+        jmp     .ret
+.part:
+        call    list_new
+        mov     rbx, rdx
+        PART    "thinking", "thinking", r12, r13
+        mov     esi, V_DICT
+        mov     rdx, r14
+        FIELD   "content"
+        mov     r12, rax
+        mov     r13, rdx
+        cmp     r12d, V_LIST
+        je      .parts
+        PART    "text", "text", r12, r13
+        jmp     .set
+.parts:                                 ; there are some already
+        mov     r12d, [r13+LS.n]
+        mov     r13, [r13+LS.at]
+.next_part:
+        dec     r12d
+        js      .set
+        mov     rsi, [r13]
+        mov     rdx, [r13+8]
+        add     r13, 16
+        mov     rdi, rbx
+        call    list_add
+        jmp     .next_part
+.set:
+        mov     ecx, V_LIST
+        mov     r8, rbx
+        DICT_SET r14, "content"
+        DICT_DROP r14, "reasoning_content"
+        jmp     .ret
+.calls:                                 ; -> rax, rdx = the calls, ZF set: there are none
+        mov     esi, V_DICT
+        mov     rdx, r14
+        FIELD   "tool_calls"
+        cmp     eax, V_LIST
+        jne     .calls_none
+        cmp     dword [rdx+LS.n], 0
+        ret
+.calls_none:
+        cmp     eax, eax
+        ret
+
+.blocks:
+        call    list_new
+        mov     rbx, rdx
+        cmp     r12d, V_STR
+        jne     .no_thoughts
+        mov     rax, r12
+        shr     rax, 32
+        jz      .no_thoughts
+        PART    "thoughts", "text", r12, r13
+.no_thoughts:
+        mov     esi, V_DICT
+        mov     rdx, r14
+        FIELD   "content"
+        cmp     eax, V_STR
+        jne     .no_answer
+        mov     r12, rax
+        mov     r13, rdx
+        shr     rax, 32
+        jz      .no_answer
+        PART    "response", "text", r12, r13
+.no_answer:
+        call    .calls
+        jz      .no_calls
+        mov     r12, rax
+        mov     r13, rdx
+        PART    "tool_calls", "calls", r12, r13
+.no_calls:
+        call    dict_new
+        push    rdx
+        mov     ecx, V_LIST
+        mov     r8, rbx
+        DICT_SET [rsp], "blocks"
+        pop     r8
+        mov     ecx, V_DICT
+        DICT_SET r14, "content"
+        DICT_DROP r14, "reasoning_content"
+        DICT_DROP r14, "tool_calls"
+        jmp     .ret
+
 ; ---- the prompt ------------------------------------------------------
 
 ; The conversation as one text.  rdi = LS of the variables for the template
@@ -703,21 +1162,45 @@ prompt_text:
         mov     rbx, rdi
         mov     esi, V_DICT
         mov     rdx, rbx
+        FIELD   "add_generation_prompt"
+        mov     [fit_begin], edx
+        mov     esi, V_DICT
+        mov     rdx, rbx
         FIELD   "messages"
         mov     r12, rax
         mov     r13, rdx
-        mov     dword [fit_objects], 1
+        mov     eax, [ct_objects]
+        mov     [fit_objects], eax
         call    .try
         cmp     eax, V_BAD
         jne     .ret
-        cmp     dword [fit_calls_n], 0  ; perhaps it wants to write the arguments as they are
+        cmp     dword [fit_calls_n], 0  ; perhaps it wants the arguments in the other form
         je      .ret
         mov     rcx, r12
         mov     r8, r13
         DICT_SET rbx, "messages"
-        mov     dword [fit_objects], 0
+        xor     dword [fit_objects], 1
         call    .try
 .ret:
+        cmp     eax, V_STR
+        jne     .done
+        ; Gemma 4 writes no beginning of a reply after calls, but one with an answer needs it
+        mov     rsi, rax
+        VTEXT_IN rcx, r8, "<turn|>", 10
+        mov     ebx, 1
+        SAVE    rax, rdx
+        call    at_end
+        RESTORE rax, rdx
+        jne     .done
+        cmp     dword [fit_begin], 0
+        je      .done
+        mov     rsi, rax
+        SB_BEGIN
+        call    put_val
+        PUT     "<|turn>model", 10
+        SB_END
+.done:
+        mov     dword [fit_hint], V_UNDEF
         RESTORE rbx, r12, r13
         ret
 .try:
@@ -1030,6 +1513,13 @@ turn_run:
         call    generate
 .over:
         mov     ebx, eax
+        mov     edi, 1
+        cmp     eax, GEN_END
+        je      .complete
+        cmp     dword [stop_found], 0
+        jne     .complete
+        inc     edi                     ; the model wanted to write more
+.complete:
         call    reply_end
         mov     dword [busy_flag], 0
         mov     eax, ebx
@@ -1040,9 +1530,10 @@ turn_run:
         RESTORE rbx, r12, r13
         ret
 
-; ---- thoughts and answer ---------------------------------------------
+; ---- thoughts, answer and calls --------------------------------------
 ;
 ; Many models think before they answer, between marks that differ from family to family.
+; Tool calls (calls.asm) are looked for only when a request has tools.
 
 section .rdata
 ; pairs: where thoughts begin, where they end
@@ -1060,24 +1551,62 @@ think_marks:    NAMES   "<think>", "</think>", \
                         "<ifm|think_fast>", "</ifm|think_fast>", \
                         "<ifm|think_faster>", "</ifm|think_faster>", \
                         `\xE2\x97\x81think\xE2\x96\xB7`, `\xE2\x97\x81/think\xE2\x96\xB7`, \
-                        "<|content_thinking|>", "<|end_message|>"
+                        "<|content_thinking|>", "<|end_message|>", \
+                        "<|open|>think<|sep|>", "<|close|>think<|sep|>", \
+                        "<|channel_start|>analysis<|content|>", "<|channel_end|>", \
+                        "<|think|>", "<|end|>"
+think_marks_end:
 ; what can stand in front of an answer and does not belong to it
 skip_marks:     NAMES   "<|start|>assistant", "<|channel|>final<|message|>", "<|channel|>commentary<|message|>", \
-                        "<|START_RESPONSE|>", "<|END_RESPONSE|>", "<|message_model|>", "<|content_text|>"
-MARKS_HARMONY   equ 1 << 2              ; pairs whose second mark ends a part of the answer too: then something
-MARKS_BLOCKS    equ 1 << 14             ;   new begins
+                        "<|START_RESPONSE|>", "<|END_RESPONSE|>", "<|message_model|>", "<|content_text|>", \
+                        "<|open|>response<|sep|>", "<|close|>message<|sep|>", "<|channel_start|>final<|content|>", \
+                        "<|START_TEXT|>", "<|END_TEXT|>", "<|begin|>assistant", "<|content|>", "<|python_tag|>", ">>>all"
+; pairs: when a template has the first text, the second one ends a part of a reply, and something new begins
+part_marks:     NAMES   "<|channel|>", "<|end|>", \
+                        "to=self", "<|eom|>", \
+                        "<|content_text|>", "<|end_message|>", \
+                        "<|open|>", "<|close|>response<|sep|>", \
+                        "<|channel_start|>", "<|channel_end|>", \
+                        "<|START_RESPONSE|>", "<|END_RESPONSE|>", \
+                        "<|START_TEXT|>", "<|END_TEXT|>", \
+                        "<|role_sep|>", "<|message_sep|>", \
+                        "<|think|>", "<|end|>"
+; parts with a header, <|channel|>final<|message|> or to=user<|message|>: how it can begin,
+head_marks:     NAMES   "<|start|>assistant", "<|channel|>", "to=", "<|message|>"
+; and for whom a part can be when it is no call
+head_users:     NAMES   "self", "user", "commentary", "assistant", "all"
+; marks that can stand in the arguments of calls
+call_marks:     NAMES   '<|"|>', "<|constrain|>", "<|message|>", "<|call|>", "<|content_"
 
 section .bss
         alignb  8
 piece_tell      resq 1                  ; called with every piece of a reply: rdi = text, esi = bytes, edx = 1: thoughts
+call_tell       resq 1                  ;   and with every call: edi = its number, from 0; or 0
+ct_part         resb VAL_size           ; the mark that ends a part, V_UNDEF = there is none
+think_table     resb think_marks_end - think_marks + 2 * (OWN_MAX + 1) ; think_marks, and those that only this template has
+OWN_MAX         equ 64
+        alignb  4
+ct_own          resd 1                  ; 1 = there are such marks, they are the last pair
+ct_heads        resd 1                  ; 1 = parts have headers
+rp_half         resd 1
 rp_close        resb VAL_size           ; the mark that ends the thoughts
 rp_answer       resq 3                  ; all of the answer: a text that grows (address, bytes, room)
 rp_thoughts     resq 3
-rp_arena        resq 1                  ; where both are kept
+rp_call         resq 3                  ; the calls, as the model has written them
+rp_arena        resq 1                  ; where these are kept
+rp_calls        resq 1                  ; LS: name, arguments and id of every call
 rp_stops        resq 1                  ; LS of texts that end the reply, or 0
+rp_head         resb VAL_size           ; the tool that a header has named
+rp_head_buf     resb 256
 rp_state        resd 1
+rp_plain        resd 1                  ; 1 = marks of thoughts are not looked for
 rp_budget       resd 1                  ; tokens for thoughts, -1 = no limit
 rp_thought_n    resd 1                  ;   and how many there were
+rp_call_n       resd 1                  ; calls that have been read
+rp_call_old     resd 1                  ;   and how many of them before these marks
+rp_call_from    resd 1                  ; bytes of rp_call that are done with
+rp_call_bare    resd 1                  ; 1 = it may be a call, but it has no marks
+rp_call_back    resd 1                  ; what the text is when there is no call: RP_ANSWER or RP_THINK
 close_n         resd 1                  ; tokens that end them, when the model does not do it
 close_at        resd 1
 close_ids       resd 32
@@ -1129,21 +1658,21 @@ RP_PLAIN        equ 0                   ; no thoughts are looked for
 RP_BEGIN        equ 1                   ; nothing but white space until now
 RP_THINK        equ 2
 RP_ANSWER       equ 3
+RP_CALL         equ 4                   ; marks of calls were there: all is collected in rp_call
 
-marks_choose:                           ; [ct_marks]: the pairs of which the template knows one mark
-        SAVE    rbx, r12, r13
-        lea     r12, [think_marks]
+; rax, rdx = what the template writes for a reply (or V_BAD) -> [ct_marks]: the pairs of which it knows one mark,
+; [ct_part], [ct_heads]
+marks_choose:
+        SAVE    rbx, rbp, r12, r13, r14, r15
+        mov     rbp, rax
+        mov     r15, rdx
+        lea     r14, [think_table]
         xor     ebx, ebx
         xor     r13d, r13d
 .next:
-        movzx   ecx, byte [r12]
-        test    ecx, ecx
+        call    next_mark
         jz      .done
-        lea     rdi, [r12+1]
-        lea     r12, [rdi+rcx]
-        mov     rax, [ct_text]
-        mov     rdx, [ct_text+8]
-        call    has_text
+        call    .known
         mov     eax, ecx
         mov     ecx, r13d
         shr     ecx, 1
@@ -1152,12 +1681,58 @@ marks_choose:                           ; [ct_marks]: the pairs of which the tem
         inc     r13d
         jmp     .next
 .done:
+        cmp     dword [ct_own], 0       ; r13d = number after the last one
+        je      .chosen
+        shr     r13d, 1
+        dec     r13d
+        bts     ebx, r13d
+.chosen:
         test    ebx, ebx
         jnz     .set
         mov     ebx, 1                  ; <think> is always possible
 .set:
         mov     [ct_marks], ebx
-        RESTORE rbx, r12, r13
+        mov     dword [ct_part], V_UNDEF
+        lea     r14, [part_marks]
+.part:
+        call    next_mark
+        jz      .heads
+        call    .known
+        mov     ebx, ecx
+        call    next_mark
+        test    ebx, ebx
+        jz      .part
+        mov     [ct_part], rcx
+        mov     [ct_part+8], r8
+.heads:
+        mov     rax, [ct_text]
+        mov     rdx, [ct_text+8]
+        HAS_TEXT "<|message|>"
+        mov     ebx, ecx
+        HAS_TEXT "<|channel|>"
+        mov     r12d, ecx
+        HAS_TEXT "to=self"
+        or      ecx, r12d
+        and     ecx, ebx
+        mov     [ct_heads], ecx
+        RESTORE rbx, rbp, r12, r13, r14, r15
+        ret
+.known:                                 ; rcx, r8 = mark -> ecx = 1: the template has it
+        mov     rdi, r8
+        shr     rcx, 32
+        SAVE    rdi, rcx
+        mov     rax, [ct_text]
+        mov     rdx, [ct_text+8]
+        call    has_text
+        mov     eax, ecx
+        RESTORE rdi, rcx
+        test    eax, eax
+        jnz     .yes
+        mov     rax, rbp
+        mov     rdx, r15
+        jmp     has_text
+.yes:
+        mov     ecx, 1
         ret
 
 mark_of:                                ; edi = control token -> rax, edx = its text when it belongs to a mark, edx = 0: no
@@ -1165,12 +1740,35 @@ mark_of:                                ; edi = control token -> rax, edx = its 
         call    token_text
         mov     r12, rax
         mov     r13, rdx
-        lea     rbx, [think_marks]
+        lea     rbx, [think_table]
         call    .look
         jnz     .yes
         lea     rbx, [skip_marks]
         call    .look
         jnz     .yes
+        lea     rbx, [part_marks]
+        call    .look
+        jnz     .yes
+        cmp     qword [call_tools], 0
+        je      .no
+        lea     rbx, [call_marks]
+        call    .look
+        jnz     .yes
+        lea     rbx, [fm_begin]         ; all marks around calls that the template has
+.literal:
+        mov     rsi, [rbx]
+        mov     rdx, [rbx+8]
+        add     rbx, VAL_size
+        mov     rcx, r12
+        mov     r8, r13
+        xor     edi, edi
+        call    find_text
+        test    rax, rax
+        jns     .yes
+        lea     rax, [fm_starts]
+        cmp     rbx, rax
+        jb      .literal
+.no:
         xor     edx, edx
         jmp     .ret
 .yes:
@@ -1203,19 +1801,39 @@ reply_begin:                            ; rax, rdx = the text of the prompt, V_U
         mov     dword [rp_len], 0
         mov     dword [rp_trim], 0
         mov     dword [rp_state], RP_PLAIN
+        mov     dword [rp_head], V_UNDEF
         mov     r12, rax
         mov     r13, rdx
         xor     eax, eax
         mov     [rp_thought_n], eax
         mov     [close_n], eax
         mov     [close_at], eax
+        mov     [rp_call_n], eax
+        mov     [rp_call_from], eax
+        mov     [rp_calls], rax
         lea     rdi, [rp_answer]
-        mov     ecx, 6
+        mov     ecx, 9
         rep     stosq
+        mov     dword [rp_plain], 0
         cmp     r12d, V_STR
-        jne     .ret
+        je      .chat
+        cmp     qword [call_tools], 0
+        je      .ret
+        mov     dword [rp_plain], 1     ; thoughts stay in the answer, but there can be calls
+        mov     dword [rp_state], RP_BEGIN
+        jmp     .ret
+.chat:
         mov     dword [rp_state], RP_BEGIN
         mov     dword [rp_trim], 1
+        mov     rsi, r12
+        mov     rdx, r13
+        VTEXT_IN rcx, r8, ">>>"         ; Functionary: a name follows, "all" is an answer
+        mov     ebx, 1
+        call    at_end
+        jne     .no_name
+        mov     dword [rp_buf], '>>>'
+        mov     dword [rp_len], 3
+.no_name:
         mov     rsi, r12                ; does the prompt end where thoughts have just begun?
         mov     rdx, r13
         mov     edi, 2
@@ -1223,7 +1841,7 @@ reply_begin:                            ; rax, rdx = the text of the prompt, V_U
         call    strip
         mov     r12, rax
         mov     r13, rdx
-        lea     r14, [think_marks]
+        lea     r14, [think_table]
 .pair:
         call    next_mark
         jz      .ret
@@ -1289,12 +1907,15 @@ text_value:                             ; rdx = a text that grows -> rax, rdx = 
         mov     rdx, [rdx]
         ret
 
-reply_tell:                             ; esi = bytes at the beginning of rp_buf, edx = 1: thoughts; the buffer stays
+buf_tell:                               ; esi = bytes at the beginning of rp_buf, edx = 1: thoughts; the buffer stays
+        lea     rdi, [rp_buf]
+reply_tell:                             ; rdi = text, esi = bytes, edx = 1: thoughts
         test    esi, esi
         jz      .ret
-        SAVE    rbx, r12
+        SAVE    rbx, r12, r13
         mov     ebx, esi
         mov     r12d, edx
+        mov     r13, rdi
         lea     rdx, [rp_answer]
         lea     rax, [rp_thoughts]
         test    r12d, r12d
@@ -1303,15 +1924,15 @@ reply_tell:                             ; esi = bytes at the beginning of rp_buf
         mov     rdi, [rp_arena]
         call    desk_take
         pop     rdx
-        lea     rdi, [rp_buf]
+        mov     rdi, r13
         mov     esi, ebx
         call    text_add
         call    desk_leave
-        lea     rdi, [rp_buf]
+        mov     rdi, r13
         mov     esi, ebx
         mov     edx, r12d
         call    [piece_tell]
-        RESTORE rbx, r12
+        RESTORE rbx, r12, r13
 .ret:
         ret
 
@@ -1360,6 +1981,248 @@ half_mark:                              ; rcx, r8 = mark -> eax = bytes at the e
         RESTORE rbx, r12
         ret
 
+; Marks of calls in rp_buf -> eax = where the first one begins, -1 = nowhere; [rp_half] = at least so many bytes
+; at the end can become one
+starts_find:
+        SAVE    rbx, r12
+        or      r12d, -1
+        cmp     qword [call_tools], 0
+        je      .done
+        xor     ebx, ebx
+.next:
+        cmp     ebx, [fm_starts_n]
+        jae     .done
+        mov     ecx, ebx
+        shl     ecx, 4
+        lea     rax, [fm_starts]
+        mov     r8, [rax+rcx+8]
+        mov     rcx, [rax+rcx]
+        call    buf_value
+        xor     edi, edi
+        call    find_text
+        test    rax, rax
+        js      .half
+        cmp     eax, r12d
+        cmovb   r12d, eax
+        jmp     .step
+.half:
+        call    half_mark
+        cmp     eax, [rp_half]
+        jbe     .step
+        mov     [rp_half], eax
+.step:
+        inc     ebx
+        jmp     .next
+.done:
+        mov     eax, r12d
+        RESTORE rbx, r12
+        ret
+
+; Harmony and Muse: every part of a reply has a header, such as <|channel|>analysis<|message|>, to=user<|message|>
+; or <|channel|>commentary to=functions.f <|constrain|>json<|message|>.  Is one at the beginning of rp_buf?
+; -> eax = 0: no; 1: yes, it is gone now, and [rp_state] is what it says; 2: it is not complete
+head_here:
+        SAVE    rbx, rbp, r12, r13, r14
+        lea     r14, [head_marks]
+        xor     ebx, ebx
+.look:
+        call    next_mark
+        jz      .no_mark
+        call    reply_feed.begins
+        jnc     .look
+        cmp     dword [rp_len], 1000
+        ja      .none
+        VTEXT_IN rcx, r8, "<|message|>"
+        call    buf_value
+        xor     edi, edi
+        call    find_text
+        test    rax, rax
+        js      .wait
+        mov     r12d, eax               ; the header has so many bytes
+        mov     esi, eax
+        shl     rsi, 32
+        or      rsi, V_STR
+        lea     rdx, [rp_buf]
+        VTEXT_IN rcx, r8, "to="
+        xor     edi, edi
+        call    find_text
+        test    rax, rax
+        js      .channel
+        lea     ebx, [rax+3]            ; for whom it is
+        mov     ebp, ebx
+.user:
+        cmp     ebp, r12d
+        jae     .user_end
+        cmp     byte [rdx+rbp], ' '
+        jbe     .user_end
+        cmp     byte [rdx+rbp], '<'
+        je      .user_end
+        inc     ebp
+        jmp     .user
+.user_end:
+        sub     ebp, ebx
+        lea     rdx, [rdx+rbx]
+        mov     r13, rdx
+        mov     esi, ebp
+        shl     rsi, 32
+        or      rsi, V_STR
+        lea     r14, [head_users]
+        call    next_mark
+        call    same_text
+        je      .thoughts
+.user_next:
+        call    next_mark
+        jz      .call
+        call    same_text
+        jne     .user_next
+        jmp     .answer
+.channel:
+        VTEXT_IN rcx, r8, "<|channel|>analysis"
+        xor     edi, edi
+        call    find_text
+        test    rax, rax
+        js      .answer
+.thoughts:
+        mov     dword [rp_state], RP_THINK
+        mov     dword [rp_trim], 1
+        mov     rax, [ct_part]
+        mov     rdx, [ct_part+8]
+        mov     [rp_close], rax
+        mov     [rp_close+8], rdx
+        jmp     .cut
+.call:                                  ; for a tool
+        cmp     qword [call_tools], 0
+        je      .answer
+        cmp     dword [fm_kind], FK_HEAD
+        jne     .answer                 ; the call has marks of its own
+        cmp     ebp, 255
+        ja      .answer
+        cmp     ebp, 10
+        jbe     .name
+        mov     rax, 'function'
+        cmp     [r13], rax
+        jne     .name
+        cmp     word [r13+8], 's.'
+        jne     .name
+        add     r13, 10
+        sub     ebp, 10
+.name:
+        lea     rdi, [rp_head_buf]
+        mov     [rp_head+8], rdi
+        mov     [rp_head+4], ebp
+        mov     dword [rp_head], V_STR
+        mov     rsi, r13
+        mov     ecx, ebp
+        rep     movsb
+        call    calls_begin
+        jmp     .cut
+.answer:
+        mov     dword [rp_state], RP_ANSWER
+.cut:
+        lea     eax, [r12+11]
+        call    reply_cut
+        mov     eax, 1
+        jmp     .ret
+.no_mark:
+        test    ebx, ebx
+        jnz     .wait
+.none:
+        xor     eax, eax
+        jmp     .ret
+.wait:
+        mov     eax, 2
+.ret:
+        RESTORE rbx, rbp, r12, r13, r14
+        ret
+
+calls_begin:                            ; from here on everything belongs to calls
+        mov     dword [rp_state], RP_CALL
+        mov     eax, [rp_call_n]
+        mov     [rp_call_old], eax
+        mov     dword [rp_call_bare], 0
+        mov     dword [rp_call_back], RP_ANSWER
+        mov     rax, [rp_call+8]
+        mov     [rp_call_from], eax
+        ret
+
+; A reply that begins with a call without any mark, such as {"name": "f", "parameters": {}}?
+; -> eax = 0: no, 1: probably, 2: more of the text is needed
+bare_here:
+        SAVE    rbx, r12, r13, r14
+        xor     eax, eax
+        cmp     qword [call_tools], 0
+        je      .ret
+        cmp     dword [fm_bare], 0
+        je      .ret
+        lea     r12, [rp_buf]
+        mov     r13d, [rp_len]
+        add     r13, r12
+        mov     dword [cl_final], 1
+        cmp     dword [fm_loose], 0
+        jne     .python
+        cmp     byte [r12], '{'
+        jne     .no
+        inc     r12
+        call    white
+        cmp     r12, r13
+        jae     .wait
+        cmp     al, '"'
+        jne     .no
+        lea     rcx, [r12+1]
+.key:
+        cmp     rcx, r13
+        jae     .wait
+        cmp     byte [rcx], '"'
+        je      .key_end
+        inc     rcx
+        jmp     .key
+.key_end:
+        lea     rdx, [r12+1]
+        mov     rsi, rcx
+        sub     rsi, rdx
+        shl     rsi, 32
+        or      rsi, V_STR
+        lea     r14, [bare_keys]
+.key_next:
+        call    next_mark
+        jz      .no
+        call    same_text
+        jne     .key_next
+        jmp     .yes
+.python:                                ; [f(a=1)]
+        cmp     byte [r12], '['
+        jne     .no
+        inc     r12
+        call    white
+        mov     rbx, r12
+.name:
+        cmp     r12, r13
+        jae     .wait
+        mov     al, [r12]
+        call    name_char
+        jne     .name_end
+        inc     r12
+        jmp     .name
+.name_end:
+        cmp     r12, rbx
+        je      .no
+        cmp     al, '('
+        jne     .no
+.yes:
+        mov     eax, 1
+        jmp     .ret
+.no:
+        xor     eax, eax
+        jmp     .ret
+.wait:
+        mov     eax, 2
+.ret:
+        RESTORE rbx, r12, r13, r14
+        ret
+section .rdata
+bare_keys:      NAMES   "name", "type", "function", "tool_name", "arguments", "parameters", "id"
+section .text
+
 ; The next text of the model: rdi, esi.  It goes on to piece_tell as soon as it is clear what it is
 reply_feed:
         SAVE    rbx, r12, r13, r14, r15
@@ -1378,40 +2241,56 @@ reply_feed:
         je      .begin
         cmp     eax, RP_THINK
         je      .think
+        cmp     eax, RP_CALL
+        je      .call
 
         ; the answer
         call    reply_stops
-        xor     ebx, ebx                ; bytes that have to wait
-        test    dword [ct_marks], MARKS_HARMONY | MARKS_BLOCKS
-        jz      .answer_all
+        mov     dword [rp_half], 0
         cmp     dword [rp_state], RP_PLAIN
         je      .answer_all
-        VTEXT   "<|end|>"
-        test    dword [ct_marks], MARKS_HARMONY
-        jnz     .part_end
-        VTEXT   "<|end_message|>"
-.part_end:
-        mov     r13, rax
-        shr     r13, 32
-        mov     rcx, rax
-        mov     r8, rdx
+        or      r12d, -1                ; where it is interrupted
+        cmp     dword [ct_part], V_STR
+        jne     .no_part
+        mov     rcx, [ct_part]
+        mov     r8, [ct_part+8]
         call    buf_value
         xor     edi, edi
         call    find_text
         test    rax, rax
-        js      .answer_half
+        js      .half_part
         mov     r12d, eax
-        mov     esi, eax
+        jmp     .no_part
+.half_part:
+        call    half_mark
+        mov     [rp_half], eax
+.no_part:
+        call    starts_find
+        cmp     eax, r12d
+        jb      .answer_call
+        cmp     r12d, -1
+        je      .answer_all
+        mov     esi, r12d               ; the end of this part
         xor     edx, edx
-        call    reply_tell
-        lea     eax, [r12+r13]
+        call    buf_tell
+        mov     eax, [ct_part+4]
+        add     eax, r12d
         call    reply_cut
         mov     dword [rp_state], RP_BEGIN
+        mov     dword [rp_trim], 1
         jmp     .again
-.answer_half:
-        call    half_mark
-        mov     ebx, eax
+.answer_call:                           ; now come calls; the white space before them belongs to nothing
+        mov     r12d, eax
+        mov     esi, eax
+        call    .without_white
+        xor     edx, edx
+        call    buf_tell
+        mov     eax, r12d
+        call    reply_cut
+        call    calls_begin
+        jmp     .again
 .answer_all:
+        mov     ebx, [rp_half]
         cmp     ebx, [stop_hold]
         cmovb   ebx, [stop_hold]
         mov     esi, [rp_len]
@@ -1419,13 +2298,29 @@ reply_feed:
         ja      .answer_tell
         sub     esi, ebx
         jle     .ret
+        cmp     qword [call_tools], 0
+        je      .answer_tell
+        call    .without_white          ; perhaps there are calls after it
 .answer_tell:
         push    rsi
         xor     edx, edx
-        call    reply_tell
+        call    buf_tell
         pop     rax
         call    reply_cut
         jmp     .ret
+
+.call:                                  ; all of it goes to the text of the calls
+        mov     rdi, [rp_arena]
+        call    desk_take
+        lea     rdi, [rp_buf]
+        mov     esi, [rp_len]
+        lea     rdx, [rp_call]
+        call    text_add
+        call    desk_leave
+        mov     dword [rp_len], 0
+        xor     edi, edi
+        call    calls_step
+        jmp     .again
 
 .think:
         mov     dword [stop_hold], 0
@@ -1446,7 +2341,7 @@ reply_feed:
         mov     esi, eax
         call    .without_white
         mov     edx, 1
-        call    reply_tell
+        call    buf_tell
         mov     eax, [rp_close+4]
         add     eax, r12d
         call    reply_cut
@@ -1455,16 +2350,38 @@ reply_feed:
         jmp     .again
 .think_half:
         call    half_mark
+        mov     [rp_half], eax
+        ; Some models forget to end their thoughts before a call, others only think about one.
+        ; So nothing goes on from here until the thoughts end, or the reply
+        call    starts_find
+        cmp     eax, -1
+        jne     .think_call
         mov     esi, [rp_len]
-        sub     esi, eax
+        sub     esi, [rp_half]
         call    .without_white
         cmp     dword [rp_len], RP_ROOM / 2
         jb      .think_tell
         mov     esi, [rp_len]           ; that much white space must not wait any longer
+        jmp     .think_tell
+.think_call:
+        mov     esi, eax
+        cmp     dword [rp_len], RP_ROOM / 2
+        jae     .think_long
+        call    .without_white
+        jmp     .think_tell
+.think_long:
+        push    rsi
+        mov     edx, 1
+        call    buf_tell
+        pop     rax
+        call    reply_cut
+        call    calls_begin
+        mov     dword [rp_call_back], RP_THINK
+        jmp     .again
 .think_tell:
         push    rsi
         mov     edx, 1
-        call    reply_tell
+        call    buf_tell
         pop     rax
         call    reply_cut
         jmp     .ret
@@ -1472,8 +2389,17 @@ reply_feed:
 .begin:                                 ; a mark, or already the answer?
         call    .skip_white
         jz      .ret
+        cmp     dword [rp_plain], 0
+        jne     .no_marks
+        cmp     dword [ct_heads], 0
+        je      .no_head
+        call    head_here
+        cmp     eax, 1
+        je      .again
+        ja      .ret
+.no_head:
         xor     ebx, ebx                ; 1 = it can still become a mark
-        lea     r14, [think_marks]
+        lea     r14, [think_table]
         xor     r15d, r15d
 .pair:
         call    next_mark
@@ -1484,8 +2410,12 @@ reply_feed:
         jc      .open
 .pair_next:
         call    next_mark
+        bt      [ct_marks], r15d
         inc     r15d
-        jmp     .pair
+        jnc     .pair
+        call    .begins                 ; thoughts end that did not begin: the template has skipped them
+        jnc     .pair
+        jmp     .over
 .pairs_done:
         lea     r14, [skip_marks]
 .skip:
@@ -1493,6 +2423,7 @@ reply_feed:
         jz      .skips_done
         call    .begins
         jnc     .skip
+.over:
         mov     rax, rcx                ; over it, and look again
         shr     rax, 32
         call    reply_cut
@@ -1500,7 +2431,20 @@ reply_feed:
 .skips_done:
         test    ebx, ebx
         jnz     .ret
+.no_marks:
+        call    tool_header
+        cmp     eax, 1
+        je      .again
+        ja      .ret
+        call    bare_here
+        cmp     eax, 1
+        je      .bare
+        ja      .ret
         mov     dword [rp_state], RP_ANSWER
+        jmp     .again
+.bare:
+        call    calls_begin
+        mov     dword [rp_call_bare], 1
         jmp     .again
 .open:
         mov     rax, rcx
@@ -1565,6 +2509,221 @@ reply_feed:
         stc
         ret
 
+; Inkling names the tool before it says what follows: f<|content_invoke_tool_json|>{"name":"f", ...
+; -> eax = 1: this was so, the name is gone; 0: no; 2: it is not clear yet
+tool_header:
+        xor     eax, eax
+        cmp     qword [call_tools], 0
+        je      .ret
+        test    dword [ct_marks], MARKS_BLOCKS
+        jz      .ret
+        lea     rdx, [rp_buf]
+        xor     r8d, r8d
+.next:
+        cmp     r8d, [rp_len]
+        jae     .wait
+        mov     al, [rdx+r8]
+        call    name_char
+        jne     .end
+        inc     r8d
+        jmp     .next
+.end:
+        test    r8d, r8d
+        jz      .no
+        mov     ecx, [rp_len]
+        sub     ecx, r8d
+        cmp     ecx, 10
+        jb      .maybe
+        mov     rax, '<|conten'
+        cmp     [rdx+r8], rax
+        jne     .no
+        mov     eax, r8d
+        call    reply_cut
+        mov     eax, 1
+.ret:
+        ret
+.maybe:
+        cmp     byte [rdx+r8], '<'
+        jne     .no
+.wait:
+        mov     eax, 2
+        ret
+.no:
+        xor     eax, eax
+        ret
+MARKS_BLOCKS    equ 1 << 14
+
+; Takes calls out of rp_call.  edi = 0: the text can go on, 1: it is complete, 2: it was cut off
+calls_step:
+        SAVE    rbx, r12, r13, r14
+        mov     r12d, edi
+.next:
+        lea     rdi, [call_arena]
+        call    desk_take
+        lea     rdi, [call_arena]
+        call    ar_reset
+        mov     eax, [rp_call_from]
+        mov     rdi, [rp_call]
+        add     rdi, rax
+        mov     rsi, [rp_call+8]
+        sub     rsi, rax
+        mov     edx, r12d
+        cmp     dword [rp_head], V_STR
+        je      .header
+        call    calls_next
+        jmp     .read
+.header:                                ; the name is known already
+        call    args_next
+        cmp     eax, 1
+        jne     .read
+        mov     rcx, [rp_head]
+        mov     [cl_name], rcx
+        mov     rcx, [rp_head+8]
+        mov     [cl_name+8], rcx
+        mov     dword [rp_head], V_UNDEF
+        jmp     .good
+.read:
+        cmp     eax, 1
+        jb      .wait
+        ja      .over
+        cmp     dword [rp_call_bare], 0 ; without marks only a name that we know tells that it is a call
+        je      .good
+        push    rdx
+        call    tool_find
+        pop     rdx
+        jz      .no_call
+.good:
+        add     [rp_call_from], edx
+        mov     rax, [rp_arena]
+        mov     [ar_now], rax
+        cmp     qword [rp_calls], 0
+        jne     .list
+        call    list_new
+        mov     [rp_calls], rdx
+.list:
+        mov     rsi, [cl_name]
+        mov     rdx, [cl_name+8]
+        call    .add
+        mov     rsi, [cl_args]
+        mov     rdx, [cl_args+8]
+        call    .add
+        mov     rsi, [cl_id]
+        mov     rdx, [cl_id+8]
+        cmp     esi, V_STR
+        je      .id
+        mov     edi, 9                  ; as long as Mistral's have to be
+        call    ar_alloc
+        mov     rbx, rax
+        mov     rdi, rax
+        mov     esi, 9
+        call    id_new
+        mov     rsi, (9 << 32) | V_STR
+        mov     rdx, rbx
+.id:
+        call    .add
+        call    desk_leave
+        mov     edi, [rp_call_n]
+        inc     dword [rp_call_n]
+        mov     rax, [call_tell]
+        test    rax, rax
+        jz      .next
+        call    rax
+        jmp     .next
+.wait:
+        call    desk_leave
+        RESTORE rbx, r12, r13, r14
+        ret
+.no_call:
+        mov     dword [rp_call_bare], 0
+        xor     edx, edx
+.over:                                  ; the text goes on without calls
+        call    desk_leave
+        mov     r13, [rp_call]
+        mov     r14d, [rp_call+8]
+        mov     ecx, [rp_call_n]
+        cmp     ecx, [rp_call_old]
+        jne     .rest
+        xor     edx, edx                ; there was no call at all: then the marks were only text
+.rest:
+        mov     eax, [rp_call_from]
+        add     eax, edx
+        add     r13, rax
+        sub     r14d, eax               ; what is left
+        mov     [rp_call+8], rax        ; (and nothing of it stays here)
+        mov     [rp_call_from], eax
+        mov     dword [rp_call_bare], 0
+        mov     ecx, [rp_call_n]
+        cmp     ecx, [rp_call_old]
+        jne     .new_part
+        mov     eax, [rp_call_back]
+        mov     [rp_state], eax
+        mov     rdi, r13                ; the first character goes on, so that the same mark is not found again
+        mov     esi, 1
+        cmp     esi, r14d
+        cmova   esi, r14d
+        add     r13, rsi
+        sub     r14d, esi
+        xor     edx, edx
+        cmp     eax, RP_THINK
+        sete    dl
+        call    reply_tell
+        jmp     .back
+.new_part:
+        mov     dword [rp_state], RP_BEGIN
+        mov     dword [rp_trim], 1
+.back:
+        cmp     r14d, RP_ROOM / 2
+        jbe     .copy
+        mov     rdi, r13                ; too much to look at it again
+        mov     esi, r14d
+        xor     edx, edx
+        call    reply_tell
+        xor     r14d, r14d
+.copy:
+        lea     rdi, [rp_buf]
+        mov     rsi, r13
+        mov     ecx, r14d
+        mov     [rp_len], ecx
+        rep     movsb
+        RESTORE rbx, r12, r13, r14
+        ret
+.add:                                   ; rsi, rdx = text: a copy of it goes to the list
+        call    text_copy
+        mov     rdi, [rp_calls]
+        mov     rsi, rax
+        jmp     list_add
+
+section .bss
+        alignb  8
+call_arena      resb AR_size
+id_count        resd 1
+section .rdata
+id_letters:     db "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789Aa"
+section .text
+
+id_new:                                 ; rdi = where to, esi = how many letters: an id nobody else has
+        SAVE    rdi, rsi
+        inc     dword [id_count]
+        call    plat_time_us
+        mov     rcx, 0x9E3779B97F4A7C15
+        imul    rax, rcx
+        mov     ecx, [id_count]
+        xor     rax, rcx
+        RESTORE rdi, rsi
+.next:
+        mov     rcx, 0x5851F42D4C957F2D
+        imul    rax, rcx
+        inc     rax
+        mov     rdx, rax
+        shr     rdx, 58
+        lea     rcx, [id_letters]
+        mov     dl, [rcx+rdx]
+        mov     [rdi], dl
+        inc     rdi
+        dec     esi
+        jnz     .next
+        ret
+
 ; Texts that end a reply ("stop" in a request)
 section .bss
         alignb  8
@@ -1624,7 +2783,34 @@ reply_stops:
 .ret:
         ret
 
-reply_end:                              ; nothing follows: what has waited goes out
+reply_end:                              ; nothing follows: what has waited goes out.  edi = 1, or 2: the reply was cut off
+        SAVE    rbx
+        mov     ebx, edi
+        cmp     dword [rp_state], RP_THINK
+        jne     .calls
+        call    starts_find             ; thoughts that did not end before a call
+        cmp     eax, -1
+        je      .calls
+        call    calls_begin
+        mov     dword [rp_call_back], RP_THINK
+        mov     rdi, [rp_arena]
+        call    desk_take
+        lea     rdi, [rp_buf]
+        mov     esi, [rp_len]
+        lea     rdx, [rp_call]
+        call    text_add
+        call    desk_leave
+        mov     dword [rp_len], 0
+.calls:
+        cmp     dword [rp_state], RP_CALL
+        jne     .rest
+        mov     edi, ebx
+        call    calls_step
+        cmp     dword [rp_len], 0       ; an answer after them, or no calls at all
+        je      .ret
+        xor     esi, esi
+        call    reply_feed
+.rest:
         mov     esi, [rp_len]
         xor     edx, edx
         mov     eax, [rp_state]
@@ -1633,8 +2819,10 @@ reply_end:                              ; nothing follows: what has waited goes 
         call    reply_feed.without_white
         mov     edx, 1
 .answer:
-        call    reply_tell
+        call    buf_tell
         mov     dword [rp_len], 0
+.ret:
+        RESTORE rbx
         ret
 
 ; ---- in this window --------------------------------------------------
