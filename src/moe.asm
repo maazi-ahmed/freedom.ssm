@@ -34,8 +34,7 @@ heads_mats      resd 1                  ; matrices of one multiplication if ever
 section .text
 
 ; The scores a (n of them) become choices.  m = experts per token, p = numbers added
-; for the choice only, i = GATE_*, j = 1: the weights add up to 1, f = scale of them,
-; q = a scale for every expert, or 0
+; for the choice only, i = GATE_*, j = 1: the weights add up to 1, f = scale of them
 c_route:
         AT      r12, to
         mov     r13d, [moe_row]
@@ -137,19 +136,6 @@ c_route:
         inc     ecx
         cmp     ecx, [r15+OP.m]
         jb      .scale
-        mov     rsi, [r15+OP.q]
-        test    rsi, rsi
-        jz      .ret
-        xor     ecx, ecx
-.own_scale:
-        mov     eax, [r13+rcx*4]
-        movss   xmm0, [rbp+rcx*4]
-        mulss   xmm0, [rsi+rax*4]
-        movss   [rbp+rcx*4], xmm0
-        inc     ecx
-        cmp     ecx, [r15+OP.m]
-        jb      .own_scale
-.ret:
         ret
 
 section .rdata
@@ -437,16 +423,22 @@ job_moe_act:                            ; one chunk per slot: act(gate) * up, in
         lea     eax, [rbp+15]
         and     eax, -16
         lea     r13, [r12+rax*4]        ; up
-        mov     rax, [r14+S_GATE_EXPS+SL.b]
         mov     rdi, r12
-        call    .bias
-        mov     rax, [r14+S_UP_EXPS+SL.b]
+        lea     rsi, [r14+S_GATE_EXPS]
+        mov     ecx, ebp
+        call    moe_more
+        mov     rdi, r12
+        lea     rsi, [r14+S_GU_EXPS]
+        lea     ecx, [rbp*2]
+        call    moe_more
         mov     rdi, r13
         cmp     qword [r14+S_GATE_EXPS+SL.w], 0
         jne     .up
         mov     rdi, r12
 .up:
-        call    .bias
+        lea     rsi, [r14+S_UP_EXPS]
+        mov     ecx, ebp
+        call    moe_more
         mov     eax, [r15+OP.i]
         shl     eax, 4
         lea     r8, [act_kernels]
@@ -463,6 +455,13 @@ job_moe_act:                            ; one chunk per slot: act(gate) * up, in
 .only:
         call    act_plain
 .quant:
+        mov     rax, [r14+S_DOWN_EXPS+SL.w]
+        mov     r13, [rax+TN.turn]
+        test    r13, r13
+        jz      .straight
+        mov     rsi, r12
+        call    turn_vector
+.straight:
         mov     r13d, [r15+OP.j]
         shr     r13d, 8
         mov     ecx, ebp
@@ -471,16 +470,48 @@ job_moe_act:                            ; one chunk per slot: act(gate) * up, in
 .done:
         RESTORE rbx, rbp, r12, r13, r14, r15
         ret
-.bias:                                  ; rdi += the row of the slot's expert in rax (TN or 0)
+
+; What stands beside the matrices of the experts: rdi = the result of one (slot rbx) with ecx floats,
+; times its scale, plus its bias.  rsi = the matrices (SL)
+moe_more:
+        SAVE    r12, r13, r14
+        mov     r12, rdi
+        mov     r13, rsi
+        mov     r14d, ecx
+        mov     rax, [r13+SL.s]
+        test    rax, rax
+        jz      .no_scale
+        mov     rcx, [moe_exp]
+        mov     ecx, [rcx+rbx*4]
+        mov     rsi, [rax+TN.data]
+        cmp     qword [rax+TN.ne1], 1
+        ja      .rows
+        cmp     qword [rax+TN.ne0], 1
+        je      .one                    ; the same for all
+        lea     rsi, [rsi+rcx*4]
+.one:
+        movss   xmm0, [rsi]
+        mov     esi, r14d
+        call    [k_scale]
+        jmp     .no_scale
+.rows:
+        imul    rcx, [rax+TN.rowb]
+        add     rsi, rcx
+        mov     ecx, r14d
+        call    [k_mulv]
+.no_scale:
+        mov     rax, [r13+SL.b]
         test    rax, rax
         jz      .ret
         mov     rcx, [moe_exp]
         mov     esi, [rcx+rbx*4]
         imul    rsi, [rax+TN.rowb]
         add     rsi, [rax+TN.data]
-        mov     ecx, ebp
-        jmp     [k_addv]
+        mov     rdi, r12
+        mov     ecx, r14d
+        call    [k_addv]
 .ret:
+        RESTORE r12, r13, r14
         ret
 
 job_moe_sum:                            ; one chunk per column
@@ -507,18 +538,11 @@ job_moe_sum:                            ; one chunk per column
         mov     eax, REF(B_MD, 0)
         call    ref_at
         push    rax
-        mov     rcx, [r15+OP.p]         ; its bias
-        mov     rcx, [rcx+S_DOWN_EXPS+SL.b]
-        test    rcx, rcx
-        jz      .no_bias
         mov     rdi, rax
-        mov     rdx, [moe_exp]
-        mov     esi, [rdx+rbx*4]
-        imul    rsi, [rcx+TN.rowb]
-        add     rsi, [rcx+TN.data]
+        mov     rsi, [r15+OP.p]
+        add     rsi, S_DOWN_EXPS
         mov     ecx, [r15+OP.n]
-        call    [k_addv]
-.no_bias:
+        call    moe_more
         pop     rsi
         pop     rbx
         mov     rax, [moe_w]
@@ -551,7 +575,8 @@ ACT_CLAMPED     equ 7                   ; min(silu(x), limit) * y, y within the 
 ACT_CLAMPED_IN  equ 8                   ; silu(min(x, limit)) * y, y within the limit
 ACT_SOFTPLUS    equ 9                   ; and these only without
 ACT_EXP         equ 10
-ACTS            equ 11
+ACT_GELU_ERF    equ 11                  ; ACT_GELU is an approximation of this one
+ACTS            equ 12
 
 %macro ACTROW 2
         dd      k_%1
@@ -596,6 +621,8 @@ act_init:                               ; after cpu_detect
         mov     [act_kernels + ACT_SOFTPLUS*16], rax
         mov     rax, [k_exp]
         mov     [act_kernels + ACT_EXP*16], rax
+        mov     rax, [k_gelu_erf]
+        mov     [act_kernels + ACT_GELU_ERF*16], rax
         lea     rax, [act_oai]
         mov     [act_kernels + ACT_OAI*16 + 8], rax
         lea     rax, [act_clamped]

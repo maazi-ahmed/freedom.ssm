@@ -17,7 +17,8 @@ TYPES = {
     'IQ2_XXS': (16, 66, 256, 0, 1 / 60), 'IQ2_XS': (17, 74, 256, 0, 1 / 60), 'IQ3_XXS': (18, 98, 256, 0, 1 / 160),
     'IQ1_S': (19, 50, 256, 0, 1 / 6), 'IQ4_NL': (20, 18, 32, 0, 1 / 60), 'IQ3_S': (21, 110, 256, 0, 1 / 150), 'IQ2_S': (22, 82, 256, 0, 1 / 60),
     'IQ4_XS': (23, 136, 256, 0, 1 / 1100), 'IQ1_M': (29, 56, 256, None, 1 / 6), 'TQ1_0': (34, 54, 256, 52, 1.2), 'TQ2_0': (35, 66, 256, 64, 0.8),
-    'MXFP4': (39, 17, 32, None, 0), 'NVFP4': (40, 36, 64, None, 0), 'Q1_0': (41, 18, 128, 0, 1), 'Q2_0': (42, 18, 64, 0, 0.8)}
+    'MXFP4': (39, 17, 32, None, 0), 'NVFP4': (40, 36, 64, None, 0), 'Q1_0': (41, 18, 128, 0, 1), 'Q2_0': (42, 18, 64, 0, 0.8),
+    'F8_E4M3': (43, 1, 1, None, 0), 'PTQ1_0': (143, 28, 128, 26, 1.2)}
 
 
 def matrix(rng, kind, rows, cols):
@@ -36,6 +37,11 @@ def matrix(rng, kind, rows, cols):
         t = rng.integers(0, 243, (len(b), 52))
         b[:, :52] = (t * 256 + 242) // 243
         b[:, 48:52] = (rng.integers(0, 81, (len(b), 4)) * 3 * 256 + 242) // 243
+    if kind == 'PTQ1_0':
+        b[:, :24] = (rng.integers(0, 243, (len(b), 24)) * 256 + 242) // 243
+        b[:, 24:26] = (rng.integers(0, 81, (len(b), 2)) * 3 * 256 + 242) // 243
+    if kind == 'F8_E4M3':       # 2 to the power of -4 or so, with both signs
+        b = rng.integers(16, 32, (len(b), 1), dtype=np.uint8) | rng.integers(0, 2, (len(b), 1), dtype=np.uint8) << 7
     if kind == 'TQ2_0':         # 3 is not used
         b[:, :64] &= ~(b[:, :64] & b[:, :64] >> 1 & 0x55)
     return b.tobytes()
@@ -55,12 +61,17 @@ def model(kind, seed=1, embd=256, ff=512, heads=4, layers=2, vocab=300):
         t += [(b + 'attn_norm.weight', None, embd), (b + 'ffn_norm.weight', None, embd)]
         t += [(b + n + '.weight', embd, embd) for n in ('attn_q', 'attn_k', 'attn_v', 'attn_output')]
         t += [(b + 'ffn_gate.weight', ff, embd), (b + 'ffn_up.weight', ff, embd), (b + 'ffn_down.weight', embd, ff)]
+    if kind in ('NVFP4', 'F8_E4M3'):    # these have a scale beside the matrix: one number, or one for every row
+        t += [(n.replace('weight', 'scale'), None, 1 if kind == 'NVFP4' else rows) for n, rows, _ in t if rows and n != 'token_embd.weight']
     head = struct.pack('<4sIQQ', b'GGUF', 3, len(t), len(meta)) + b''.join(models.text(k) + models.value(v) for k, v in meta.items())
     body = b''
+    scaled = t[-1][0].endswith('scale')
     for name, rows, cols in t:
-        data = ones if rows is None else matrix(rng, kind, rows, cols)
+        plain = rows is None or scaled and name == 'token_embd.weight'     # rows that are looked up have no scale
+        if rows and plain: data = (rng.standard_normal((rows, cols)) * cols ** -0.5).astype(np.float32).tobytes()
+        else: data = matrix(rng, kind, rows, cols) if rows else rng.uniform(0.7, 1.3, cols).astype(np.float32).tobytes() if 'scale' in name else ones
         dims = (cols,) if rows is None else (cols, rows)
-        head += models.text(name) + struct.pack(f'<I{len(dims)}QIQ', len(dims), *dims, 0 if rows is None else TYPES[kind][0], len(body))
+        head += models.text(name) + struct.pack(f'<I{len(dims)}QIQ', len(dims), *dims, 0 if plain else TYPES[kind][0], len(body))
         body += data + bytes(-len(data) % 32)
     return head + bytes(-len(head) % 32) + body
 

@@ -372,7 +372,15 @@ vconst_start:
         VCONST  c_p5,      5.0000001201e-1
         VCONST  c_gelu_a,  1.5957691216057308   ; 2*sqrt(2/pi)
         VCONST  c_gelu_b,  0.07135481627159       ; that * 0.044715
+        VCONST  c_half_neg, -0.5
+        VCONST  c_erf_p,   0.231641888          ; 0.3275911 / sqrt(2)
+        VCONST  c_erf1,    0.127414796          ; the coefficients of 7.1.26 in Abramowitz and
+        VCONST  c_erf2,    -0.142248368         ;   Stegun's handbook, each divided by two
+        VCONST  c_erf3,    0.7107068705
+        VCONST  c_erf4,    -0.7265760135
+        VCONST  c_erf5,    0.5307027145
         VCONST  c_01,      0x01010101
+        VCONST  c_02,      0x02020202
         VCONST  c_03,      0x03030303
         VCONST  c_04,      0x04040404
         VCONST  c_0f,      0x0F0F0F0F
@@ -391,6 +399,10 @@ vconst_start:
         VCONST  c_h_exp,   0x00007C00
         VCONST  c_h_bias,  112 << 23
         VCONST  c_h_tiny,  5.9604644775390625e-8        ; 2^-24
+        VCONST  c_e_abs,   0x0000007F           ; and of one of eight bits
+        VCONST  c_e_bias,  120 << 23
+        VCONST  c_e_tiny,  0.001953125                  ; 2^-9
+        VCONST  c_d7,      7
         VCONST  c_w1,      0x00010001
         VCONST  c_8f,      8.0
         VCONST  c_16f,     16.0
@@ -402,6 +414,11 @@ vconst_start:
         VCONST  c_at3,     0.28571428571
         VCONST  c_at4,     0.24
 c_0to7:         dd      0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0
+c_second:       times 4 dd 0, 0xFFFFFFFF                ; only the second of two numbers
+c_minus1:       times 4 dd 0, 0x80000000                ; signs for the second of two numbers,
+c_minus2:       times 2 dd 0, 0, 0x80000000, 0x80000000 ;   the second two of four,
+c_minus4:       dd      0, 0, 0, 0                      ;   the second four of eight
+                times 4 dd 0x80000000
         times   -(($-vconst_start) & 31) db 0
 c_packd:        dd      0, 4, 1, 5, 2, 6, 3, 7  ; order after the 256-bit packs
 c_low2:         times 2 db 0, 1, 0, 1, 4, 5, 4, 5, 8, 9, 8, 9, 12, 13, 12, 13        ; the lower half of a

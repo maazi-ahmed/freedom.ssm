@@ -25,6 +25,8 @@ UC_P            equ 4                   ; punctuation
 UC_M            equ 8                   ; mark: accents and vowel signs
 UC_S            equ 16                  ; symbol
 UC_Z            equ 32                  ; white space
+UC_NOT_SMALL    equ 64                  ; a letter that is not a small one ...
+UC_NOT_CAPITAL  equ 128                 ; ... or not a capital one; most scripts have neither
 
 struc CHS
   .classes      resd 1
@@ -43,8 +45,6 @@ r_newline:      dd 0x0A,0x0A, RANGES_END
 r_tab_newline:  dd 0x09,0x0A, RANGES_END
 r_blank:        dd 0x20,0x20, RANGES_END
 r_digits:       dd 0x30,0x39, RANGES_END
-r_upper:        dd 0x41,0x5A, RANGES_END
-r_lower:        dd 0x61,0x7A, RANGES_END
 r_latin:        dd 0x41,0x5A, 0x61,0x7A, RANGES_END
 r_ascii_marks:  dd 0x21,0x2F, 0x3A,0x40, 0x5B,0x60, 0x7B,0x7E, RANGES_END
 r_joiners:      dd 0x200C,0x200D, RANGES_END
@@ -58,8 +58,14 @@ r_han:          dd 0x3400,0x4DBF, 0x4E00,0x9FFF, 0xF900,0xFAFF, 0x20000,0x2A6DF
                 dd 0x2F800,0x2FA1F, RANGES_END
 r_wide_marks:   dd 0x2014,0x2014, 0x2018,0x2019, 0x201C,0x201D, 0x2026,0x2026, 0x3001,0x303F
                 dd 0xFE30,0xFE4F, 0xFF01,0xFF01, 0xFF0C,0xFF0C, 0xFF1A,0xFF1B, RANGES_END
-r_asian:        dd 0x0E40,0x0EFF, 0x1000,0x109F, 0x1100,0x11FF, 0x1780,0x17FF, 0x2F00,0x2FDF
-                dd 0x3040,0x30FF, 0x3400,0x4DBF, 0x4E00,0xFAFF, 0xFF65,0xFF9F, RANGES_END
+r_han_kana:     dd 0x2F00,0x2FDF, 0x3040,0x30FF, 0x3400,0x4DBF, 0x4E00,0x9FFF, 0xF900,0xFAFF
+                dd 0xFF65,0xFF9F, RANGES_END
+r_thai:         dd 0x0E00,0x0E7F, RANGES_END
+r_lao:          dd 0x0E80,0x0EFF, RANGES_END
+r_khmer:        dd 0x1780,0x17FF, RANGES_END
+r_burmese:      dd 0x1000,0x109F, 0xA9E0,0xA9FF, 0xAA60,0xAA7F, RANGES_END
+r_korean:       dd 0x1100,0x11FF, 0xAC00,0xD7AF, RANGES_END
+r_low_line:     dd 0x5F,0x5F, RANGES_END
 r_bloom:        dd 0x21,0x21, 0x28,0x29, 0x2C,0x2C, 0x2E,0x2E, 0x3F,0x3F, 0x7C,0x7C
                 dd 0x060C,0x060C, 0x06D4,0x06D4, 0x0964,0x0964, 0x2026,0x2026
                 dd 0x3001,0x3002, 0xFF0C,0xFF0C, RANGES_END
@@ -130,18 +136,24 @@ cs_table:
         SET cs_ascii,      0,                   0, r_ascii_marks, 0
         SET cs_latin,      0,                   0, r_latin,       0
         SET cs_digit,      0,                   0, r_digits,      0
-        SET cs_no_lower,   UC_L,                0, 0,             r_lower
-        SET cs_no_upper,   UC_L,                0, 0,             r_upper
-        SET cs_mark_upper, UC_L|UC_M,           0, 0,             r_lower
-        SET cs_mark_lower, UC_L|UC_M,           0, 0,             r_upper
+        SET cs_upper,      UC_NOT_SMALL|UC_M,   0, 0,             0     ; every letter but small ones
+        SET cs_lower,      UC_NOT_CAPITAL|UC_M, 0, 0,             0     ; every letter but capitals
+        SET cs_word,       UC_L|UC_M|UC_N,      0, r_low_line,    0
         SET cs_decimal,    0,                   0, r_decimal,     0
         SET cs_han,        0,                   0, r_han,         0
-        SET cs_no_han,     UC_L,                0, 0,             r_han
+        SET cs_upper_k2,   UC_NOT_SMALL|UC_M,   0, 0,             r_han
+        SET cs_lower_k2,   UC_NOT_CAPITAL|UC_M, 0, 0,             r_han
         SET cs_kana_han,   0,                   0, r_kana_han,    0
+        SET cs_not_cjk,    UC_L,                0, 0,             r_kana_han
         SET cs_hangul,     0,                   0, r_hangul,      0
         SET cs_bopomofo,   0,                   0, r_bopomofo,    0
         SET cs_wide,       0,                   0, r_wide_marks,  0
-        SET cs_asian,      0,                   0, r_asian,       0
+        SET cs_han_kana,   0,                   0, r_han_kana,    0
+        SET cs_thai,       0,                   0, r_thai,        0
+        SET cs_lao,        0,                   0, r_lao,         0
+        SET cs_khmer,      0,                   0, r_khmer,       0
+        SET cs_burmese,    0,                   0, r_burmese,     0
+        SET cs_korean,     0,                   0, r_korean,      0
         SET cs_bloom,      UC_Z,                1, r_bloom,       0
         SET cs_tab,        0,                   0, r_tab_newline, 0
         SET cs_ds_word,    0,                   0, r_ds_letters,  0
@@ -229,9 +241,14 @@ F_OPT_CONTR     equ 2                   ; or nothing
 F_THREES        equ 3                   ; digits in groups of three, counted from the right
 F_WORDS         equ 4                   ; words with single blanks between them
 F_THREES_DEC    equ 5                   ; the same without roman numbers, fractions and so on
+F_THREES_END    equ 6                   ; and only when no letter, mark or number follows
+F_WORDS_WEST    equ 7                   ; words with single blanks, but none of Chinese or Japanese
+F_NEW_LINES     equ 8                   ; ends of lines and the line behind them
+F_THREES_CUT    equ 9                   ; only the place in front of three, six, ... digits
 
         align   8, db 0
 split_fns:      dd do_contraction, do_small_contr, do_opt_contr, do_threes, do_words, do_threes_dec
+                dd do_threes_end, do_words_west, do_new_lines, do_threes_cut
 
         align   8, db 0
 p_gpt2:
@@ -244,6 +261,7 @@ p_gpt2:
         STOP
 p_llama3:
         ALT     {fn,F_CONTRACTION}
+p_llama3_plain:                         ; without the contractions
         ALT     {opt,cs_lead}, {some,cs_letter}
         ALT     {times,cs_number,1,3}
         TAIL    cs_lines
@@ -318,36 +336,44 @@ p_exaone:
         ALT     {some,cs_space}
         STOP
 p_tekken:                               ; capitals, then small letters
-        ALT     {opt,cs_lead}, {any,cs_no_lower}, {some,cs_no_upper}
-        ALT     {opt,cs_lead}, {some,cs_no_lower}, {any,cs_no_upper}
+        ALT     {opt,cs_lead}, {any,cs_upper}, {some,cs_lower}
+        ALT     {opt,cs_lead}, {some,cs_upper}, {any,cs_lower}
         ALT     {one,cs_number}
         TAIL    cs_lines2
         STOP
-p_gpt4o:
-        ALT     {opt,cs_lead}, {any,cs_no_lower}, {some,cs_no_upper}, {fn,F_OPT_CONTR}
-        ALT     {opt,cs_lead}, {some,cs_no_lower}, {any,cs_no_upper}, {fn,F_OPT_CONTR}
+p_tekken_3:
+        ALT     {opt,cs_lead}, {any,cs_upper}, {some,cs_lower}
+        ALT     {opt,cs_lead}, {some,cs_upper}, {any,cs_lower}
+        ALT     {fn,F_THREES}
+        TAIL    cs_lines2
+        STOP
+p_gpt4o:                                ; the same with contractions
+        ALT     {opt,cs_lead}, {any,cs_upper}, {some,cs_lower}, {fn,F_OPT_CONTR}
+        ALT     {opt,cs_lead}, {some,cs_upper}, {any,cs_lower}, {fn,F_OPT_CONTR}
         ALT     {times,cs_number,1,3}
         TAIL    cs_lines2
         STOP
-p_marked:                               ; words with their accents and contractions
-        ALT     {opt,cs_lead}, {some,cs_marked}, {fn,F_OPT_CONTR}
-        ALT     {times,cs_number,1,3}
-        TAIL    cs_lines2
-        STOP
-p_marked_case:                          ; p_gpt4o that knows accents
-        ALT     {opt,cs_lead}, {any,cs_mark_upper}, {some,cs_mark_lower}, {fn,F_OPT_CONTR}
-        ALT     {opt,cs_lead}, {some,cs_mark_upper}, {any,cs_mark_lower}, {fn,F_OPT_CONTR}
-        ALT     {times,cs_number,1,3}
-        TAIL    cs_lines2
-        STOP
-p_marked_1:
-        ALT     {opt,cs_lead}, {some,cs_marked}, {fn,F_OPT_CONTR}
+p_gpt4o_1:
+        ALT     {opt,cs_lead}, {any,cs_upper}, {some,cs_lower}, {fn,F_OPT_CONTR}
+        ALT     {opt,cs_lead}, {some,cs_upper}, {any,cs_lower}, {fn,F_OPT_CONTR}
         ALT     {one,cs_number}
+        TAIL    cs_lines2
+        STOP
+p_flint:
+        ALT     {opt,cs_lead}, {any,cs_upper}, {some,cs_lower}, {fn,F_OPT_CONTR}
+        ALT     {opt,cs_lead}, {some,cs_upper}, {any,cs_lower}, {fn,F_OPT_CONTR}
+        TAIL    cs_lines, cs_signs
+        STOP
+p_raon:
+        ALT     {opt,cs_blank}, {some,cs_kana_han}
+        ALT     {opt,cs_blank}, {fn,F_WORDS_WEST}
+        ALT     {fn,F_THREES}
         TAIL    cs_lines2
         STOP
 p_kimi:
         ALT     {some,cs_han}
-        ALT     {opt,cs_lead}, {some,cs_no_han}, {fn,F_OPT_CONTR}
+        ALT     {opt,cs_lead}, {any,cs_upper_k2}, {some,cs_lower_k2}, {fn,F_OPT_CONTR}
+        ALT     {opt,cs_lead}, {some,cs_upper_k2}, {any,cs_lower_k2}, {fn,F_OPT_CONTR}
         ALT     {times,cs_number,1,3}
         TAIL    cs_lines
         STOP
@@ -392,14 +418,24 @@ p_number_3:     ALT     {times,cs_number,1,3}
                 STOP
 p_digit_3:      ALT     {times,cs_digit,3,3}
                 STOP
-p_threes:       ALT     {fn,F_THREES}
-                STOP
 p_threes_dec:   ALT     {fn,F_THREES_DEC}
+                STOP
+p_threes_end:   ALT     {fn,F_THREES_END}
+                STOP
+p_threes_cut:   ALT     {fn,F_THREES_CUT}
+                STOP
+p_new_lines:    ALT     {fn,F_NEW_LINES}
                 STOP
 p_kana_han:     ALT     {some,cs_kana_han}
                 STOP
-p_asian:        ALT     {some,cs_asian}
-                STOP
+p_scripts:                              ; scripts without blanks between the words, each for itself
+        ALT     {some,cs_han_kana}
+        ALT     {some,cs_thai}
+        ALT     {some,cs_lao}
+        ALT     {some,cs_khmer}
+        ALT     {some,cs_burmese}
+        ALT     {some,cs_korean}
+        STOP
 p_mark:         ALT     {one,cs_marks}
                 STOP
 p_signs_def:    ALT     {some,cs_signs_def}
@@ -449,8 +485,8 @@ split_rules:
         RULE    0, p_signs_def, p_gpt2, p_numbers, p_digit_3
         NAMES   "default"
         RULE    RF_WHOLE|RF_BOS, p_llama3
-        NAMES   "llama3", "llama-v3", "llama-bpe", "falcon3", "falcon-h1", "pixtral", "midm-2.0", \
-                "lfm2", "jina-v5-nano"
+        NAMES   "llama3", "llama-v3", "llama-bpe", "falcon3", "falcon-h1", "midm-2.0", "lfm2", \
+                "jina-v5-nano"
         RULE    0, p_llama3
         NAMES   "dbrx", "smaug-bpe"
         RULE    RF_NO_BOS, p_llama3
@@ -459,19 +495,23 @@ split_rules:
         NAMES   "glm4", "glm5"
         RULE    RF_WHOLE, p_number_3, p_llama3_long
         NAMES   "minicpm5"
+        RULE    0, p_llama3_plain
+        NAMES   "bilge"
         RULE    0, p_jais2
         NAMES   "jais-2"
         RULE    0, p_horizon
         NAMES   "k2-horizon"
         RULE    0, p_qwen2
         NAMES   "qwen2", "deepseek-r1-qwen", "kormo", "f2llmv2", "megrez", "stablelm2", "hunyuan", \
-                "solar-open", "grok-2"
+                "solar-open", "grok-2", "domyn-edge"
         RULE    0, p_qwen2_plain
         NAMES   "ufakzeka"
-        RULE    0, p_newlines, p_qwen2
+        RULE    0, p_new_lines, p_qwen2
         NAMES   "laguna"
         RULE    0, p_qwen35
         NAMES   "qwen35"
+        RULE    RF_WHOLE, p_qwen35
+        NAMES   "qwen4"
         RULE    0, p_bailing
         NAMES   "bailingmoe", "bailingmoe2", "llada-moe"
         RULE    0, p_seed
@@ -489,31 +529,39 @@ split_rules:
         NAMES   "deepseek-v3", "hunyuan-dense", "joyai-llm", "hy_v4"
         RULE    0, p_number_3, p_kana_han, p_spark, p_number
         NAMES   "spark2_5"
-        RULE    0, p_threes, p_asian, p_deepseek3
+        RULE    0, p_numbers, p_threes_dec, p_scripts, p_deepseek3
         NAMES   "afmoe"
-        RULE    0, p_line_end, p_ds_word, p_ds_mark, p_blank_end, p_ds_east, p_numbers
+        RULE    0, p_line_end, p_ds_word, p_ds_mark, p_blank_end, p_ds_east, p_number
         NAMES   "deepseek-llm"
         RULE    0, p_line_end, p_coder_word, p_coder_mark, p_ds_east, p_number
         NAMES   "deepseek-coder"
         RULE    0, p_signs_falc, p_gpt2, p_digit_3
         NAMES   "falcon"
-        RULE    RF_WHOLE, p_youtu, p_marked_1
+        RULE    RF_WHOLE, p_youtu, p_gpt4o_1
         NAMES   "youtu"
+        RULE    0, p_number_3, p_kana_han, p_flint
+        NAMES   "flint"
+        RULE    0, p_raon               ; its authors also join letters and accents (NFC); we do not
+        NAMES   "raon"
         RULE    0, p_bloom
         NAMES   "poro-chat", "bloom", "gpt3-finnish"
         RULE    0, p_bloom, p_number
         NAMES   "viking"
         RULE    RF_WHOLE|RF_BOS, p_tekken
-        NAMES   "tekken"
+        NAMES   "tekken", "pixtral", "nemotron-3.5-embed"
+        RULE    RF_WHOLE|RF_BOS, p_tekken_3
+        NAMES   "tekken-num3"
         RULE    0, p_gpt4o
         NAMES   "gpt-4o", "llama4", "kanana2", "talkie", "minimax-m2"
-        RULE    RF_WHOLE, p_marked_case
+        RULE    RF_WHOLE, p_gpt4o
         NAMES   "granite-embed-multi-97m"
-        RULE    0, p_threes, p_marked
+        RULE    RF_WHOLE|RF_NO_BOS, p_gpt4o
+        NAMES   "inkling2"
+        RULE    0, p_threes_end, p_gpt4o
         NAMES   "tiny_aya", "cohere2moe"
         RULE    0, p_kimi
         NAMES   "kimi-k2"
-        RULE    0, p_numbers, p_threes_dec
+        RULE    0, p_numbers, p_threes_cut
         NAMES   "superbpe"
         RULE    RF_BOS, p_chameleon, p_number, p_mark, p_gpt2
         NAMES   "chameleon"
@@ -521,7 +569,7 @@ rule_gemma4:
         RULE    RF_BOS|RF_RAW|RF_LINES, p_newlines
         NAMES   "gemma4", "granite-embed-multi-311m"
         RULE    RF_RAW, p_newlines
-        NAMES   "sarvam-moe"
+        NAMES   "sarvam-moe", "domyn-small"
         dd      -1
 
 section .bss
@@ -861,7 +909,7 @@ do_contraction:                         ; esi = position -> eax = end, -1 = no; 
 .small_ret:
         ret
 
-do_threes_dec:
+count_decimals:                         ; esi = position -> r9d = where the digits from there on end
         mov     r9d, esi
 .count:
         cmp     r9d, [split_end]
@@ -872,6 +920,30 @@ do_threes_dec:
         jz      .counted
         inc     r9d
         jmp     .count
+.counted:
+        ret
+do_threes_end:
+        call    count_decimals
+        cmp     r9d, [split_end]
+        jae     do_threes_dec.counted
+        mov     edx, [rbp+r9*4]
+        mov     edi, cs_word
+        call    in_set
+        jz      do_threes_dec.counted
+        mov     eax, -1
+        ret
+do_threes_cut:
+        call    do_threes_dec
+        test    eax, eax
+        js      .ret
+        lea     ecx, [rsi+3]
+        cmp     eax, ecx
+        mov     eax, -1
+        cmove   eax, esi
+.ret:
+        ret
+do_threes_dec:
+        call    count_decimals
 .counted:
         mov     ecx, r9d
         jmp     do_threes.counted
@@ -899,35 +971,97 @@ do_threes:                              ; digits, so many that the rest can be d
         mov     eax, -1
         ret
 
+do_words_west:
+        mov     r10d, cs_not_cjk
+        jmp     do_words.go
 do_words:                               ; a letter, then letters, marks, and blanks with a letter behind
-        mov     eax, esi
-        mov     ecx, [split_end]
-        cmp     eax, ecx
-        jae     .none
-        test    dword [rbp+rax*4], UC_L << 24
+        mov     r10d, cs_letter
+.go:
+        mov     r9d, esi
+        call    .letter
         jz      .none
 .next:
-        inc     eax
-.look:
-        cmp     eax, ecx
+        inc     r9d
+        call    .letter
+        jnz     .next
+        cmp     r9d, [split_end]
         jae     .ret
-        mov     edx, [rbp+rax*4]
-        test    edx, (UC_L|UC_M) << 24
+        mov     edx, [rbp+r9*4]
+        test    edx, UC_M << 24
         jnz     .next
         and     edx, 0xFFFFFF
         cmp     edx, ' '
         jne     .ret
-        lea     edx, [rax+1]
-        cmp     edx, ecx
+        inc     r9d
+        call    .letter
+        jnz     .next
+        dec     r9d
+.ret:
+        mov     eax, r9d
+        ret
+.none:
+        mov     eax, -1
+        ret
+.letter:                                ; ZF clear when there is a letter at r9d
+        xor     eax, eax
+        cmp     r9d, [split_end]
+        jae     .no_letter
+        mov     edx, [rbp+r9*4]
+        mov     edi, r10d
+        jmp     in_set
+.no_letter:
+        test    eax, eax
+        ret
+
+do_new_lines:                           ; ends of lines, then all up to the next end of a line
+        mov     eax, esi
+        mov     ecx, [split_end]
+.line_end:
+        call    .at_end
+        jne     .line
+        mov     eax, edx
+        jmp     .line_end
+.line:
+        cmp     eax, esi
+        je      .none
+.more:
+        cmp     eax, ecx
         jae     .ret
-        test    dword [rbp+rdx*4], UC_L << 24
-        jz      .ret
-        add     eax, 2
-        jmp     .look
+        call    .at_end
+        je      .ret
+        inc     eax
+        jmp     .more
 .ret:
         ret
 .none:
         mov     eax, -1
+        ret
+.at_end:                                ; ZF set when a line ends at eax: newline with or without return -> edx = behind it
+        mov     edx, eax
+        call    .is_newline
+        je      .found
+        cmp     edx, ecx
+        jae     .not_there
+        mov     r8d, [rbp+rdx*4]
+        and     r8d, 0xFFFFFF
+        cmp     r8d, 13
+        jne     .ret
+        inc     edx
+        call    .is_newline
+        jne     .ret
+.found:
+        inc     edx
+        cmp     eax, eax
+        ret
+.is_newline:                            ; ZF set when there is one at edx
+        cmp     edx, ecx
+        jae     .not_there
+        mov     r8d, [rbp+rdx*4]
+        and     r8d, 0xFFFFFF
+        cmp     r8d, 10
+        ret
+.not_there:
+        cmp     ecx, -1
         ret
 
 ; Cuts a text into words.  rdi = text (valid UTF-8), esi = bytes -> eax = characters;
@@ -1000,6 +1134,7 @@ split_words:
         pop     rdi
         cmp     eax, r14d
         jg      .match
+        je      .place
 .skip:
         movzx   eax, byte [rdi+IT.kind]
         add     rdi, IT_size
@@ -1012,6 +1147,9 @@ split_words:
         mov     r14d, eax
         mov     byte [rdx+r14], 1
         jmp     .char_done
+.place:                                 ; a match of no characters
+        mov     rdx, [split_cut]
+        mov     byte [rdx+r14], 1
 .no_match:
         inc     r14d
 .char_done:

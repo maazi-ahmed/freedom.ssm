@@ -15,9 +15,11 @@ layers          resb LAYERS_MAX * LY_size
 mats            resq 2 * MATS_MAX       ; (tensor, result) of every multiplication
 mats_n          resd 1
 wide_x          resd 1                  ; the widest vector that is multiplied or unpacked
-g_op            resq 1                  ; the multiplication that is being put together:
-g_n             resd 1                  ;   its operation c_quant, floats of the vector,
+g_turn          resq 1                  ; the multiplication that is being put together: how the
+g_n             resd 1                  ;   vector is turned for some matrices, its floats,
 g_src           resd 1                  ;   the vector,
+g_kinds         resd 2                  ;   the kinds of weights that take it as it is, and turned,
+g_rest          resd 1                  ;   0 or 1: which of these the experts take, -1 = no experts,
 g_first         resd 1                  ;   its first entry in mats
 g_slots         resq 16                 ;   and the slots
 g_refs          resd 16                 ;   results
@@ -139,18 +141,28 @@ check_used:
 .tensor:
         test    r12, r12
         jz      .done
-        cmp     dword [rbx+TN.used], 0
-        jne     .next
+        cmp     dword [rbx+TN.used], 1
+        ja      .next
+        je      .used
         mov     rdi, [rbx+TN.name]
         mov     esi, [rbx+TN.nlen]
         call    .known
         je      .next
+.missing:
         call    fail_begin
         PRINT   "this model has a part that is not supported yet: the tensor "
         mov     rdi, [rbx+TN.name]
         mov     esi, [rbx+TN.nlen]
         call    out_str
         jmp     fail_end
+.used:                                  ; are its vectors turned as they have to be?
+        mov     eax, [rbx+TN.turned]
+        mov     ecx, eax
+        shr     ecx, 2
+        not     ecx
+        and     eax, ecx
+        test    eax, TURN_IN | TURN_ROWS
+        jnz     .missing
 .next:
         add     rbx, TN_size
         dec     r12
@@ -180,6 +192,12 @@ check_used:
         cmp     [rdi], rcx
         je      .ret
         mov     rcx, 'input_sc'
+        cmp     [rdi], rcx
+        je      .ret
+        mov     rcx, '.k_scale'         ; for caches in 8 bits
+        cmp     [rdi], rcx
+        je      .ret
+        mov     rcx, '.v_scale'
         cmp     [rdi], rcx
         je      .ret
         inc     rdi
@@ -264,7 +282,7 @@ tn_check:
         jmp     fail_end
 
 vec_data:                               ; rdi = TN of a vector, esi = floats -> rax = the floats
-        SAVE    rbx, r12, r14
+        SAVE    rbx, r12, r13, r14
         mov     rbx, rdi
         mov     esi, esi
         xor     edx, edx
@@ -274,15 +292,17 @@ vec_data:                               ; rdi = TN of a vector, esi = floats -> 
         je      .ret
         cmp     dword [rbx+TN.class], CL_F
         jne     .bad
+        mov     r13, [rbx+TN.ne1]
+        imul    r13, [rbx+TN.ne2]       ; rows
         mov     rdi, [rbx+TN.ne0]
-        imul    rdi, [rbx+TN.ne1]
+        imul    rdi, r13
         add     rdi, [rbx+TN.ne0]
         lea     rdi, [rdi*4+256]
         call    mem_alloc
         push    rax
         mov     r12, rax
         mov     rcx, [rbx+TN.ne0]
-        imul    rcx, [rbx+TN.ne1]
+        imul    rcx, r13
         lea     r14, [rax+rcx*4+127]
         and     r14, -64
         push    0
@@ -294,13 +314,12 @@ vec_data:                               ; rdi = TN of a vector, esi = floats -> 
         mov     rcx, [rbx+TN.ne0]
         lea     r12, [r12+rcx*4]
         inc     qword [rsp]
-        mov     rcx, [rsp]
-        cmp     rcx, [rbx+TN.ne1]
+        cmp     [rsp], r13
         jb      .row
         pop     rcx
         pop     rax
 .ret:
-        RESTORE rbx, r12, r14
+        RESTORE rbx, r12, r13, r14
         ret
 .bad:
         mov     rdi, rbx
@@ -430,25 +449,37 @@ e_limits:                               ; rax = operation, ecx = activation, rdx
 g_begin:                                ; esi = the vector, edx = n
         mov     [g_src], esi
         mov     [g_n], edx
-        mov     ecx, edx
-        cmp     ecx, [wide_x]
+        cmp     edx, [wide_x]
         jbe     .wide
-        mov     [wide_x], ecx
+        mov     [wide_x], edx
 .wide:
         mov     eax, [mats_n]
         mov     [g_first], eax
-        lea     rdi, [c_quant]
-        xor     edx, edx
-        xor     r8d, r8d
-        xor     r9d, r9d
-        call    col_op
-        mov     [g_op], rax
+        xor     eax, eax
+        mov     [g_turn], rax
+        mov     [g_kinds], rax          ; both
+        dec     eax
+        mov     [g_rest], eax
         ret
 
-g_kind:                                 ; rdi = TN: the vector is needed in the form for its weights too
+; rdi = TN (kept): the vector is needed in the form for its weights -> eax = 1: and turned
+g_kind:
         mov     ecx, [rdi+TN.class]
-        mov     rax, [g_op]
-        bts     [rax+OP.i], ecx
+        lea     rdx, [g_kinds]
+        xor     eax, eax
+        test    dword [rdi+TN.turned], TURN_IN
+        jz      .set
+        inc     eax
+        or      dword [rdi+TN.turned], TURN_IN * TURN_DONE
+        mov     r8, [rdi+TN.turn]
+        cmp     qword [g_turn], 0
+        je      .first
+        cmp     [g_turn], r8
+        jne     turn_unknown
+.first:
+        mov     [g_turn], r8
+.set:
+        bts     [rdx+rax*4], ecx
         ret
 
 ; Plain rows whose length is no multiple of 16 are copied, with zeros behind them: the
@@ -537,34 +568,42 @@ g_slot:
 .full:
         DIE     "the model has too many matrices"
 
-g_run:                                  ; the multiplication, then what the slots add to the results
+; The multiplications: of the matrices that take the vector as it is, and of those for which it is
+; turned.  Then what the slots add to the results.  The 8-bit forms of the vector stay as the last
+; ones need them, so the ones that the experts take come last.
+g_run:
         SAVE    rbx, r12, r13
         mov     r12d, [mats_n]
         sub     r12d, [g_first]
+        xor     r13d, r13d              ; matrices that take the vector as it is
+        call    .sort
+        mov     ebx, [g_rest]
+        and     ebx, 1
+        xor     ebx, 1                  ; 1: the turned ones come first
+        call    .part
+        xor     ebx, 1
+        call    .part
+        test    r12d, r12d
         jz      .done
-        lea     rdi, [b_mul]
-        call    wait_op
-        mov     [rax+OP.m], r12d
-        mov     ecx, [g_src]
-        mov     [rax+OP.to], ecx
-        mov     ecx, [g_n]
-        mov     [rax+OP.n], ecx
-        mov     ecx, [g_first]
-        shl     ecx, 4
-        lea     rdx, [mats]
-        add     rdx, rcx
-        mov     [rax+OP.p], rdx
         xor     ebx, ebx
 .next:
         lea     rax, [g_slots]
         mov     r13, [rax+rbx*8]
-        mov     rdi, [r13+SL.s]
-        test    rdi, rdi
+        mov     rdx, [r13+SL.s]
+        test    rdx, rdx
         jz      .no_scale
-        mov     dword [rdi+TN.used], 1
-        cmp     dword [rdi+TN.type], T_F32
-        jne     .no_scale
-        mov     rax, [rdi+TN.data]
+        mov     dword [rdx+TN.used], 1
+        mov     rdi, rdx
+        cmp     dword [rdx+TN.type], T_F32
+        jne     tn_check.type
+        cmp     qword [rdx+TN.ne0], 1
+        je      .one_scale
+        call    .place                  ; a number for every row
+        lea     rdi, [c_mulp]
+        call    e_vector
+        jmp     .no_scale
+.one_scale:
+        mov     rax, [rdx+TN.data]
         movss   xmm0, [rax]
         call    .place
         call    e_scale
@@ -588,6 +627,113 @@ g_run:                                  ; the multiplication, then what the slot
         lea     rax, [g_rows]
         mov     ecx, [rax+rbx*4]
         ret
+
+.part:                                  ; ebx = 0: the matrices that take the vector as it is, 1: turned
+        lea     rax, [g_kinds]
+        cmp     dword [rax+rbx*4], 0
+        je      .ret
+        mov     esi, [g_src]
+        test    ebx, ebx
+        jz      .same_vector
+        lea     rdi, [c_turn]
+        mov     edx, esi
+        mov     esi, REF(B_H, 0)
+        call    .step
+        mov     rcx, [g_turn]
+        mov     [rax+OP.p], rcx
+        mov     esi, REF(B_H, 0)
+.same_vector:
+        push    rsi
+        lea     rdi, [c_quant]
+        xor     edx, edx
+        call    .step
+        pop     rsi
+        lea     rdx, [g_kinds]
+        mov     ecx, [rdx+rbx*4]
+        mov     [rax+OP.i], ecx
+        ; r13d matrices of the first kind, then the others
+        xor     edx, edx
+        mov     ecx, r13d
+        test    ebx, ebx
+        jz      .counted
+        mov     edx, r13d
+        mov     ecx, r12d
+        sub     ecx, r13d
+.counted:
+        test    ecx, ecx                ; only the experts want the vector
+        jz      .ret
+        add     edx, [g_first]
+        push    rcx
+        push    rdx
+        push    rsi
+        lea     rdi, [b_mul]
+        call    wait_op
+        pop     rcx
+        mov     [rax+OP.to], ecx
+        pop     rcx
+        shl     ecx, 4
+        lea     rdx, [mats]
+        add     rdx, rcx
+        mov     [rax+OP.p], rdx
+        pop     rcx
+        mov     [rax+OP.m], ecx
+        mov     ecx, [g_n]
+        mov     [rax+OP.n], ecx
+.ret:
+        ret
+.step:
+        mov     ecx, [g_n]
+        xor     r8d, r8d
+        xor     r9d, r9d
+        jmp     col_op
+
+; The matrices of the first kind go before the others: r12d of them -> r13d = those
+.sort:
+        cmp     r13d, r12d
+        jae     .ret
+        lea     rax, [g_slots]
+        mov     rax, [rax+r13*8]
+        mov     rax, [rax+SL.w]
+        test    dword [rax+TN.turned], TURN_IN
+        jnz     .look
+        inc     r13d
+        jmp     .sort
+.look:                                  ; is there one behind this place?
+        mov     ebx, r13d
+.look_next:
+        inc     ebx
+        cmp     ebx, r12d
+        jae     .ret
+        lea     rax, [g_slots]
+        mov     rax, [rax+rbx*8]
+        mov     rax, [rax+SL.w]
+        test    dword [rax+TN.turned], TURN_IN
+        jnz     .look_next
+        ; the two change places
+        lea     rdx, [g_slots]
+        mov     rax, [rdx+rbx*8]
+        xchg    rax, [rdx+r13*8]
+        mov     [rdx+rbx*8], rax
+        lea     rdx, [g_refs]
+        mov     eax, [rdx+rbx*4]
+        xchg    eax, [rdx+r13*4]
+        mov     [rdx+rbx*4], eax
+        lea     rdx, [g_rows]
+        mov     eax, [rdx+rbx*4]
+        xchg    eax, [rdx+r13*4]
+        mov     [rdx+rbx*4], eax
+        mov     esi, [g_first]
+        lea     edi, [rsi+rbx]
+        add     esi, r13d
+        shl     esi, 4
+        shl     edi, 4
+        lea     rdx, [mats]
+        movups  xmm0, [rdx+rsi]
+        movups  xmm1, [rdx+rdi]
+        movups  [rdx+rsi], xmm1
+        movups  [rdx+rdi], xmm0
+        inc     r13d
+        jmp     .sort
 
 %macro GSLOT 3                          ; slot of the layer, result, rows
         lea     rdi, [r15+%1]
@@ -681,6 +827,10 @@ attn_core:
         xor     r9d, r9d
         call    col_op
 .no_temp:
+        cmp     dword [r15+LY.block], 0
+        je      .no_blocks
+        call    blocks_keep
+.no_blocks:
         lea     rdi, [c_query]
         mov     esi, REF(B_Q, 0)
         xor     edx, edx
@@ -689,8 +839,12 @@ attn_core:
         xor     r9d, r9d
         call    col_op
         mov     [rax+OP.p], r15
-        mov     edi, (1 << B_X) | (1 << B_T) | (1 << B_S) | (1 << B_Q) | (1 << B_E) | (1 << B_P)
+        mov     edi, (1 << B_X) | (1 << B_T) | (1 << B_S) | (1 << B_Q) | (1 << B_E) | (1 << B_P) | (1 << B_C)
         call    layer_crop
+        cmp     dword [r15+LY.block], 0
+        je      .no_choice
+        call    blocks_choose
+.no_choice:
         mov     rax, [r15+S_SINKS+SL.w]
         test    rax, rax
         jz      .no_sinks
@@ -704,6 +858,11 @@ attn_core:
         mov     dword [rbx+OP.to], REF(B_A, 0)
         mov     dword [rbx+OP.from], REF(B_Q, 0)
         mov     [rbx+OP.p], r15
+        xor     eax, eax
+        mov     ecx, REF(B_R, 0)
+        cmp     [r15+LY.block], eax
+        cmovne  eax, ecx
+        mov     [rbx+OP.i], eax
         mov     esi, REF(B_A, 0)
         mov     ecx, [r15+LY.hvp]
         imul    ecx, [r15+LY.heads]
@@ -966,6 +1125,7 @@ attn_std:
         GSLOT   S_V, ebx, [at_vw]
 .multiply:
         call    attn_gate_in
+        call    blocks_in
         call    g_run
         mov     rax, [r15+S_QKV+SL.w]
         or      rax, [r15+S_V+SL.w]
@@ -1229,7 +1389,12 @@ moe_std:
         mov     edx, [moe_n]
         call    g_begin
         call    .kinds
+        call    g_run
 .experts:
+        cmp     dword [g_rest], 1       ; does the vector have to be turned for them?
+        jne     .vector_known
+        mov     ebx, REF(B_H, 0)
+.vector_known:
         lea     rdi, [b_moe]
         call    wait_op
         push    rax
@@ -1254,6 +1419,10 @@ moe_std:
         mov     edx, [moe_n]
         mov     rdi, r12
         call    tn_check
+        mov     eax, [r12+TN.turned]
+        and     eax, TURN_IN
+        shl     eax, 2                  ; TURN_DONE: job_moe_act does so
+        or      [r12+TN.turned], eax
         mov     ecx, [r12+TN.ne0]
         cmp     ecx, [wide_x]
         jbe     .wide
@@ -1297,12 +1466,14 @@ moe_std:
         or      eax, [rc_moe_first]
         pop     rcx
         mov     [rcx+OP.j], eax
-        mov     rax, [r15+S_GATE_EXPS+SL.b]
-        call    .expert_bias
-        mov     rax, [r15+S_UP_EXPS+SL.b]
-        call    .expert_bias
-        mov     rax, [r15+S_DOWN_EXPS+SL.b]
-        call    .expert_bias
+        lea     rdi, [r15+S_GATE_EXPS]
+        call    .expert_more
+        lea     rdi, [r15+S_UP_EXPS]
+        call    .expert_more
+        lea     rdi, [r15+S_GU_EXPS]
+        call    .expert_more
+        lea     rdi, [r15+S_DOWN_EXPS]
+        call    .expert_more
         cmp     qword [r15+S_LAT_DOWN+SL.w], 0
         je      .full
         mov     esi, r13d
@@ -1406,7 +1577,14 @@ moe_std:
         mov     rdi, [r15+S_UP_EXPS+SL.w]
 .kind:
         test    rdi, rdi
-        jnz     g_kind
+        jz      .no_shared
+        call    g_kind
+        cmp     dword [g_rest], 0
+        jl      .first_kind
+        cmp     [g_rest], eax           ; all of them take the same one
+        jne     turn_unknown
+.first_kind:
+        mov     [g_rest], eax
         ret
 .expert_tensor:                         ; rdi = TN, edx = rows; ebx collects the kinds
         push    rdx
@@ -1416,11 +1594,36 @@ moe_std:
         bts     ebx, ecx
         pop     rdx
         ret
-.expert_bias:                           ; rax = TN or 0
+.expert_more:                           ; rdi = slot: is what stands beside the matrices as it should be?
+        mov     rax, [rdi+SL.b]
         test    rax, rax
+        jz      .expert_scale
+        mov     dword [rax+TN.used], 1
+        cmp     dword [rax+TN.type], T_F32
+        jne     .bad
+.expert_scale:                          ; one number, one for every expert, or one for all rows of each
+        mov     rax, [rdi+SL.s]
+        mov     rdx, [rdi+SL.w]
+        test    rax, rax
+        jz      .no_shared
+        test    rdx, rdx
         jz      .no_shared
         mov     dword [rax+TN.used], 1
         cmp     dword [rax+TN.type], T_F32
+        jne     .bad
+        mov     rcx, [rax+TN.ne0]
+        cmp     qword [rax+TN.ne1], 1
+        ja      .scale_rows
+        cmp     rcx, 1
+        je      .no_shared
+        cmp     rcx, [rdx+TN.ne2]
+        jne     .bad
+        ret
+.scale_rows:
+        cmp     rcx, [rdx+TN.ne1]
+        jne     .bad
+        mov     rcx, [rax+TN.ne1]
+        cmp     rcx, [rdx+TN.ne2]
         jne     .bad
         ret
 .route:                                 ; r12d = experts, ebp = how many a token asks
@@ -1438,16 +1641,6 @@ moe_std:
         mov     [rax+OP.j], ecx
         mov     ecx, [rc_moe_scale]
         mov     [rax+OP.f], ecx
-        mov     rdi, [r15+S_DOWN_EXPS+SL.s]
-        test    rdi, rdi
-        jz      .no_scales
-        push    rax
-        mov     esi, r12d
-        call    vec_data
-        mov     rcx, rax
-        pop     rax
-        mov     [rax+OP.q], rcx
-.no_scales:
         mov     rdi, [r15+S_EXP_BIAS+SL.b]
         test    rdi, rdi
         jnz     .route_bias
@@ -1654,13 +1847,7 @@ plan_build:                             ; after bind_tensors; n_ctx and n_batch 
         call    layer_crop
 
         ; vectors to scores
-        lea     rdi, [model_slots + G_OUT_NORM]
-        mov     esi, REF(B_T, 0)
-        mov     edx, REF(B_X, 0)
-        mov     ecx, [hp_embd]
-        xor     r8d, r8d
-        xor     r9d, r9d
-        call    e_norm
+        call    [rc_head]
         mov     esi, REF(B_T, 0)
         mov     edx, [hp_embd]
         call    g_begin
@@ -1702,6 +1889,15 @@ plan_build:                             ; after bind_tensors; n_ctx and n_batch 
         xor     r9d, r9d
         jmp     e_norm
 
+head_std:                               ; B_T = the vector that the scores are made from
+        lea     rdi, [model_slots + G_OUT_NORM]
+        mov     esi, REF(B_T, 0)
+        mov     edx, REF(B_X, 0)
+        mov     ecx, [hp_embd]
+        xor     r8d, r8d
+        xor     r9d, r9d
+        jmp     e_norm
+
 ; esi = the row of the matrix in slot rdi for this token; edx = floats
 e_embed:
         SAVE    rbx, r12
@@ -1727,5 +1923,20 @@ e_embed:
         xor     r9d, r9d
         call    col_op
         mov     [rax+OP.p], rbx
+        test    dword [rbx+TN.turned], TURN_ROWS
+        jz      .done
+        or      dword [rbx+TN.turned], TURN_ROWS * TURN_DONE
+        push    rax
+        lea     rdi, [c_turn_back]
+        mov     esi, r12d
+        mov     ecx, [rbx+TN.ne0]
+        xor     edx, edx
+        xor     r8d, r8d
+        xor     r9d, r9d
+        call    col_op
+        mov     rcx, [rbx+TN.turn]
+        mov     [rax+OP.p], rcx
+        pop     rax
+.done:
         RESTORE rbx, r12
         ret

@@ -94,14 +94,19 @@ T_MXFP4         equ 39
 T_NVFP4         equ 40
 T_Q1_0          equ 41
 T_Q2_0          equ 42
-T_MAX           equ 43
+T_F8_E4M3       equ 43
+T_PTQ1_0        equ 44          ; these two have other numbers in the file:
+T_PQ2_0         equ 45
+T_MAX           equ 46
+T_FILE_PQ2_0    equ 142
+T_FILE_PTQ1_0   equ 143
 
 ; how a tensor type is multiplied
 CL_NONE         equ 0           ; not supported
 CL_K            equ 1           ; Q2_K..Q6_K IQ1 IQ2_XS IQ2_S: integer scales inside blocks of 256
 CL_B            equ 2           ; Q4_0 Q5_0 Q8_0 and many more: one float scale per 32 weights
 CL_O            equ 3           ; Q4_1 Q5_1: and an offset, value = d*w + o
-CL_F            equ 4           ; F32 F16 BF16 NVFP4
+CL_F            equ 4           ; F32 F16 BF16 F8_E4M3 NVFP4
 
 struc TN                        ; a tensor
   .name         resq 1
@@ -118,7 +123,13 @@ struc TN                        ; a tensor
   .blkb         resd 1          ; bytes per block
   .blkn         resd 1          ; weights per block
   .used         resd 1          ; 1 = the plan has it, 2 = known, but not needed
+  .turn         resq 1          ; how vectors are turned for it (turn.asm), or 0
+  .turned       resd 1          ;   and which ones, TURN_*
+                resd 1
 endstruc
+TURN_IN         equ 1           ; those that it is multiplied with,
+TURN_ROWS       equ 2           ; its rows, back again when tokens are looked up
+TURN_DONE       equ 4           ; times one of these: the plan does so
 
 struc KV                        ; a metadata entry
   .key          resq 1
@@ -143,8 +154,9 @@ B_E             equ 9           ; other gates
 B_L             equ 10          ; logits
 B_P             equ 11          ; inputs that a token has for every layer
 B_C             equ 12          ; columns of recurrent layers
-B_MG            equ 13          ; the experts: a column for every token and expert it asks
-B_MD            equ 14
+B_H             equ 13          ; a vector that is turned for the matrices that want it so
+B_MG            equ 14          ; the experts: a column for every token and expert it asks,
+B_MD            equ 15          ;   in these two only
 BUFS            equ 16
 
 struc BF                        ; a buffer

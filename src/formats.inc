@@ -1,7 +1,7 @@
 ; ======================================================================
 ; formats.inc - unpacks the types of weights that are met less often: IQ1
-;               to IQ4, TQ1 and TQ2, MXFP4 and NVFP4, Q1_0 and Q2_0.
-;               Included twice, like kernels.inc.
+;               to IQ4, TQ1, PTQ1 and TQ2, MXFP4 and NVFP4, Q1_0 and Q2_0,
+;               F8_E4M3.  Included twice, like kernels.inc.
 ;
 ; As there:  rdi = packed weights, rsi = result, rdx = scales,
 ;            ecx = blocks of the file, which are of 32, 64, 128 or 256 weights
@@ -346,14 +346,16 @@ KN(unpack_q1_0):                                ; d, and a bit for each of 128 w
         jnz     .block
         VRET
 
-KN(unpack_q2_0):                                ; d, and two bits for each of 64 weights: -d, 0, d, 2 d
+%macro TWO_BITS 1                               ; d, and two bits for each of %1*64 weights: -d, 0, d, 2 d
         LDA     xmm7, [c_0f]
         LDA     xmm6, [c_03]
         LDA     xmm4, [c_01]
 .block:
         HALF    5, [rdi]
-        SAME_SCALE 2
-        LDU     xmm0, [rdi+2]
+        SAME_SCALE %1*2
+ %assign p 0
+ %rep %1
+        LDU     xmm0, [rdi + 2 + p*16]
         SHIFT   psrlw, xmm1, xmm0, 4
         PAND    xmm0, xmm0, xmm7
         PAND    xmm1, xmm1, xmm7
@@ -370,17 +372,26 @@ KN(unpack_q2_0):                                ; d, and two bits for each of 64
         OP3     punpckhbw, 0, xmm3, xmm3, xmm1
         PSUBB   xmm0, xmm0, xmm4
         PSUBB   xmm3, xmm3, xmm4
-        STA     [rsi + i*32], xmm0
-        STA     [rsi + i*32 + 16], xmm3
+        STA     [rsi + p*64 + i*32], xmm0
+        STA     [rsi + p*64 + i*32 + 16], xmm3
         LDA     xmm0, xmm2
     %assign i i+1
   %endrep
-        add     rdi, 18
-        add     rsi, 64
-        add     rdx, 16
+  %assign p p+1
+ %endrep
+        add     rdi, 2 + %1*16
+        add     rsi, %1*64
+        add     rdx, %1*16
         dec     ecx
         jnz     .block
         VRET
+%endmacro
+
+KN(unpack_q2_0):
+        TWO_BITS 1
+KN(unpack_pq2_0):
+        TWO_BITS 2
+%unmacro TWO_BITS 1
 
 KN(unpack_tq2_0):                               ; two bits for -1, 0, 1, arranged as in Q2_K, d
         LDA     v7, [c_03]
@@ -465,6 +476,99 @@ KN(unpack_tq1_0):
         add     rdx, 64
         dec     ecx
         jnz     .block
+        VRET
+
+; The same for 128 weights: 16 bytes with five digits, 8 bytes with five, two bytes with
+; four.  d
+KN(unpack_ptq1_0):
+  %if AVX
+        %define v7 xmm7
+  %endif
+        PCMPEQB xmm7, xmm7, xmm7
+.block:
+        HALF    5, [rdi+26]
+        SAME_SCALE 4
+        LDU     xmm0, [rdi]
+  %assign n 0
+  %rep 5
+    %if n
+        TIMES3  xmm0, xmm1
+    %endif
+        TRITS   xmm1, xmm0, xmm2
+        STA     [rsi + n*16], xmm1
+    %assign n n+1
+  %endrep
+        OP2     movq, xmm0, [rdi+16]
+  %assign n 0
+  %rep 5
+    %if n
+        TIMES3  xmm0, xmm1
+    %endif
+        TRITS   xmm1, xmm0, xmm2
+        OP2     movq, [rsi + 80 + n*8], xmm1
+    %assign n n+1
+  %endrep
+        movzx   eax, word [rdi+24]
+        OP2     movd, xmm0, eax
+  %assign n 0
+  %rep 4
+    %if n
+        TIMES3  xmm0, xmm1
+    %endif
+        TRITS   xmm1, xmm0, xmm2
+        OP2     movd, eax, xmm1
+        mov     [rsi + 120 + n*2], ax
+    %assign n n+1
+  %endrep
+        add     rdi, 28
+        add     rsi, 128
+        add     rdx, 32
+        dec     ecx
+        jnz     .block
+  %if AVX
+        %define v7 ymm7
+  %endif
+        VRET
+
+; ---- floats of eight bits --------------------------------------------------
+
+; A sign, four bits of exponent, three of mantissa: (1 + m / 8) * 2^(e - 7), and m / 512 where e = 0.
+; ecx = times 16
+KN(unpack_f8_e4m3):
+        LDA     v5, [c_e_abs]
+        LDA     v6, [c_d7]
+  %if AVX == 0
+        pxor    xmm7, xmm7
+  %endif
+.unit:
+  %assign i 0
+  %rep 64/VSZ
+    %if AVX
+        vpmovzxbd ymm0, [rdi + i*8]
+    %else
+        movd    xmm0, [rdi + i*4]
+        punpcklbw xmm0, xmm7
+        punpcklwd xmm0, xmm7
+    %endif
+        PAND    v1, v0, v5                      ; without the sign
+        PXOR    v0, v0, v1
+        SHIFT   pslld, v0, v0, 24               ; which goes to its new place
+        OP3     pcmpgtd, 0, v2, v1, v6          ; all ones where the exponent is not 0
+        OP2     cvtdq2ps, v3, v1
+        MULPS   v3, v3, [c_e_tiny]
+        SHIFT   pslld, v1, v1, 20
+        PADDD   v1, v1, [c_e_bias]
+        PAND    v1, v1, v2
+        PANDN   v2, v2, v3
+        POR     v1, v1, v2
+        POR     v1, v1, v0
+        STA     [rsi + i*VSZ], v1
+    %assign i i+1
+  %endrep
+        add     rdi, 16
+        add     rsi, 64
+        dec     ecx
+        jnz     .unit
         VRET
 
 ; ---- weights that are entries of a grid (grids.asm) -----------------------

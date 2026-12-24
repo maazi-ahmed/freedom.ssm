@@ -26,6 +26,7 @@ rc_state        resd 1                  ; size of a state, or of a head
 rc_rank         resd 1                  ; heads of values, or floats of the time step
 rc_group        resd 1                  ; heads of keys, or groups
 rc_every        resd 1                  ; every n-th layer looks at all tokens
+rc_delta_act    resd 1                  ; what the gates of a delta net go through
         alignb  8
 rc_recur_kv     resq 1                  ; or the model file says it for every layer
 
@@ -122,9 +123,9 @@ state_rewind:                           ; eax = position -> eax = the nearest on
 
 ; ---- operations --------------------------------------------------------------
 
-; a = every float of b with the same float of the m-1 tokens before, each times its weight.
-; n = floats, m = tokens, p = weights: m rows of n; q = the layer, j = where in its state the
-; last m-1 rows of b are kept
+; a = every float of b with the same float of m-1 tokens before, each times its weight.
+; n = floats, m = tokens, step = how far they are apart, p = weights: m rows of n;
+; q = the layer, j = where in its state the last (m-1)*step rows of b are kept
 b_conv:
         SAVE    r12, r13, r14
         mov     [run_from], r15
@@ -132,7 +133,8 @@ b_conv:
         mov     esi, [d_cols]
         call    pool_run
         mov     r12d, [r15+OP.m]
-        dec     r12d                    ; rows of the state
+        dec     r12d
+        imul    r12d, [r15+OP.step]     ; rows of the state
         xor     r13d, r13d
 .row:
         mov     ebx, [d_cols]
@@ -158,9 +160,10 @@ conv_row:                               ; ebx = column (negative: in the state) 
         AT      rax, from
         ret
 .state:
-        mov     eax, ebx
-        add     eax, [r15+OP.m]
+        mov     eax, [r15+OP.m]
         dec     eax
+        imul    eax, [r15+OP.step]
+        add     eax, ebx
         mov     ecx, [r15+OP.n]
         add     ecx, 15
         and     ecx, -16
@@ -185,9 +188,11 @@ job_conv:                               ; one chunk per column
         xor     eax, eax
         rep     stosd
         mov     r13, [r15+OP.p]
+        mov     eax, [r15+OP.m]
+        dec     eax
+        imul    eax, [r15+OP.step]
         mov     r14d, ebx
-        sub     r14d, [r15+OP.m]
-        inc     r14d
+        sub     r14d, eax
 .token:
         push    rbx
         mov     ebx, r14d
@@ -202,7 +207,7 @@ job_conv:                               ; one chunk per column
         add     eax, 15
         and     eax, -16
         lea     r13, [r13+rax*4]
-        inc     r14d
+        add     r14d, [r15+OP.step]
         cmp     r14d, ebx
         jle     .token
         jmp     .next
@@ -391,25 +396,24 @@ su_lfm2:
         mov     [r15+LY.state_bytes], rax
         ret
 
-conv_weights:                           ; rdi = TN of m weights for each of n channels -> rax = m rows of n floats
-        SAVE    rbx, rbp, r12, r13
+conv_weights:                           ; rdi = TN of esi weights for each of edx channels -> rax = rows of channels
+        SAVE    rbx, rbp, r12, r13, r14
         mov     rbx, rdi
-        mov     esi, [rc_conv]
-        xor     edx, edx
-        call    tn_check
-        mov     rdi, rbx
-        mov     esi, [rbx+TN.ne0]
-        call    vec_data
-        mov     rbp, rax
-        mov     r12d, [rbx+TN.ne1]
-        cmp     r12d, 1                 ; {m, 1, n} is written too
+        mov     r14d, esi
+        mov     r12d, edx
+        mov     rcx, [rbx+TN.ne1]
+        cmp     rcx, 1                  ; {m, 1, n} is written too
         jne     .channels
-        mov     r12d, [rbx+TN.ne2]
+        mov     rcx, [rbx+TN.ne2]
 .channels:
+        cmp     rcx, r12
+        jne     tn_check.size
+        call    vec_data                ; checks m
+        mov     rbp, rax
         lea     r13d, [r12+15]
         and     r13d, -16
         mov     edi, r13d
-        imul    edi, [rc_conv]
+        imul    rdi, r14
         shl     rdi, 2
         call    mem_alloc
         xor     edx, edx                ; channel
@@ -422,21 +426,26 @@ conv_weights:                           ; rdi = TN of m weights for each of n ch
         add     rbp, 4
         lea     rdi, [rdi+r13*4]
         inc     ecx
-        cmp     ecx, [rc_conv]
+        cmp     ecx, r14d
         jb      .weight
         inc     edx
         cmp     edx, r12d
         jb      .channel
-        RESTORE rbx, rbp, r12, r13
+        RESTORE rbx, rbp, r12, r13, r14
         ret
 
 ; esi = result, edx = input, ecx = floats, r8d = where in the state, rdi = slot with the weights
 e_conv:
-        SAVE    rbx, r12, r13, r14
+        mov     r9d, [rc_conv]
+        mov     r10d, 1
+e_conv_far:                             ; r9d = tokens, r10d = how far they are apart
+        SAVE    rbx, rbp, r12, r13, r14
         mov     rbx, rdi
         mov     r12d, esi
         mov     r13d, edx
         mov     r14d, ecx
+        mov     ebp, r9d
+        push    r10
         push    r8
         mov     rdi, [rbx+SL.w]
         test    rdi, rdi
@@ -444,6 +453,8 @@ e_conv:
         mov     rdi, rbx
         jmp     slot_missing
 .there:
+        mov     esi, ebp
+        mov     edx, r14d
         call    conv_weights
         push    rax
         lea     rdi, [b_conv]
@@ -452,11 +463,12 @@ e_conv:
         mov     [rax+OP.p], rcx
         pop     rcx
         mov     [rax+OP.j], ecx
+        pop     rcx
+        mov     [rax+OP.step], ecx
         mov     [rax+OP.to], r12d
         mov     [rax+OP.from], r13d
         mov     [rax+OP.n], r14d
-        mov     ecx, [rc_conv]
-        mov     [rax+OP.m], ecx
+        mov     [rax+OP.m], ebp
         mov     [rax+OP.q], r15
         mov     esi, r12d
         mov     ecx, r14d
@@ -473,8 +485,14 @@ e_conv:
         call    e_vector
 .no_bias:
         call    plan_keeps
-        RESTORE rbx, r12, r13, r14
+        RESTORE rbx, rbp, r12, r13, r14
         ret
+
+e_copy:                                 ; esi = a, edx = b, ecx = n:  a = b
+        lea     rdi, [c_copy]
+        xor     r8d, r8d
+        xor     r9d, r9d
+        jmp     col_op
 
 e_mul:                                  ; esi = a, edx = b, ecx = n:  a *= b
         lea     rdi, [c_mul]
@@ -521,6 +539,7 @@ attn_conv:                              ; esi = input, edx = result: the part of
 
 su_qwen35:
         or      dword [rc_flags], F_QGATE
+        mov     dword [rc_delta_act], ACT_SILU
         call    recur_settings
         SETFN   rc_shape, .shape
         SETFN   rc_attn, attn_delta
@@ -591,8 +610,8 @@ delta_floats:                           ; -> eax = floats of queries, keys and v
         ret
 
 attn_delta:                             ; esi = input, edx = result
-        cmp     qword [r15+LY.state_bytes], 0
-        je      attn_std
+        cmp     dword [r15+LY.caches], 0
+        jne     attn_std
         SAVE    rbx, rbp, r12, r13
         mov     [at_out], edx
         mov     ebx, [rc_state]         ; size of a head
@@ -607,6 +626,12 @@ attn_delta:                             ; esi = input, edx = result
         GSLOT   S_SSM_IN, REF(B_W, 0), edx
         jmp     .steps
 .apart:
+        HAS     S_QKV_GATE, .two_matrices
+        lea     edx, [r13]
+        add     edx, [rc_inner]
+        GSLOT   S_QKV_GATE, REF(B_C, 0), edx
+        jmp     .steps
+.two_matrices:
         GSLOT   S_QKV, REF(B_C, 0), r13d
         GSLOT   S_ATTN_GATE, REF(B_E, 0), [rc_inner]
 .steps:
@@ -615,10 +640,27 @@ attn_delta:                             ; esi = input, edx = result
         GSLOT   S_SSM_BA, REF(B_R, 0), edx
         jmp     .multiply
 .two:
+        HAS     S_SSM_BETAS, .alpha
+        lea     edx, [rbp*2]
+        GSLOT   S_SSM_BETAS, REF(B_R, 2048), edx
+        jmp     .multiply
+.alpha:
         GSLOT   S_SSM_ALPHA, REF(B_R, 1024), ebp
         GSLOT   S_SSM_BETA, REF(B_R, 2048), ebp
 .multiply:
         call    g_run
+        HAS     S_QKV_GATE, .no_gate_rows       ; the gates come after everything else,
+        mov     esi, REF(B_E, 0)
+        lea     edx, [r13+REF(B_C, 0)]
+        mov     ecx, [rc_inner]
+        call    e_copy
+.no_gate_rows:
+        HAS     S_SSM_BETAS, .no_alpha_rows     ;   the alphas after all betas
+        mov     esi, REF(B_R, 1024)
+        lea     edx, [rbp+REF(B_R, 2048)]
+        mov     ecx, ebp
+        call    e_copy
+.no_alpha_rows:
         cmp     qword [r15+S_SSM_BA+SL.w], 0
         je      .steps_apart
         ; every head of keys has its betas, then its alphas
@@ -759,7 +801,7 @@ attn_delta:                             ; esi = input, edx = result
         mov     ecx, [rc_inner]
         call    buf_use
         call    plan_keeps
-        mov     edi, (1 << B_X) | (1 << B_A) | (1 << B_E)
+        mov     edi, (1 << B_X) | (1 << B_A) | (1 << B_E) | (1 << B_P)
         call    layer_crop
         lea     rdi, [r15+S_SSM_NORM]
         mov     esi, REF(B_A, 0)
@@ -768,7 +810,7 @@ attn_delta:                             ; esi = input, edx = result
         mov     r8d, ebp
         mov     r9d, ebx
         call    e_norm
-        mov     edi, ACT_SILU
+        mov     edi, [rc_delta_act]
         mov     esi, REF(B_E, 0)
         mov     ecx, [rc_inner]
         call    e_act

@@ -86,6 +86,9 @@ type_tab:
         TYPEROW T_NVFP4,   CL_F,   36,  64,  "NVFP4"
         TYPEROW T_Q1_0,    CL_B,   18,  128, "Q1_0"
         TYPEROW T_Q2_0,    CL_B,   18,  64,  "Q2_0"
+        TYPEROW T_F8_E4M3, CL_F,   1,   1,   "F8_E4M3"
+        TYPEROW T_PTQ1_0,  CL_B,   28,  128, "PTQ1_0"
+        TYPEROW T_PQ2_0,   CL_B,   34,  128, "PQ2_0"
         times   T_MAX*16 - ($-type_tab) db 0
 
 section .text
@@ -457,8 +460,19 @@ part_tensors:
         test    r14, r14
         jz      .done
         mov     eax, [rbx+TN.type]
-        cmp     eax, T_MAX
+        mov     ecx, T_PTQ1_0
+        cmp     eax, T_FILE_PTQ1_0
+        je      .far_number
+        mov     ecx, T_PQ2_0
+        cmp     eax, T_FILE_PQ2_0
+        je      .far_number
+        cmp     eax, T_PTQ1_0
         jae     .no_type                ; kept as unsupported, only matters if used
+        jmp     .number
+.far_number:
+        mov     eax, ecx
+        mov     [rbx+TN.type], eax
+.number:
         lea     rdx, [type_count]
         inc     dword [rdx+rax*4]
         shl     eax, 4

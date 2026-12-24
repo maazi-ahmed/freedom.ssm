@@ -35,17 +35,6 @@ WORDS = ["'s", "'t", "'re", "'ve", "'m", "'ll", "'d", "'S", "'RE", "'Ll", "'x", 
          ' ١٢٣٤', '!=', '&&\n', '/*', '//\n', ' {\n', '    return x;\n', 'fooBar', 'HTTPServer', ' iPhone', 'naïve']
 
 
-# Characters that llama.cpp treats in its own way, at least on Windows, because of the library it uses for regular
-# expressions: there is nothing above U+FFFF, other spaces than ASCII are not themselves, some count as a
-# space, and superscripts are digits
-ABOVE, SPACES, EMPTY = '[\U00010000-\U0010FFFF]', '[\u0085\u00a0\u2003\u2028\u3000]', '[\u200b-\u200d\ufeff]'
-OMIT = {'afmoe': ABOVE + '|' + EMPTY, 'deepseek-coder': ABOVE + '|' + SPACES,
-        **dict.fromkeys(('deepseek-llm', 'youtu'), '|'.join((ABOVE, SPACES, EMPTY))),
-        **dict.fromkeys(('poro-chat', 'bloom', 'gpt3-finnish', 'viking'), EMPTY), 'superbpe': '[\u00b2\u00b3\u00bd\u2160-\u2188\u2460]'}
-# Here llama.cpp counts what stands before a number as a part of it; the regular expression does not say that
-NUMBER_FIRST = ('afmoe', 'tiny_aya', 'cohere2moe')
-
-
 def texts(rng, count):
     """Random texts that mix everything a rule may look at."""
     made = []
@@ -128,11 +117,8 @@ def rule(args, name):
                       'tokenizer.ggml.bos_token_id': 0, 'tokenizer.ggml.eos_token_id': 0}, {})
     # no long texts: the library gives up on them
     some = texts(rng, args.count // 2) + rng.sample(args.lines, min(args.count // 2, len(args.lines)))
-    if name in OMIT:
-        some = [re.sub(OMIT[name], '', t) for t in some]
-    if name in NUMBER_FIRST:
-        starts = [next((i for i, c in enumerate(t) if unicodedata.category(c)[0] != 'N'), len(t)) for t in some]
-        some = [t[:i] + ''.join(c for c in t[i:] if unicodedata.category(c)[0] != 'N') for t, i in zip(some, starts)]
+    if name == 'raon':
+        some = [unicodedata.normalize('NFC', t) for t in some]      # llama.cpp does that itself for this one
     count, wrong = compare(args, path, work, name, [t.encode() for t in some if t])
     path.unlink()
     return name, count, wrong
@@ -156,7 +142,7 @@ def main():
     if names is None:
         source = (HERE.parent / 'src' / 'split.asm').read_text(encoding='utf-8')
         names = [n for part in re.findall(r'^ +NAMES +((?:.*\\\n)*.*)', source, re.M) for n in re.findall(r'"([^"]+)"', part)]
-        names = [n for n in names if n not in ('gemma4', 'granite-embed-multi-311m', 'sarvam-moe')]     # not in bytes
+        names = [n for n in names if n not in ('gemma4', 'granite-embed-multi-311m', 'sarvam-moe', 'domyn-small')]     # not in bytes
     bad = 0
     with ThreadPoolExecutor(args.jobs) as pool:
         jobs = [pool.submit(vocabulary, args, f) for f in args.files] + [pool.submit(rule, args, n) for n in names]

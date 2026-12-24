@@ -72,6 +72,28 @@
         SLOT    S_KV_B,         "attn_kv_b"
         SLOT    S_K_B,          "attn_k_b"
         SLOT    S_V_B,          "attn_v_b"
+        SLOT    S_QKV_GATE,     "attn_qkv_gate"
+        SLOT    S_SSM_BETAS,    "ssm_beta_alpha"
+        SLOT    S_IDX_Q,        "indexer.q_proj"
+        SLOT    S_IDX_K,        "indexer.k_proj"
+        SLOT    S_IDX_Q_NORM,   "indexer.q_norm"
+        SLOT    S_IDX_K_NORM,   "indexer.k_norm"
+        SLOT    S_HC_NORM,      "hc_attn_norm"          ; five that belong together,
+        SLOT    S_HC_DOWN,      "hc_attn_down"
+        SLOT    S_HC_UP,        "hc_attn_up"
+        SLOT    S_HC_SHARE,     "hc_attn_inject"
+        SLOT    S_HC_BOTH,      "hc_attn_down_inject"
+        SLOT    S_HCF_NORM,     "hc_ffn_norm"           ;   and the same for feed forward
+        SLOT    S_HCF_DOWN,     "hc_ffn_down"
+        SLOT    S_HCF_UP,       "hc_ffn_up"
+        SLOT    S_HCF_SHARE,    "hc_ffn_inject"
+        SLOT    S_HCF_BOTH,     "hc_ffn_down_inject"
+        SLOT    S_PLE_KEY,      "ple_key"
+        SLOT    S_PLE_VALUE,    "ple_value"
+        SLOT    S_PLE_NORM_K,   "ple_norm_key"
+        SLOT    S_PLE_NORM_Q,   "ple_norm_query"
+        SLOT    S_PLE_NORM_C,   "ple_norm_conv"
+        SLOT    S_PLE_CONV,     "ple_conv1d"
         SLOT    S_ALTUP_COR,    "altup_correct_coef"
         SLOT    S_ALTUP_CORS,   "altup_correct_scale"
         SLOT    S_ALTUP_PRE,    "altup_predict_coef"
@@ -98,6 +120,9 @@
         SLOT    G_PL_NORM,      "per_layer_proj_norm"
         SLOT    G_ALTUP_PROJ,   "altup_proj"
         SLOT    G_ALTUP_UN,     "altup_unembd_proj"
+        SLOT    G_HC_NORM,      "output_hc_norm"
+        SLOT    G_HC_DOWN,      "output_hc_down"
+        SLOT    G_HC_UP,        "output_hc_up"
 %endmacro
 
 ; the constants: offsets into the table of slots
@@ -121,6 +146,7 @@ struc LY                        ; a layer
   .rope         resq 1          ; RC, or 0 = positions do not turn anything here
   .state        resq 1          ; what a recurrent layer remembers
   .state_bytes  resq 1
+  .pool         resq 1          ; the keys of blocks of tokens, see sparse.asm
   .heads        resd 1
   .kv_heads     resd 1
   .hk           resd 1          ; size of a head: keys (and queries),
@@ -135,4 +161,6 @@ struc LY                        ; a layer
   .chunked      resd 1          ; 1 = the window does not slide, it jumps
   .ring         resd 1          ; positions its cache holds
   .kq           resd 1          ; scale of the scores
+  .block        resd 1          ; tokens of a block, 0 = the layer looks at all tokens
+  .blocks       resd 1          ; blocks that a token may choose
 endstruc

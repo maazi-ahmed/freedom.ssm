@@ -55,6 +55,91 @@ KN(mulv):
         ja      KN(mulv)
         VRET
 
+; rdi = H (rsi * rdx), ecx = n: H is the transform of Walsh and Hadamard, without its scale, of
+; every r8d numbers; r8d is a power of 2, and n a multiple of it.  rsi: any address, may be rdi
+KN(fold):
+        push    rdi
+        mov     eax, ecx
+.next:
+        LDU     v0, [rsi]
+        MULPS   v0, v0, [rdx]
+        STA     [rdi], v0
+        add     rdi, VSZ
+        add     rsi, VSZ
+        add     rdx, VSZ
+        sub     eax, VFL
+        ja      .next
+        pop     rdi
+
+; rdi = H rdi, ecx = n, r8d as above.  Every step makes a + b and a - b of all pairs of numbers
+; at one distance: 1, 2, 4 ...
+KN(fwht):
+        cmp     r8d, 2
+        jb      .ret
+        xor     eax, eax
+.step1:
+        PSHUFD  v0, [rdi+rax*4], 0xA0
+        PSHUFD  v1, [rdi+rax*4], 0xF5
+        XORPS   v1, v1, [c_minus1]
+        ADDPS   v0, v0, v1
+        STA     [rdi+rax*4], v0
+        add     eax, VFL
+        cmp     eax, ecx
+        jb      .step1
+        cmp     r8d, 4
+        jb      .ret
+        xor     eax, eax
+.step2:
+        PSHUFD  v0, [rdi+rax*4], 0x44
+        PSHUFD  v1, [rdi+rax*4], 0xEE
+        XORPS   v1, v1, [c_minus2]
+        ADDPS   v0, v0, v1
+        STA     [rdi+rax*4], v0
+        add     eax, VFL
+        cmp     eax, ecx
+        jb      .step2
+  %if AVX
+        cmp     r8d, 8
+        jb      .ret
+        xor     eax, eax
+.step4:
+        vbroadcastf128 ymm0, [rdi+rax*4]
+        vbroadcastf128 ymm1, [rdi+rax*4+16]
+        vxorps  ymm1, ymm1, [c_minus4]
+        vaddps  ymm0, ymm0, ymm1
+        vmovaps [rdi+rax*4], ymm0
+        add     eax, 8
+        cmp     eax, ecx
+        jb      .step4
+  %endif
+        mov     r9d, VFL                        ; the distance, from here on whole vectors
+.step:
+        cmp     r9d, r8d
+        jae     .ret
+        lea     r10, [r9*4]
+        mov     rsi, rdi
+        mov     eax, ecx
+.pairs:
+        mov     r11d, r9d
+.pair:
+        LDA     v0, [rsi]
+        LDA     v1, [rsi+r10]
+        SUBPS   v2, v0, v1
+        ADDPS   v0, v0, v1
+        STA     [rsi], v0
+        STA     [rsi+r10], v2
+        add     rsi, VSZ
+        sub     r11d, VFL
+        ja      .pair
+        add     rsi, r10
+        sub     eax, r9d
+        sub     eax, r9d
+        ja      .pairs
+        add     r9d, r9d
+        jmp     .step
+.ret:
+        VRET
+
 ; rdi += rsi (any address), ecx = n
 KN(addv):
         LDU     v0, [rsi]
@@ -270,6 +355,29 @@ KN(%1):
         DIVPS   v4, v4, v0
 %endmacro
         ACT     gelu, 0
+%unmacro ACT_BODY 0
+%macro ACT_BODY 0                       ; the exact one: max(x, 0) - |x|/2 erfc(|x| / sqrt(2)), where
+        MULPS   v0, v4, v4              ; erfc(z) = e^(-z^2) (c1 t + ... + c5 t^5) and t = 1 / (1 + p z)
+        MULPS   v0, v0, [c_half_neg]
+        EXPV    v0, v1, v2, v3
+        ANDPS   v5, v4, [c_abs]
+        MULPS   v0, v0, v5
+        MULPS   v1, v5, [c_erf_p]
+        ADDPS   v1, v1, [c_one]
+        LDA     v2, [c_one]
+        DIVPS   v2, v2, v1
+        MULPS   v0, v0, v2
+        LDA     v1, [c_erf5]
+        HORNER  v1, v2, [c_erf4]
+        HORNER  v1, v2, [c_erf3]
+        HORNER  v1, v2, [c_erf2]
+        HORNER  v1, v2, [c_erf1]
+        MULPS   v0, v0, v1
+        ZERO    v3
+        MAXPS   v4, v4, v3
+        SUBPS   v4, v4, v0
+%endmacro
+        ACT     gelu_erf, 0
 %unmacro ACT_BODY 0
 %macro ACT_BODY 0
         ZERO    v0

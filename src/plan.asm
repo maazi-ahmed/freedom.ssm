@@ -553,7 +553,7 @@ decode:
 
 ; Finds or makes a kind of them.  rdi = factors or 0, xmm0 = base and xmm1 = scale
 ; (doubles), xmm2 = multiplier (float), esi = floats that turn, edx = 1 for
-; neighbours, ecx = 1 for YaRN -> rax = RC
+; neighbours, ecx = how much of YaRN (a float) or 0 -> rax = RC
 rope_kind:
         SAVE    rbx
         sub     rsp, RC_size
@@ -634,9 +634,11 @@ rope_init:                              ; the angles, after the memory for them 
         xorpd   xmm3, xmm3
         maxsd   xmm2, xmm3
         minsd   xmm2, [m_one]           ; 0 = fast .. 1 = slow
-        mulsd   xmm0, xmm2
         movsd   xmm3, [m_one]
         subsd   xmm3, xmm2
+        cvtss2sd xmm2, [rbx+RC.ext]
+        mulsd   xmm3, xmm2
+        subsd   xmm1, xmm0
         mulsd   xmm1, xmm3
         addsd   xmm0, xmm1
 .store:
@@ -694,7 +696,7 @@ d_zero:         dq 0.0
 section .text
 
 rope_prepare:                           ; cosines and sines for the tokens of this batch
-        SAVE    rbx, rbp, r12, r13, r14, r15
+        SAVE    r12, r13, r14, r15
         lea     r15, [ropes]
         mov     r14d, [ropes_n]
 .kind:
@@ -703,13 +705,32 @@ rope_prepare:                           ; cosines and sines for the tokens of th
         mov     r13, [r15+RC.tab]
         xor     r12d, r12d
 .token:
+        mov     rdi, r15
+        mov     esi, [d_pos]
+        add     esi, r12d
+        mov     rdx, r13
+        call    rope_row
+        add     r13, [r15+RC.stride]
+        inc     r12d
+        cmp     r12d, [d_n]
+        jb      .token
+        add     r15, RC_size
+        dec     r14d
+        jmp     .kind
+.done:
+        RESTORE r12, r13, r14, r15
+        ret
+
+rope_row:                               ; rdi = RC, esi = position, rdx = where its cosines and sines go
+        SAVE    rbx, rbp, r12, r13, r15
+        mov     r15, rdi
+        mov     r12d, esi
+        mov     r13, rdx
         mov     ebp, [r15+RC.n]
         shr     ebp, 1                  ; pairs
         xor     ebx, ebx
 .pair:
-        mov     eax, [d_pos]
-        add     eax, r12d
-        cvtsi2sd xmm0, rax
+        cvtsi2sd xmm0, r12
         mov     rcx, [r15+RC.inv]
         mulsd   xmm0, [rcx+rbx*8]
         call    sincos_d
@@ -734,15 +755,7 @@ rope_prepare:                           ; cosines and sines for the tokens of th
         inc     ebx
         cmp     ebx, ebp
         jb      .pair
-        add     r13, [r15+RC.stride]
-        inc     r12d
-        cmp     r12d, [d_n]
-        jb      .token
-        add     r15, RC_size
-        dec     r14d
-        jmp     .kind
-.done:
-        RESTORE rbx, rbp, r12, r13, r14, r15
+        RESTORE rbx, rbp, r12, r13, r15
         ret
 
 c_rope:                                 ; turns the heads (m, step) of a;  p = RC
@@ -759,26 +772,27 @@ c_rope:                                 ; turns the heads (m, step) of a;  p = R
         mov     r8, [r15+OP.p]
         mov     rdi, r12
         mov     rsi, r13
-        mov     ecx, [r8+RC.n]
-        cmp     dword [r8+RC.adj], 0
-        je      .halves
-        lea     rdx, [r13+rcx*4]
-        test    ecx, 7
-        jnz     .slow
-        call    [k_rope2]
-        jmp     .next
-.halves:
-        lea     rdx, [r13+rcx*2]
-        shr     ecx, 1
-        test    ecx, 7
-        jnz     .slow_halves
-        call    [k_rope]
-.next:
+        call    rope_turn
         mov     eax, [r15+OP.step]
         lea     r12, [r12+rax*4]
         dec     ebp
         jnz     .head
         ret
+
+rope_turn:                              ; rdi = a head, r8 = RC, rsi = cosines and sines of its position
+        mov     ecx, [r8+RC.n]
+        cmp     dword [r8+RC.adj], 0
+        je      .halves
+        lea     rdx, [rsi+rcx*4]
+        test    ecx, 7
+        jnz     .slow
+        jmp     [k_rope2]
+.halves:
+        lea     rdx, [rsi+rcx*2]
+        shr     ecx, 1
+        test    ecx, 7
+        jnz     .slow_halves
+        jmp     [k_rope]
 .slow:                                  ; pairs one by one: at rdi, cosines at rsi, sines at rdx
         shr     ecx, 1
 .slow_next:
@@ -794,7 +808,7 @@ c_rope:                                 ; turns the heads (m, step) of a;  p = R
         add     rdx, 8
         dec     ecx
         jnz     .slow_next
-        jmp     .next
+        ret
 .slow_halves:
         lea     r8, [rdi+rcx*4]
 .slow_half:
@@ -811,7 +825,7 @@ c_rope:                                 ; turns the heads (m, step) of a;  p = R
         add     rdx, 4
         dec     ecx
         jnz     .slow_half
-        jmp     .next
+        ret
 .turn:                                  ; (xmm0, xmm1) by the angle with cosine xmm2 and sine xmm3
         movaps  xmm4, xmm0
         movaps  xmm5, xmm1

@@ -34,6 +34,8 @@
         %1      addv
         %1      axpy
         %1      madd3
+        %1      fold
+        %1      fwht
         %1      delta
         %1      scan
         %1      scan1
@@ -43,6 +45,7 @@
         %1      silu
         %1      silu_mul
         %1      gelu
+        %1      gelu_erf
         %1      relu
         %1      relu_mul
         %1      relu2
@@ -75,8 +78,10 @@
         %1      unpack_nvfp4
         %1      unpack_q1_0
         %1      unpack_q2_0
+        %1      unpack_pq2_0
         %1      unpack_tq1_0
         %1      unpack_tq2_0
+        %1      unpack_ptq1_0
         %1      unpack_iq2_xxs
         %1      unpack_iq2_xs
         %1      unpack_iq2_s
@@ -87,12 +92,18 @@
         %1      unpack_f32
         %1      unpack_f16
         %1      unpack_bf16
+        %1      unpack_f8_e4m3
         %1      dot_q4k
         %1      dot_q4_0
         %1      dot_q4_1
         %1      dot_q5_0
         %1      dot_q5_1
         %1      dot_q8_0
+        %1      dot_q1_0
+        %1      dot_q2_0
+        %1      dot_pq2_0
+        %1      dot_tq2_0
+        %1      dot_ptq1_0
         %1      tile_k4                 ; a pair for every class, in the order of CL_*
         %1      tile_k1
         %1      tile_b4

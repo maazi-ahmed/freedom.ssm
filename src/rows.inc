@@ -22,6 +22,219 @@ KN(dot_q5_1):
 KN(dot_q8_0):
         DOT_ROW 8, 34, 0, 0
 
+; ---- weights of one or two bits ---------------------------------------
+; They are d * (t - 1) with t = 0, 1, 2 (or 3), and d is the same for a whole block, but the
+; activations have another scale for every 32.  So: d * (sum of scale * (sum of t * x) - sum of
+; scale * (sum of x)); the second one is known, see quant_b.  r8 = the records of the activations
+
+%ifndef DOT_FEW
+%define DOT_FEW
+
+%macro FEW_BEGIN 0
+        lea     r8, [rcx+r11]
+        LDA     v15, [c_w1]
+        LDA     v14, [c_second]
+        LDA     v6, [c_03]
+        ZERO    v7, v12
+        align   16
+.block:
+        ZERO    v4
+%endmacro
+
+; The unit %1 of a block, its t in v0 (SSSE3: xmm0 and xmm1)
+%macro FEW_UNIT 1
+  %if AVX
+        vpmaddubsw ymm0, ymm0, [rcx + (%1)*32]
+        vpmaddwd ymm0, ymm0, ymm15
+        vcvtdq2ps ymm0, ymm0
+        vbroadcastss ymm1, [r8 + (%1)*8]
+        vfmadd231ps ymm4, ymm0, ymm1
+  %else
+        pmaddubsw xmm0, [rcx + (%1)*32]
+        pmaddubsw xmm1, [rcx + (%1)*32 + 16]
+        paddw   xmm0, xmm1
+        pmaddwd xmm0, xmm15
+        cvtdq2ps xmm0, xmm0
+        movss   xmm1, [r8 + (%1)*8]
+        shufps  xmm1, xmm1, 0
+        mulps   xmm0, xmm1
+        addps   xmm4, xmm0
+  %endif
+%endmacro
+
+; The end of a block with %1 units in %2 bytes, d at %3
+%macro FEW_END 3
+  %assign i 0
+  %rep (%1*8 + VSZ-1) / VSZ
+    %if %1*8 < VSZ
+        ANDPS   xmm1, xmm14, [r8 + i*VSZ]
+    %else
+        ANDPS   v1, v14, [r8 + i*VSZ]
+    %endif
+        SUBPS   v4, v4, v1
+    %assign i i+1
+  %endrep
+        HALF    1, [rdi + %3]
+        BC4R    1, 1
+        FMA3    v12, v4, v1, v2
+        add     r8, %1*8
+        add     rcx, %1*32
+        add     rdi, %2
+        sub     edx, %1
+        ja      .block
+        HSUM    12, 13
+        LDA     xmm0, xmm12
+        VRET
+%endmacro
+
+; The unit %1 has its weights as digits of base 3, the highest ones of the bytes in the xmm registers
+; number %2 and %3: t = byte * 3 / 256, made with averages, which round up: hence the 1
+%macro TRIT_UNIT 3
+  %if AVX
+        vinserti128 ymm0, ymm%2, xmm%3, 1
+        vpsubusb ymm0, ymm0, [c_01]
+        vpavgb  ymm1, ymm0, ymm7
+        vpavgb  ymm0, ymm0, ymm1
+        vpsrlw  ymm0, ymm0, 6
+        vpand   ymm0, ymm0, ymm6
+  %else
+    %assign h 0
+    %rep 2
+      %if h
+        %define FROM xmm%3
+      %else
+        %define FROM xmm%2
+      %endif
+        movdqa  xmm %+ h, FROM
+        psubusb xmm %+ h, [c_01]
+        movdqa  xmm2, xmm %+ h
+        pavgb   xmm %+ h, xmm7
+        pavgb   xmm %+ h, xmm2
+        psrlw   xmm %+ h, 6
+        pand    xmm %+ h, xmm6
+      %assign h h+1
+    %endrep
+  %endif
+        FEW_UNIT %1
+%endmacro
+%macro NEXT_TRIT 2                              ; register %1 = three times register %2, byte by byte
+        PADDB   xmm%1, xmm%2, xmm%2
+        PADDB   xmm%1, xmm%1, xmm%2
+%endmacro
+%endif ; DOT_FEW
+
+KN(dot_ptq1_0):                                 ; 16 bytes of five digits, 8 bytes of five, 2 of four, d
+        FEW_BEGIN
+        LDU     xmm8, [rdi]
+        NEXT_TRIT 9, 8
+        TRIT_UNIT 0, 8, 9
+        NEXT_TRIT 8, 9
+        NEXT_TRIT 9, 8
+        TRIT_UNIT 1, 8, 9
+        NEXT_TRIT 8, 9                          ; the fifth digits of the first 16
+        LDU     xmm9, [rdi+12]
+        SHIFT   psrldq, xmm9, xmm9, 4           ; the other ten bytes
+        NEXT_TRIT 10, 9
+        NEXT_TRIT 11, 10
+        NEXT_TRIT 13, 11
+        OP3     punpckhwd, 0, xmm3, xmm9, xmm10 ; the last two: digits 1 and 2, 3 and 4
+        OP3     punpckhwd, 0, xmm5, xmm11, xmm13
+        OP3     punpckldq, 0, xmm3, xmm3, xmm5
+        OP3     punpcklqdq, 0, xmm9, xmm9, xmm10
+        TRIT_UNIT 2, 8, 9
+        NEXT_TRIT 8, 13
+        OP3     punpcklqdq, 0, xmm11, xmm11, xmm13
+        OP3     punpcklqdq, 0, xmm8, xmm8, xmm3
+        TRIT_UNIT 3, 11, 8
+        FEW_END 4, 28, 26
+
+%macro TWO_BITS 1                               ; d, two bits for each of %1*32 weights
+        FEW_BEGIN
+  %assign u 0
+  %rep %1
+    %if AVX
+        vpmovzxbd ymm0, [rdi + 2 + u*8]         ; a byte with four weights for every four bytes
+    %else
+        movd    xmm1, [rdi + 2 + u*8 + 4]
+        punpcklbw xmm1, xmm7
+        punpcklwd xmm1, xmm7
+        movdqa  xmm2, xmm1
+        pslld   xmm2, 12
+        por     xmm1, xmm2
+        movdqa  xmm2, xmm1
+        pslld   xmm2, 6
+        por     xmm1, xmm2
+        pand    xmm1, xmm6
+        movd    xmm0, [rdi + 2 + u*8]
+        punpcklbw xmm0, xmm7
+        punpcklwd xmm0, xmm7
+    %endif
+        SHIFT   pslld, v2, v0, 12
+        POR     v0, v0, v2
+        SHIFT   pslld, v2, v0, 6
+        POR     v0, v0, v2
+        PAND    v0, v0, v6
+        FEW_UNIT u
+    %assign u u+1
+  %endrep
+        FEW_END %1, 2 + %1*8, 0
+%endmacro
+
+KN(dot_q2_0):
+        TWO_BITS 2
+KN(dot_pq2_0):
+        TWO_BITS 4
+%unmacro TWO_BITS 1
+
+KN(dot_q1_0):                                   ; d, a bit for each of 128 weights: t = 0 or 2
+        FEW_BEGIN
+        LDA     v5, [c_bits]
+  %assign u 0
+  %rep 4
+    %if AVX
+        vpbroadcastd ymm0, [rdi + 2 + u*4]
+        vpshufb ymm0, ymm0, [c_bits_lo]         ; and c_bits_hi
+    %else
+        movd    xmm0, [rdi + 2 + u*4]
+        movdqa  xmm1, xmm0
+        pshufb  xmm0, [c_bits_lo]
+        pshufb  xmm1, [c_bits_hi]
+        pand    xmm1, xmm5
+        pcmpeqb xmm1, xmm5
+        pand    xmm1, [c_02]
+    %endif
+        PAND    v0, v0, v5
+        PCMPEQB v0, v0, v5
+        PAND    v0, v0, [c_02]
+        FEW_UNIT u
+    %assign u u+1
+  %endrep
+        FEW_END 4, 18, 0
+
+KN(dot_tq2_0):                                  ; two bits for each of 256, arranged as in Q2_K, d
+        FEW_BEGIN
+  %assign i 0
+  %rep 2
+        LDU     v8, [rdi + i*32]
+    %if AVX == 0
+        movdqu  xmm9, [rdi + i*32 + 16]
+    %endif
+    %assign n 0
+    %rep 4
+        SHIFT   psrlw, v0, v8, 2*n
+        PAND    v0, v0, v6
+      %if AVX == 0
+        movdqa  xmm1, xmm9
+        psrlw   xmm1, 2*n
+        pand    xmm1, xmm6
+      %endif
+        FEW_UNIT i*4+n
+      %assign n n+1
+    %endrep
+    %assign i i+1
+  %endrep
+        FEW_END 8, 66, 64
+
 ; ---- blocks of 256 ---------------------------------------------------
 ; Q4_K: value = d * scale * w - dmin * offset, with one 6-bit scale and offset for
 ; every 32 weights, see K_SCALES in kmacros.inc.

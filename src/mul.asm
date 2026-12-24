@@ -189,11 +189,14 @@ kernel_tab:
         KERNELS T_IQ1_M,   iq1_m,   0,    16,  2
         KERNELS T_BF16,    bf16,    0,    0,   0
         KERNELS T_TQ1_0,   tq1_0,   0,    b8,  4b
-        KERNELS T_TQ2_0,   tq2_0,   0,    b8,  4b
+        KERNELS T_TQ2_0,   tq2_0,   tq2_0, b8, 4b
         KERNELS T_MXFP4,   mxfp4,   0,    b16, 5b
         KERNELS T_NVFP4,   nvfp4,   0,    0,   0
-        KERNELS T_Q1_0,    q1_0,    0,    b8,  4b
-        KERNELS T_Q2_0,    q2_0,    0,    b8,  4b
+        KERNELS T_Q1_0,    q1_0,    q1_0, b8,  4b
+        KERNELS T_Q2_0,    q2_0,    q2_0, b8,  4b
+        KERNELS T_F8_E4M3, f8_e4m3, 0,    0,   0
+        KERNELS T_PTQ1_0,  ptq1_0,  ptq1_0, b8, 4b
+        KERNELS T_PQ2_0,   pq2_0,   pq2_0, b8, 4b
 section .text
 
 ; rdi = TN, r10 = 0 the kernel that unpacks it, 1 for whole rows, 2 for panels, 3 = the pair for them

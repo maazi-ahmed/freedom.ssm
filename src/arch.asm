@@ -73,6 +73,7 @@ rc_layer        resq 1                  ; writes its part of the plan,
 rc_attn         resq 1                  ;   and that of its attention,
 rc_begin        resq 1                  ;   and what comes before and after all layers
 rc_finish       resq 1
+rc_head         resq 1                  ; and the vector that the scores are made from
 
 ROPE_ALWAYS     equ 0
 ROPE_SWA        equ 1                   ; only sliding window layers
@@ -95,7 +96,7 @@ rope_base       resd 1
 rope_base_swa   resd 1
 rope_scale      resd 1
 rope_mul        resd 1
-rope_yarn       resd 1
+rope_yarn       resd 1                  ; not 0 = YaRN; how much of it (a float), normally 1
 rope_orig       resd 1
 rope_fast       resd 1
 rope_slow       resd 1
@@ -151,7 +152,7 @@ arch_table:
   ARCH "gpt2",          F_LN | F_NOROPE | F_ABS,        ACT_GELU,  GATE_SOFTMAX, 0
   ARCH "starcoder",     F_LN | F_NOROPE | F_ABS,        ACT_GELU,  GATE_SOFTMAX, 0
   ARCH "starcoder2",    F_LN,                           ACT_GELU,  GATE_SOFTMAX, 0
-  ARCH "gptneox",       F_LN,                           ACT_GELU,  GATE_SOFTMAX, su_gptneox
+  ARCH "gptneox",       F_LN,                           ACT_GELU_ERF,  GATE_SOFTMAX, su_gptneox
   ARCH "falcon",        F_LN | F_PAR,                   ACT_GELU,  GATE_SOFTMAX, 0
   ARCH "codeshell",     F_LN,                           ACT_GELU,  GATE_SOFTMAX, 0
   ARCH "orion",         F_LN,                           ACT_SILU,  GATE_SOFTMAX, 0
@@ -196,10 +197,10 @@ arch_table:
   ARCH "apertus",       0,                              ACT_XIELU, GATE_SOFTMAX, su_apertus
   ARCH "minimax-m2",    F_QKWHOLE | F_MNORM | F_KGATE,  ACT_SILU,  GATE_SOFTMAX, 0
   ARCH "mimo2",         F_SWA | F_MNORM,                ACT_SILU,  GATE_SIGMOID, su_mimo2
-  ARCH "spark2_5",      F_SWA,                          ACT_GELU,  GATE_SOFTMAX, su_swa_list
+  ARCH "spark2_5",      F_SWA,                          ACT_GELU_ERF,  GATE_SOFTMAX, su_swa_list
   ARCH "maincoder",     F_ADJ | F_QKAFTER,              ACT_SILU,  GATE_SOFTMAX, 0
   ARCH "muse-glimmer",  F_ADJ | F_SWA | F_EMBDRMS,      ACT_SILU,  GATE_SOFTMAX, su_muse_glimmer
-  ARCH "mellum",        F_SWA | F_MNORM,                ACT_SILU,  GATE_SOFTMAX, su_mellum
+  ARCH "mellum",        F_SWA | F_MNORM | F_KNORM | F_KGATE, ACT_SILU,  GATE_SOFTMAX, su_mellum
   ARCH "pangu-embedded", 0,                             ACT_SILU,  GATE_SOFTMAX, 0
   ARCH "deepseek2",     F_ADJ | F_KEXPERT,              ACT_SILU,  GATE_SOFTMAX, su_deepseek2
   ARCH "mistral4",      F_ADJ | F_KEXPERT,              ACT_SILU,  GATE_SOFTMAX, su_mla
@@ -207,6 +208,7 @@ arch_table:
   ARCH "qwen35",        F_POSTFFN,                      ACT_SILU,  GATE_SOFTMAX, su_qwen35
   ARCH "qwen35moe",     F_POSTFFN | F_MNORM,            ACT_SILU,  GATE_SOFTMAX, su_qwen35
   ARCH "qwen3next",     F_POSTFFN | F_MNORM,            ACT_SILU,  GATE_SOFTMAX, su_qwen35
+  ARCH "qwen4exp",      F_MNORM,                        ACT_SILU,  GATE_SOFTMAX, su_qwen4
   ARCH "mamba",         0,                              ACT_SILU,  GATE_SOFTMAX, su_mamba
   ARCH "mamba2",        0,                              ACT_SILU,  GATE_SOFTMAX, su_mamba2
   ARCH "jamba",         F_NOROPE,                       ACT_SILU,  GATE_SOFTMAX, su_jamba
@@ -224,6 +226,7 @@ f_one:          dd 1.0
 f_zero:         dd 0.0
 f_1e4:          dd 10000.0
 f_1e_5:         dd 1.0e-5
+f_minus_1:      dd -1.0
 f_1e_6:         dd 1.0e-6
 f_1e_8:         dd 1.0e-8
 f_2:            dd 2.0
@@ -392,6 +395,7 @@ arch_load:                              ; after gguf_open: everything up to the 
         SETFN   rc_shape, shape_std
         SETFN   rc_layer, layer_std
         SETFN   rc_attn, attn_std
+        SETFN   rc_head, head_std
         mov     dword [rc_softcap], 0
         mov     dword [rc_temp_scale], 0
         mov     dword [rc_temp_first], 0
@@ -422,6 +426,7 @@ arch_load:                              ; after gguf_open: everything up to the 
         mov     ecx, LAYERS_MAX * LY_size / 8
         rep     stosq
         call    bind_tensors
+        call    turns_load
 
         KEY_INT ".embedding_length",            hp_embd
         KEY_INT ".context_length",              hp_ctx_train, 4096
@@ -471,8 +476,9 @@ arch_load:                              ; after gguf_open: everything up to the 
         jz      .rms
         KEY_FLT ".attention.layer_norm_epsilon", rc_eps, f_1e_5
         jmp     .eps
-.rms:
-        KEY_FLT ".attention.layer_norm_rms_epsilon", rc_eps, f_1e_6
+.rms:                                   ; a few files give it the other name
+        KEY_FLT ".attention.layer_norm_epsilon", rc_eps, f_1e_6
+        KEY_FLT ".attention.layer_norm_rms_epsilon", rc_eps, rc_eps
 .eps:
         call    rope_settings
         ; experts
@@ -539,6 +545,7 @@ rope_settings:
         KEY_FLT ".rope.scaling.attn_factor",    rope_mul, f_one
         KEY_FLT ".rope.scaling.yarn_beta_fast", rope_fast, f_32
         KEY_FLT ".rope.scaling.yarn_beta_slow", rope_slow, f_one
+        KEY_FLT ".rope.scaling.yarn_ext_factor", rope_yarn, f_minus_1
         KEY_FLT ".rope.scale_linear",           rope_scale, f_zero
         KEY_FLT ".rope.scaling.factor",         rope_scale, rope_scale
         xorps   xmm1, xmm1
@@ -550,22 +557,36 @@ rope_settings:
         movss   [rope_scale], xmm0
         LSTR    rdi, esi, ".rope.scaling.type"
         call    kv_arch
+        xorps   xmm1, xmm1
         test    rax, rax
-        jz      .ret
+        jz      .named
         mov     rdi, rax
         call    kv_text
+        xorps   xmm1, xmm1
         cmp     edx, 4
-        jne     .ret
+        jne     .named
         cmp     dword [rax], 'none'
         jne     .not_none
         SETF    rope_scale, f_one
-        ret
+        jmp     .named
 .not_none:
         cmp     dword [rax], 'yarn'
-        jne     .ret
-        mov     dword [rope_yarn], 1
-        call    yarn_mul
-.ret:
+        jne     .named
+        movss   xmm1, [f_one]
+.named:
+        movss   xmm0, [rope_yarn]       ; less than 0: the file says nothing about it
+        ucomiss xmm0, [f_zero]
+        jae     .set
+        movaps  xmm0, xmm1
+.set:
+        movss   [rope_yarn], xmm0
+        ucomiss xmm0, [f_zero]
+        jne     yarn_mul
+        KEY_FLT ".rope.scaling.yarn_attn_factor", rope_yarn, f_one
+        movss   xmm0, [rope_yarn]
+        mulss   xmm0, [rope_mul]
+        movss   [rope_mul], xmm0
+        mov     dword [rope_yarn], 0
         ret
 
 ; YaRN makes cosines and sines a little larger: 1 + 0.1 ln(factor), and models that say so
@@ -880,7 +901,61 @@ su_phi3:
         and     dword [rc_flags], ~F_SWA        ; the files give a window that llama.cpp does not use
         ret
 
-su_gptneox:
+section .rdata
+%macro ACT_NAME 2
+  %strlen name_len %2
+        db      %1, name_len, %2
+%endmacro
+act_names:                              ; .hidden_activation
+        ACT_NAME ACT_GELU_ERF, "gelu"
+        ACT_NAME ACT_GELU_ERF, "gelu_python"
+        ACT_NAME ACT_GELU,     "gelu_pytorch_tanh"
+        ACT_NAME ACT_GELU,     "gelu_new"
+        ACT_NAME ACT_GELU,     "gelu_fast"
+        ACT_NAME ACT_GELU,     "gelu_accurate"
+        ACT_NAME ACT_GELU,     "gelu_python_tanh"
+        ACT_NAME ACT_SILU,     "silu"
+        ACT_NAME ACT_SILU,     "swish"
+        ACT_NAME ACT_RELU,     "relu"
+        db      0, 0
+section .text
+act_named:                              ; the activation of the file, if it names one
+        LSTR    rdi, esi, ".hidden_activation"
+        call    kv_arch
+        test    rax, rax
+        jz      .ret
+        SAVE    rbx, r12, r13
+        mov     rdi, rax
+        call    kv_text
+        mov     r12, rax
+        mov     r13d, edx
+        lea     rbx, [act_names]
+.name:
+        movzx   ecx, byte [rbx+1]
+        test    ecx, ecx
+        jz      .done
+        lea     rdx, [rbx+2]
+        mov     rdi, r12
+        mov     esi, r13d
+        call    str_eq
+        je      .found
+        movzx   ecx, byte [rbx+1]
+        lea     rbx, [rbx+rcx+2]
+        jmp     .name
+.found:
+        movzx   eax, byte [rbx]
+        mov     [rc_act], eax
+.done:
+        RESTORE rbx, r12, r13
+.ret:
+        ret
+
+su_gptneox:                             ; GPT-NeoX-20B itself has the approximation of GELU
+        cmp     dword [hp_layers], 44
+        jne     .activation
+        mov     dword [rc_act], ACT_GELU
+.activation:
+        call    act_named
         KEY_INT ".use_parallel_residual", rc_vscale, 1
         cmp     dword [rc_vscale], 0
         mov     dword [rc_vscale], 0
@@ -958,13 +1033,32 @@ su_olmo2:
         mov     dword [rc_swa_plain], 1
         ret
 
-su_exaone4:
-        cmp     dword [hp_layers], 64
-        jne     .ret
+su_exaone4:                             ; only the layers with a window know positions, if there are some
+        cmp     dword [hp_swa], 0
+        je      .ret
+        mov     dword [rc_swa_n], 4
+        call    swa_any
+        jz      .ret
         or      dword [rc_flags], F_SWA
-        SWA_DEFAULT 4096, 4
         mov     dword [rc_rope_when], ROPE_SWA
+        mov     eax, [rope_base]
+        mov     [rope_base_swa], eax
 .ret:
+        ret
+swa_any:                                ; ZF clear when a layer has a sliding window
+        SAVE    r14, r15
+        xor     r14d, r14d
+.layer:
+        call    swa_layer
+        test    eax, eax
+        jnz     .ret
+        inc     r14d
+        cmp     r14d, [hp_layers]
+        jb      .layer
+        xor     eax, eax
+.ret:
+        RESTORE r14, r15
+        test    eax, eax
         ret
 su_exaone_moe:
         SWA_DEFAULT 128, 4
@@ -1130,6 +1224,15 @@ su_granite_swa:
         jmp     su_granite
 
 su_llama4:                              ; every fourth layer sees everything and does not rotate
+        call    .settings
+        LSTR    rdi, esi, ".attention.rope_pattern"
+        call    kv_arch
+        test    rax, rax
+        jz      .ret
+        mov     [rc_rope_kv], rax       ; but a list that says so counts more
+        mov     dword [rc_rope_when], 0
+        ret
+.settings:
         mov     dword [rc_moe_first], MOE_FIRST << 16
         KEY_INT ".expert_count", rc_temp_len, 0
         cmp     dword [rc_temp_len], 128

@@ -10,7 +10,7 @@
         default rel
 
 %define NAME     "freedom.ssm"
-%define VERSION  "0.3"
+%define VERSION  "0.4"
 %define HOME_URL "https://github.com/maazi-ahmed/freedom.ssm"
 
 %include "defs.inc"
@@ -41,10 +41,13 @@
 %include "build.asm"
 %include "arch.asm"
 %include "plan.asm"
+%include "turn.asm"
 %include "mul.asm"
 %include "attn.asm"
 %include "moe.asm"
 %include "recur.asm"
+%include "sparse.asm"
+%include "qwen4.asm"
 %include "gemma.asm"
 %include "mla.asm"
 %include "mamba.asm"

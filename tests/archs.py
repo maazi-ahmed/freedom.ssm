@@ -8,12 +8,12 @@ file is made with random weights and every optional tensor that llama.cpp knows,
 of them without some of those tensors or with quantised weights.  Both programs then
 calculate the scores for the same random tokens, and the two results must agree.
 """
-import argparse, concurrent.futures, hashlib, os, re, struct, subprocess, sys
+import argparse, concurrent.futures, hashlib, os, random, re, struct, subprocess, sys
 from array import array
 
-U32, F32, BOOL, STR, ARR, U64 = 4, 6, 7, 8, 9, 10
+U32, I32, F32, BOOL, STR, ARR, U64 = 4, 5, 6, 7, 8, 9, 10
 SIZES = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
-CODES = {U32: 'I', F32: 'f', BOOL: '?', U64: 'Q'}
+CODES = {U32: 'I', I32: 'i', F32: 'f', BOOL: '?', U64: 'Q'}
 KINDS = {bool: BOOL, int: U32, float: F32}
 
 
@@ -102,7 +102,7 @@ SWA_LIST = set('cohere2moe mimo2 step35 spark2_5 muse-glimmer granite_swa dots3n
 
 def meta(arch, moe):
     ctx, vocab, embd, heads, ff, layers = 256, 128, 256, 2, 384, 2
-    if arch == 'llama4': layers = 4
+    if arch in ('llama4', 'qwen4exp'): layers = 4
     if arch == 'gemma4': embd, heads, ff, layers = 128, 2, 192, 5
     if arch == 'gemma3n': embd, heads, ff, layers = 64, 1, 96, 22
     if arch == 'deepseek4': embd, heads, ff, layers = 512, 8, 1024, 4
@@ -132,6 +132,14 @@ def meta(arch, moe):
          'kda.gate_lower_bound': -5.0, 'shortconv.l_cache': 3, 'residual_scale': 3.5565588200778455,
          'attn_res.block_size': 12, 'activation.situ_beta': 4.0, 'activation.situ_linear_beta': 25.0}
     if arch in ('qwen3next', 'qwen35', 'qwen35moe', 'qwen4exp'): m['ssm.inner_size'] = 256
+    if arch == 'qwen4exp':
+        m.update({'rope.dimension_count': 32, 'rope.dimension_sections': [6, 5, 5, 0], 'hyper_connection.count': 4,
+                  'hyper_connection.low_rank': 24, 'attention.indexer.head_count': 12, 'attention.indexer.key_length': 48,   # many: blocks with the score 0 are all the same
+                  'attention.indexer.top_k': 16, 'attention.compress_ratios': [0, 4] * (layers // 2),
+                  'ple.layers': [2], 'ple.ngram_size': 3, 'ple.heads_per_ngram': 2, 'ple.conv_kernel': 3,
+                  'ple.layer_multipliers': (U64, [23703573157769, 20109073645365, 8052911324071]),
+                  'ple.head_offsets': (U64, [0, 31, 60, 97]), 'ple.head_vocab_sizes': (U64, [31, 29, 37, 23]),
+                  'ple.eos_token_id': 5, 'embedding_length_per_layer_input': embd // 4})
     if arch in ('nemotron_h', 'nemotron_h_moe'): m['feed_forward_length'] = [0, 0, ff]
     if arch in HYBRID:
         m['attention.head_count'] = m['attention.head_count_kv'] = [0 if i == 1 else heads for i in range(layers)]
@@ -159,24 +167,30 @@ def meta(arch, moe):
 
 # Every row: architecture, then variants.  A variant changes metadata (key=value), makes a
 # mixture of experts ("moe"), drops tensors ("-pattern"), or asks for other weight types ("q4_k_m").
+# "turned" says that the rows of the matrices were mixed (see src/turn.asm), "rows" gives every matrix
+# a scale for each of its rows, "ones" a single one, "experts" one for every expert.
 PLAIN = ['', '-bias', '-output.weight -rope']
 # some graphs of llama.cpp forget a bias that their files never have
-GELU = set('phi2 gpt2 starcoder starcoder2 codeshell gptneox falcon bloom mpt spark2_5 gemma4'.split())  # they use a rough table
+GELU = set('phi2 gpt2 starcoder starcoder2 codeshell falcon bloom mpt gemma4'.split())  # they use a rough table
 ONLY_PLAIN = ['-bias', '-bias -output.weight -rope']
 TEXT_VL = ' rope.dimension_sections=[24,20,20,0] rope.freq_base=5000000.0'  # the last pairs do not turn in llama.cpp
 TESTS = {
     'llama': PLAIN + ['moe expert_count=5 expert_used_count=3', 'attention.head_count=4 attention.head_count_kv=2 -rope',
                       'rope.scaling.type=linear rope.scaling.factor=4.0 -rope -bias',
-                      'rope.scaling.type=yarn rope.scaling.factor=4.0 rope.scaling.original_context_length=64 -rope'],
+                      'rope.scaling.type=yarn rope.scaling.factor=4.0 rope.scaling.original_context_length=64 -rope',
+                      'rope.scaling.type=yarn rope.scaling.factor=4.0 rope.scaling.original_context_length=64 rope.scaling.yarn_ext_factor=0.5 -rope',
+                      'rope.scaling.type=yarn rope.scaling.factor=4.0 rope.scaling.yarn_ext_factor=0.0 rope.scaling.yarn_attn_factor=1.25 -rope',
+                      'turned', 'turned -output.weight -rope', 'turned partly', 'turned plain', 'rows', 'rows -output.weight -rope', 'ones -bias', 'rows moe expert_count=5 expert_used_count=3',
+                      'experts moe expert_count=5 expert_used_count=3 -bias', 'ones moe expert_count=5 expert_used_count=3'],
     'internlm2': PLAIN, 'xverse': PLAIN, 'ernie4_5': ONLY_PLAIN, 'qwen': [''], 'mistral3': PLAIN + ['moe', 'attention.temperature_scale=0.1 rope.scaling.original_context_length=16'],
     'qwen2': PLAIN, 'qwen2vl': ['-output.bias', '-bias', '-output.weight -rope'], 'qwen3': PLAIN + ['attention.key_length=64 attention.value_length=64'],
     'qwen3vl': [v + TEXT_VL for v in PLAIN], 'qwen2moe': PLAIN + ['expert_count=5 expert_used_count=3'],
-    'qwen3moe': PLAIN + ['expert_count=5 expert_used_count=3'], 'qwen3vlmoe': [TEXT_VL],
+    'qwen3moe': PLAIN + ['expert_count=5 expert_used_count=3', 'turned expert_count=5 expert_used_count=3', 'turned partly expert_count=5 expert_used_count=3 -output.weight rows'], 'qwen3vlmoe': [TEXT_VL],
     'gemma': [''], 'gemma2': ['', 'attn_logit_softcapping=50.0 final_logit_softcapping=30.0'],
     'gemma3': ['', 'final_logit_softcapping=30.0', '-output.weight'],
     'phi2': PLAIN, 'phi3': PLAIN + ['rope.dimension_count=48 -bias', 'rope.scaling.original_context_length=64'], 'phimoe': PLAIN,
     'gpt2': PLAIN, 'starcoder': PLAIN, 'starcoder2': PLAIN, 'codeshell': PLAIN, 'orion': [''],
-    'gptneox': ['', 'use_parallel_residual=true', 'rope.dimension_count=20'],
+    'gptneox': ['', 'use_parallel_residual=true', 'rope.dimension_count=20', 'hidden_activation=silu', 'hidden_activation=gelu_fast'],
     'falcon': PLAIN + ['-attn_norm_2'], 'mpt': [v + ' -k_norm' for v in PLAIN], 'baichuan': ['block_count=32', 'block_count=40'], 'refact': ONLY_PLAIN,
     'bloom': PLAIN, 'stablelm': PLAIN + ['-ffn_norm', '-q_norm -k_norm rope.dimension_count=20'], 'plamo': [''],
     'plamo3': ['', '-output.weight'], 'minicpm': PLAIN + ['moe'],
@@ -190,15 +204,18 @@ TESTS = {
     'hunyuan-dense': [''], 'hunyuan_vl': [''], 'hunyuan-moe': [''], 'hy_v3': ['-dense_too', '-expert_bias'], 'smollm3': PLAIN, 'gpt-oss': [''],
     'lfm2': ['', '-output.weight', 'attention.sliding_window=0', 'shortconv.l_cache=7'], 'lfm2moe': [''], 'smallthinker': [''], 'seed_oss': PLAIN, 'apertus': ['-q_norm.bias -k_norm.bias', '-bias'],
     'minimax-m2': [''], 'mimo2': [v + ' -attn_q.bias -attn_k.bias -attn_v.bias' for v in ('-dense_too', '-expert_bias')], 'step35': [''], 'spark2_5': PLAIN, 'maincoder': [''], 'muse-glimmer': [''],
-    'mellum': [''], 'pangu-embedded': ['-rope', '-output.weight -rope'], 'llama4': ['', 'expert_count=5 expert_used_count=3', 'attention.sliding_window=8192 rope.freq_base_swa=5000.0'],
+    'mellum': [''], 'pangu-embedded': ['-rope', '-output.weight -rope'], 'llama4': ['', 'expert_count=5 expert_used_count=3', 'attention.sliding_window=8192 rope.freq_base_swa=5000.0', 'attention.rope_pattern=[1,0,0,1]'],
     'deci': PLAIN + ['-rope -attn_output.bias block_count=4 attention.head_count=[2,2,0,2] attention.head_count_kv=[2,0,0,1] feed_forward_length=[384,256,384,192]'], 'grok': [''],
     'deepseek2': ['', 'expert_count=5 expert_used_count=3', 'attention.head_count=3 expert_gating_func=1',
                   'rope.scaling.type=yarn rope.scaling.factor=4.0 rope.scaling.original_context_length=64 rope.scaling.yarn_log_multiplier=0.0707',
                   'attention.key_length_mla=0 attention.value_length_mla=0 attention.key_length=96 attention.value_length=48 attention.head_count=4 attention.head_count_kv=4'],
     'mistral4': ['', 'attention.temperature_scale=0.1 attention.temperature_length=16',
                  'rope.scaling.type=yarn rope.scaling.factor=4.0 rope.scaling.original_context_length=64 rope.scaling.yarn_log_multiplier=0.0707'],
-    'qwen35': [v + TEXT_VL for v in ('', '-output.weight', 'full_attention_interval=3 block_count=3 ssm.time_step_rank=4 ssm.state_size=64')],
-    'qwen35moe': [TEXT_VL], 'qwen3next': ['-ssm_in', '-attn_qkv -attn_gate', '-ssm_in ssm.time_step_rank=8 ssm.state_size=32'],
+    'qwen35': [v + TEXT_VL for v in ('', 'joined', '-output.weight', 'full_attention_interval=3 block_count=3 ssm.time_step_rank=4 ssm.state_size=64',
+                                         'turned', 'turned grouped joined -output.weight', 'turned grouped full_attention_interval=3 block_count=3 ssm.time_step_rank=8 ssm.group_count=2 ssm.state_size=32')],
+    'qwen4exp': ['', 'turned grouped -output.weight', '-output.weight joined', 'attention.indexer.top_k=512', 'attention.indexer.top_k=64 joined', 'ple.layers=[0] ple.conv_kernel=2 ple.ngram_size=2 ple.heads_per_ngram=4',
+                 'hyper_connection.count=2 hyper_connection.low_rank=16 expert_count=5 expert_used_count=3 ssm.time_step_rank=4 ssm.state_size=64'],
+    'qwen35moe': [TEXT_VL, TEXT_VL + ' joined', TEXT_VL + ' turned grouped expert_count=5 expert_used_count=3', TEXT_VL + ' turned partly -output.weight joined experts'], 'qwen3next': ['-ssm_in', '-attn_qkv -attn_gate', '-ssm_in ssm.time_step_rank=8 ssm.state_size=32'],
     'gemma4': ['', 'final_logit_softcapping=30.0 scales', '-attn_v', 'moe expert_count=5 expert_used_count=3 scales',
                'block_count=10 attention.shared_kv_layers=5 attention.sliding_window_pattern=[true,true,true,true,false,true,true,true,true,false]',
                'embedding_length_per_layer_input=0 attention.key_length_swa=32 attention.value_length_swa=32 rope.dimension_count_swa=32'], 'gemma3n': [''],
@@ -218,6 +235,51 @@ def value(s):
     except ValueError: pass
     try: return float(s)
     except ValueError: return s
+
+
+def joined(tensors):
+    """newer files have the rows of two matrices with the same input in one tensor"""
+    pairs = {'attn_qkv': ('attn_gate', 'attn_qkv_gate'), 'ssm_beta': ('ssm_alpha', 'ssm_beta_alpha'),
+             'hc_attn_down': ('hc_attn_inject', 'hc_attn_down_inject'), 'hc_ffn_down': ('hc_ffn_inject', 'hc_ffn_down_inject')}
+    known, gone, out = {t[0]: t for t in tensors}, set(), []
+    for name, dims, kind, data in tensors:
+        layer, _, part = name.removesuffix('.weight').rpartition('.')
+        other = known.get(f'{layer}.{pairs[part][0]}.weight') if part in pairs else None
+        if other:
+            gone.add(other[0])
+            name, dims, data = f'{layer}.{pairs[part][1]}.weight', (dims[0], dims[1] + other[1][1]), data + other[3]
+        out.append((name, dims, kind, data))
+    return [t for t in out if t[0] not in gone]
+
+
+FOLDED = re.compile(r'^(output|blk\.\d+\.(attn_(q|k|v|qkv|gate|qkv_gate|output)|ffn_(gate|up|down|gate_up)(_exps|_shexp)?|ssm_out|shortconv\.(in|out)_proj))\.weight$')
+
+
+def turned(m, tensors, words):
+    """matrices whose rows were mixed: that is written in the metadata, the weights are random anyway"""
+    rng, key = random.Random(1), 'prism.hadamard.'
+    names = [t[0] for t in tensors if FOLDED.match(t[0]) and not ('partly' in words and re.search(r'attn_k\.|ffn_up\.|ffn_gate_shexp|ffn_down_exps', t[0]))]
+    widths = sorted({t[1][0] for t in tensors if t[0] in names + ['token_embd.weight']})
+    tied = not any(t[0] == 'output.weight' for t in tensors)
+    new = {'version': 2 if tied else 1, 'block_size': 64 if 'partly' in words else 32, 'transform': 'normalized-sylvester-walsh-hadamard',
+           'axis': 'input-last-dimension', 'sign_mode': 'identity' if 'plain' in words else 'explicit', 'weight_names': names,
+           'inverse_weight_names': ['token_embd.weight']}
+    if 'plain' not in words: new.update(sign_widths=(I32, widths), sign_values=(I32, [rng.choice((1, -1)) for _ in range(sum(widths))]))
+    if tied: new['tied_output'] = True
+    if 'grouped' in words: new['gdn_v_grouped'] = True
+    return {**m, **{key + k: v for k, v in new.items()}}
+
+
+def scaled(tensors, words):
+    rng, out = random.Random(2), []
+    for t in tensors:
+        out.append(t)
+        name, dims = t[0], t[1]
+        if not FOLDED.match(name): continue
+        size = [1] if 'ones' in words else [dims[2] if len(dims) > 2 else 1] if 'experts' in words else dims[1:]
+        n = size[0] * (size[1] if len(size) > 1 else 1)
+        out.append((name.removesuffix('weight') + 'scale', size, 0, struct.pack(f'<{n}f', *(rng.uniform(0.5, 1.5) for _ in range(n)))))
+    return out
 
 
 def make(args, arch, variant, path):
@@ -242,8 +304,12 @@ def make(args, arch, variant, path):
         names = {'dense_too': r'^blk\.0\.(ffn_\w*(exps|shexp|gate_inp)|exp_probs_b)|^blk\.1\.ffn_(gate|up|down)\.',
                  'expert_bias': r'exp_probs_b|\.ffn_(gate|up|down)\.', 'output.weight': r'^output\.', 'output.bias': r'^output\.bias', r'scale$': r'\.scale$', r'input_scale$': r'\.input_scale$', 'bias': r'\.bias$', 'rope': r'^rope_', 'q_norm': r'_q_norm', 'k_norm': r'_k_norm'}
         m, tensors = read_gguf(path)
+        if 'joined' in words: tensors = joined(tensors)
         pattern = re.compile('|'.join(names.get(d, re.escape(d)) for d in drops))
-        write_gguf(path, m, [t for t in tensors if not pattern.search(t[0])])
+        tensors = [t for t in tensors if not pattern.search(t[0])]
+        if 'turned' in words: m = turned(m, tensors, words)
+        if {'rows', 'ones', 'experts'} & {*words}: tensors = scaled(tensors, words)
+        write_gguf(path, m, tensors)
     if kind:
         run([args.quantize, '--allow-requantize', path, path + '.q', kind, '2'])
         os.replace(path + '.q', path)
@@ -290,7 +356,7 @@ def one(args, arch, variant, number):
         d = abs(a[worst] - b[worst])
         n = len(a) // args.count
         note = f'largest difference {d:.2e} of {top:.2f}, token {worst // n}'
-        limit = args.limit * (20 if arch in GELU else 1)
+        limit = args.limit * (20 if arch in GELU or '=gelu' in variant else 1)
         return label, 'ok' if d < limit * top else 'FAIL', note
     finally:
         if not args.keep:

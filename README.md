@@ -2,7 +2,7 @@
 
 Runs language models on your own computer, like [llama.cpp](https://github.com/ggml-org/llama.cpp), but written from scratch in x86-64 assembly.
 
-It is one file of 330 KB for Windows or Linux. There is no C compiler, no linker and no library behind it: [NASM](https://www.nasm.us) turns the source into the finished program, and even the headers of the file are written by hand. The chat page, the server, the downloads from Hugging Face and the calculation of the models are all inside.
+It is one file of 360 KB for Windows or Linux. There is no C compiler, no linker and no library behind it: [NASM](https://www.nasm.us) turns the source into the finished program, and even the headers of the file are written by hand. The chat page, the server, the downloads from Hugging Face and the calculation of the models are all inside.
 
 ![The chat page](docs/chat.png)
 
@@ -61,9 +61,9 @@ A request can name another model that is on the computer; it is loaded for it. W
 
 ## What it runs
 
-**Models:** GGUF files of 98 architectures, among them Llama 2 to 4, Mistral, Qwen 2 to 3.5, Gemma 1 to 4, Phi 2 to 4, DeepSeek V2 and V3, GLM 4, Granite 3 and 4, SmolLM, LFM 2, Command R, OLMo, Falcon, Mamba, Jamba, Nemotron, Hunyuan, MiniMax M2 and gpt-oss. The [whole list](#architectures) is below. A model of another kind is refused with a message that says what is missing. Text only: no pictures, no sound.
+**Models:** GGUF files of 99 architectures, among them Llama 2 to 4, Mistral, Qwen 2 to 4, Gemma 1 to 4, Phi 2 to 4, DeepSeek V2 and V3, GLM 4, Granite 3 and 4, SmolLM, LFM 2, Command R, OLMo, Falcon, Mamba, Jamba, Nemotron, Hunyuan, MiniMax M2, gpt-oss and the ternary Bonsai models. The [whole list](#architectures) is below. A model of another kind is refused with a message that says what is missing. Text only: no pictures, no sound.
 
-**Weights:** all types that llama.cpp has: Q2_K to Q6_K, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, IQ1_S to IQ4_XS, MXFP4 (gpt-oss), NVFP4, TQ1_0, TQ2_0, Q1_0, Q2_0, F16, BF16, F32. Large models in several files (`...-00001-of-00003.gguf`) are read as they are.
+**Weights:** all types that llama.cpp has: Q2_K to Q6_K, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, IQ1_S to IQ4_XS, MXFP4 (gpt-oss), NVFP4, TQ1_0, TQ2_0, Q1_0, Q2_0, PTQ1_0, F8_E4M3, F16, BF16, F32, and PQ2_0, which only its makers have. Large models in several files (`...-00001-of-00003.gguf`) are read as they are.
 
 **Computers:** 64-bit Windows 10 or newer (tested on Windows 11), and Linux, on Intel and AMD processors. The program for Linux needs nothing but the kernel, so it runs on every distribution; only downloads need the program `curl`. It chooses between two versions of its inner loops: AVX2 (since about 2013), and SSSE3 for older processors. It calculates on the processor, not on the graphics card. The model has to fit into memory: a model of 4 billion weights needs about 3 GB, one of 8 billion about 5 GB.
 
@@ -80,7 +80,7 @@ Yes, as far as that can be said. Compared on a text of 400 tokens (English, Arab
 | Qwen 3.5 0.8B | 0.003 and 0.003 | 0.003 |
 | SmolLM2 135M | 0.004 and 0.004 | 0.004 |
 
-The larger part of the 98 architectures belongs to models that are too big or too many to try. Each of them is tested with small models with random weights: with weights that are not rounded, the scores agree with those of llama.cpp to about 1 part in 100,000. Tried with real files: Gemma 3 1B and 4B, Gemma 4 12B, Qwen 3.5 0.8B and 4B, SmolLM2 135M.
+The larger part of the 99 architectures belongs to models that are too big or too many to try. Each of them is tested with small models with random weights: with weights that are not rounded, the scores agree with those of llama.cpp to about 1 part in 100,000. Tried with real files: Gemma 3 1B and 4B, Gemma 4 12B, Qwen 3.5 0.8B and 4B, SmolLM2 135M, Ternary Bonsai 2 2B.
 
 ## Speed
 
@@ -111,7 +111,8 @@ Install NASM (`winget install NASM.NASM`, `apt install nasm`), then run `build.b
 | `build.asm`, `plan.asm` | the calculation as a list of operations, made when a model is loaded, and its execution |
 | `mul.asm`, `kernels.inc`, `formats.inc`, `panels.inc`, `rows.inc` | matrices of weights; the inner loops are assembled twice, for AVX2 and for SSSE3 |
 | `grids.asm` | the tables of the weight types IQ1, IQ2 and IQ3 |
-| `attn.asm`, `mla.asm`, `moe.asm`, `recur.asm`, `mamba.asm`, `gemma.asm` | attention, experts, short convolutions, state space layers, and what only Gemma 4 has |
+| `attn.asm`, `mla.asm`, `moe.asm`, `recur.asm`, `mamba.asm` | attention, experts, short convolutions, state space layers |
+| `gemma.asm`, `qwen4.asm`, `sparse.asm`, `turn.asm` | what only some have: Gemma 4, Qwen 4, attention that chooses its blocks, matrices that were turned before they were rounded |
 | `threads.asm`, `engine.asm` | the processor cores, the memory |
 | `sample.asm` | the choice of the next token |
 | `chat.asm`, `request.asm` | conversations and requests |
@@ -141,7 +142,7 @@ They need Python with numpy, and make their own small models. The others compare
 
 ## Architectures
 
-`afmoe` `apertus` `arcee` `arctic` `baichuan` `bailingmoe` `bailingmoe2` `bitnet` `bloom` `chatglm` `codeshell` `cohere2` `cohere2moe` `command-r` `dbrx` `deci` `deepseek` `deepseek2` `dots1` `ernie4_5` `ernie4_5-moe` `exaone` `exaone-moe` `exaone4` `falcon` `falcon-h1` `gemma` `gemma2` `gemma3` `gemma4` `glm4` `glm4moe` `gpt-oss` `gpt2` `gptneox` `granite` `granite_swa` `granitehybrid` `granitemoe` `hunyuan-dense` `hunyuan-moe` `hunyuan_vl` `hy_v3` `internlm2` `jais` `jais2` `jamba` `lfm2` `lfm2moe` `llama` `llama4` `maincoder` `mamba` `mamba2` `mellum` `mimo2` `minicpm` `minicpm3` `minimax-m2` `mistral3` `mistral4` `mpt` `muse-glimmer` `nemotron` `nemotron_h` `nemotron_h_moe` `olmo` `olmo2` `olmoe` `openelm` `orion` `paddleocr` `pangu-embedded` `phi2` `phi3` `phimoe` `plamo` `plamo3` `qwen` `qwen2` `qwen2moe` `qwen2vl` `qwen3` `qwen35` `qwen35moe` `qwen3moe` `qwen3next` `qwen3vl` `qwen3vlmoe` `refact` `seed_oss` `smallthinker` `smollm3` `spark2_5` `stablelm` `starcoder` `starcoder2` `xverse`
+`afmoe` `apertus` `arcee` `arctic` `baichuan` `bailingmoe` `bailingmoe2` `bitnet` `bloom` `chatglm` `codeshell` `cohere2` `cohere2moe` `command-r` `dbrx` `deci` `deepseek` `deepseek2` `dots1` `ernie4_5` `ernie4_5-moe` `exaone` `exaone-moe` `exaone4` `falcon` `falcon-h1` `gemma` `gemma2` `gemma3` `gemma4` `glm4` `glm4moe` `gpt-oss` `gpt2` `gptneox` `granite` `granite_swa` `granitehybrid` `granitemoe` `hunyuan-dense` `hunyuan-moe` `hunyuan_vl` `hy_v3` `internlm2` `jais` `jais2` `jamba` `lfm2` `lfm2moe` `llama` `llama4` `maincoder` `mamba` `mamba2` `mellum` `mimo2` `minicpm` `minicpm3` `minimax-m2` `mistral3` `mistral4` `mpt` `muse-glimmer` `nemotron` `nemotron_h` `nemotron_h_moe` `olmo` `olmo2` `olmoe` `openelm` `orion` `paddleocr` `pangu-embedded` `phi2` `phi3` `phimoe` `plamo` `plamo3` `qwen` `qwen2` `qwen2moe` `qwen2vl` `qwen3` `qwen35` `qwen35moe` `qwen3moe` `qwen3next` `qwen3vl` `qwen3vlmoe` `qwen4exp` `refact` `seed_oss` `smallthinker` `smollm3` `spark2_5` `stablelm` `starcoder` `starcoder2` `xverse`
 
 ## Thanks
 

@@ -283,6 +283,17 @@ engine_layout:                          ; rdi = address of the memory (0 to meas
         imul    rcx, rax
         mov     rdi, rcx
         CARVE   r15+LY.vcache
+        mov     ecx, [r15+LY.block]
+        test    ecx, ecx
+        jz      .cached
+        mov     eax, [n_ctx]            ; and the keys of whole blocks
+        xor     edx, edx
+        div     ecx
+        inc     eax
+        mov     ecx, [idx_size]
+        imul    rax, rcx
+        lea     rdi, [rax*4]
+        CARVE   r15+LY.pool
         jmp     .cached
 .no_cache:
         mov     rcx, [r15+LY.source]

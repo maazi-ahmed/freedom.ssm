@@ -116,7 +116,7 @@ c_store:
         add     rsp, 24
         ret
 
-b_attn:                                 ; a = result, b = queries, p = the layer
+b_attn:                                 ; a = result, b = queries, p = the layer, i = what c_choose left, or 0
         lea     rdi, [job_attention]
         mov     rax, [r15+OP.p]
         mov     [run_from], r15
@@ -130,12 +130,12 @@ struc A                                 ; working variables of job_attention
   .keys         resq 1                  ; ring of this head
   .values       resq 1
   .out          resq 1
-  .kcell        resq 1                  ; bytes from the start of the ring to the first position seen
-  .vcell        resq 1
-  .run1         resd 1                  ; positions up to the end of the ring
-  .run2         resd 1                  ; positions from its start
+  .list         resq 1                  ; the runs of cells it sees: number of the first, and how many
+  .runs         resd 1
   .pos          resd 1
   .head         resd 1
+  .first        resd 1                  ; the first position
+  .two          resd 4                  ; the list of most layers: until the ring ends, and from its start
 endstruc
 
 job_attention:                          ; one chunk per token and head
@@ -177,6 +177,8 @@ job_attention:                          ; one chunk per token and head
         imul    rcx, rax
         add     rcx, [r14+LY.vcache]
         mov     [rsp+A.values], rcx
+        cmp     dword [r15+OP.i], 0
+        jne     .chosen
         ; positions it may see: from r12d, r13d of them, the last is its own
         mov     ecx, [d_pos]
         add     ecx, [d_first]
@@ -199,6 +201,7 @@ job_attention:                          ; one chunk per token and head
         mov     r12d, ecx
         sub     r12d, edx
 .from:
+        mov     [rsp+A.first], r12d
         lea     r13d, [rcx+1]
         sub     r13d, r12d
         mov     eax, r12d
@@ -206,37 +209,39 @@ job_attention:                          ; one chunk per token and head
         mov     ecx, [r14+LY.ring]
         div     ecx
         sub     ecx, edx                ; cells until the ring wraps around
-        mov     eax, [r14+LY.kcell]
-        imul    rax, rdx
-        mov     [rsp+A.kcell], rax
-        mov     eax, [r14+LY.vcell]
-        imul    rax, rdx
-        mov     [rsp+A.vcell], rax
         cmp     ecx, r13d
         cmova   ecx, r13d
-        mov     [rsp+A.run1], ecx
+        mov     [rsp+A.two], edx
+        mov     [rsp+A.two+4], ecx
+        mov     dword [rsp+A.two+8], 0
         mov     eax, r13d
         sub     eax, ecx
-        mov     [rsp+A.run2], eax
+        mov     [rsp+A.two+12], eax
+        cmp     eax, 1
+        mov     eax, 2
+        sbb     eax, 0
+        mov     [rsp+A.runs], eax
+        lea     rax, [rsp+A.two]
+.listed:
+        mov     [rsp+A.list], rax
 
+        mov     rbx, rax
+        mov     ebp, [rsp+A.runs]
+        mov     r12, [rsp+A.scores]
+.score:
         mov     rdi, [rsp+A.query]
-        mov     rsi, [rsp+A.keys]
-        add     rsi, [rsp+A.kcell]
-        mov     edx, [rsp+A.run1]
-        mov     rcx, [rsp+A.scores]
+        mov     esi, [rbx]
+        mov     eax, [r14+LY.kcell]
+        imul    rsi, rax
+        add     rsi, [rsp+A.keys]
+        mov     edx, [rbx+4]
+        mov     rcx, r12
+        lea     r12, [r12+rdx*4]
         mov     r8d, [r14+LY.hkp]
         call    [kc_dots]
-        mov     edx, [rsp+A.run2]
-        test    edx, edx
-        jz      .scored
-        mov     rdi, [rsp+A.query]
-        mov     rsi, [rsp+A.keys]
-        mov     eax, [rsp+A.run1]
-        mov     rcx, [rsp+A.scores]
-        lea     rcx, [rcx+rax*4]
-        mov     r8d, [r14+LY.hkp]
-        call    [kc_dots]
-.scored:
+        add     rbx, 8
+        dec     ebp
+        jnz     .score
         cmp     dword [rc_softcap], 0
         jne     .softcap
 .capped:
@@ -255,24 +260,23 @@ job_attention:                          ; one chunk per token and head
         mov     ecx, [r14+LY.hvp]
         xor     eax, eax
         rep     stosd
+        mov     rbx, [rsp+A.list]
+        mov     ebp, [rsp+A.runs]
+        mov     r12, [rsp+A.scores]
+.sum:
         mov     rdi, [rsp+A.out]
-        mov     rsi, [rsp+A.values]
-        add     rsi, [rsp+A.vcell]
-        mov     edx, [rsp+A.run1]
-        mov     rcx, [rsp+A.scores]
+        mov     esi, [rbx]
+        mov     eax, [r14+LY.vcell]
+        imul    rsi, rax
+        add     rsi, [rsp+A.values]
+        mov     edx, [rbx+4]
+        mov     rcx, r12
+        lea     r12, [r12+rdx*4]
         mov     r8d, [r14+LY.hvp]
         call    [kc_wsum]
-        mov     edx, [rsp+A.run2]
-        test    edx, edx
-        jz      .summed
-        mov     rdi, [rsp+A.out]
-        mov     rsi, [rsp+A.values]
-        mov     eax, [rsp+A.run1]
-        mov     rcx, [rsp+A.scores]
-        lea     rcx, [rcx+rax*4]
-        mov     r8d, [r14+LY.hvp]
-        call    [kc_wsum]
-.summed:
+        add     rbx, 8
+        dec     ebp
+        jnz     .sum
         cmp     dword [kc_exact], 0
         jne     .next
         mov     rdi, [rsp+A.out]
@@ -284,6 +288,15 @@ job_attention:                          ; one chunk per token and head
         RESTORE rbx, rbp, r12, r13, r14, r15
         ret
 
+.chosen:                                ; only some positions
+        mov     eax, [r15+OP.i]
+        call    ref_at
+        mov     ecx, [rax]
+        mov     [rsp+A.runs], ecx
+        mov     r13d, [rax+4]
+        add     rax, 8
+        jmp     .listed
+
 .softcap:                               ; score = cap * tanh(score * scale / cap)
         mov     rdi, [rsp+A.scores]
         mov     ecx, r13d
@@ -294,7 +307,7 @@ job_attention:                          ; one chunk per token and head
         jmp     .capped
 .alibi:                                 ; score -= slope of the head * distance
         mov     rdi, [rsp+A.scores]
-        mov     eax, r12d
+        mov     eax, [rsp+A.first]
         sub     eax, [rsp+A.pos]
         cvtsi2ss xmm0, eax
         lea     rax, [alibi_slopes]

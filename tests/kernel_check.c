@@ -19,11 +19,12 @@ typedef K __m128 tile_fn(void *, void *, u32, void *, void *, void *);
 typedef K void panel_fn(void *, void *, void *, u32, u32, u32);
 typedef K void ptile_fn(void *, void *, u32, void *, void *, void *);
 typedef K __m128 dot_fn(void *, void *, u32, void *);
-dot_fn dot_q4k, dot_q4_0, dot_q4_1, dot_q5_0, dot_q5_1, dot_q8_0;
+dot_fn dot_q4k, dot_q4_0, dot_q4_1, dot_q5_0, dot_q5_1, dot_q8_0, dot_q1_0, dot_q2_0, dot_tq2_0, dot_ptq1_0, dot_pq2_0;
 unpack_fn unpack_q2k, unpack_q3k, unpack_q4k, unpack_q5k, unpack_q6k, unpack_q4_0, unpack_q4_1, unpack_q5_0, unpack_q5_1,
           unpack_q8_0, unpack_f32, unpack_f16, unpack_bf16, unpack_iq4_nl, unpack_iq4_xs, unpack_mxfp4, unpack_nvfp4,
           unpack_q1_0, unpack_q2_0, unpack_tq1_0, unpack_tq2_0, unpack_iq2_xxs, unpack_iq2_xs, unpack_iq2_s, unpack_iq3_xxs,
-          unpack_iq3_s, unpack_iq1_s, unpack_iq1_m;
+          unpack_iq3_s, unpack_iq1_s, unpack_iq1_m, unpack_ptq1_0, unpack_pq2_0, unpack_f8_e4m3;
+K void fold(float *, const float *, const float *, u32, u32), fwht(float *, const float *, const float *, u32, u32);
 extern const uint16_t gw_2xxs[], gw_2xs[], gw_2s[], gw_1[], gw_3xxs[], gw_3s[];         /* the grids, see grids.asm */
 tile_fn tile_k4, tile_k1, tile_b4, tile_b1, tile_o4, tile_o1, tile_f4, tile_f1;
 panel_fn panel_16, panel_32, panel_b8, panel_b16, panel_b64;
@@ -103,6 +104,16 @@ static double tq1_0(const u8 *b, int i) {
     u8 q = b[start + j % wide] * pow3[j / wide];
     return ((q * 3 >> 8) - 1) * half(b + 52);
 }
+static double ptq1_0(const u8 *b, int i) {
+    static const int pow3[5] = {1, 3, 9, 27, 81};
+    int j = i < 80 ? i : i < 120 ? i - 80 : i - 120, wide = i < 80 ? 16 : i < 120 ? 8 : 2, start = i < 80 ? 0 : i < 120 ? 16 : 24;
+    u8 q = b[start + j % wide] * pow3[j / wide];
+    return ((q * 3 >> 8) - 1) * half(b + 26);
+}
+static double f8_e4m3(const u8 *b, int i) {
+    int s = b[i], e = s >> 3 & 15, m = s & 7; double v = e ? ldexp(8 + m, e - 10) : ldexp(m, -9);
+    return s & 128 ? -v : v;
+}
 static int grid2(const uint16_t *t, int entry, int i) { static const int v[4] = {8, 25, 43}; return v[t[entry] >> 2 * (i % 8) & 3]; }
 static int grid3(const uint16_t *t, int entry, int i) { return t[entry] >> 3 * (i % 4) & 7; }
 static int sign7(u32 bits, int i) { i %= 8; return (i < 7 ? bits >> i & 1 : (u32)__builtin_parity(bits & 127)) ? -1 : 1; }
@@ -153,12 +164,14 @@ static struct { const char *name; char class; int bytes, weights, h1, h2, neg; d
     {"Q6_K", 'K', 210, 256, 208, -1, 1, q6k, unpack_q6k, 16, panel_16, ptile6_4, ptile6_1},
     {"IQ4_NL", 'B', 18, 32, 0, -1, 1, iq4_nl, unpack_iq4_nl}, {"IQ4_XS", 'B', 136, 256, 0, -1, 1, iq4_xs, unpack_iq4_xs},
     {"MXFP4", 'B', 17, 32, -1, -1, 0, mxfp4, unpack_mxfp4, 0, panel_b16, ptile5b_4, ptile5b_1}, {"NVFP4", 'F', 36, 64, -1, -1, 0, nvfp4, unpack_nvfp4},
-    {"Q1_0", 'B', 18, 128, 0, -1, 1, q1_0, unpack_q1_0, 0, panel_b8, ptile4b_4, ptile4b_1}, {"Q2_0", 'B', 18, 64, 0, -1, 1, q2_0, unpack_q2_0, 0, panel_b8, ptile4b_4, ptile4b_1},
-    {"TQ1_0", 'B', 54, 256, 52, -1, 1, tq1_0, unpack_tq1_0, 0, panel_b8, ptile4b_4, ptile4b_1}, {"TQ2_0", 'B', 66, 256, 64, -1, 1, tq2_0, unpack_tq2_0, 0, panel_b8, ptile4b_4, ptile4b_1},
+    {"Q1_0", 'B', 18, 128, 0, -1, 1, q1_0, unpack_q1_0, 0, panel_b8, ptile4b_4, ptile4b_1, dot_q1_0}, {"Q2_0", 'B', 18, 64, 0, -1, 1, q2_0, unpack_q2_0, 0, panel_b8, ptile4b_4, ptile4b_1, dot_q2_0},
+    {"TQ1_0", 'B', 54, 256, 52, -1, 1, tq1_0, unpack_tq1_0, 0, panel_b8, ptile4b_4, ptile4b_1}, {"TQ2_0", 'B', 66, 256, 64, -1, 1, tq2_0, unpack_tq2_0, 0, panel_b8, ptile4b_4, ptile4b_1, dot_tq2_0},
     {"IQ2_XXS", 'B', 66, 256, 0, -1, 1, iq2_xxs, unpack_iq2_xxs, 0, panel_b64, ptile7b_4, ptile7b_1}, {"IQ2_XS", 'K', 74, 256, 0, -1, 1, iq2_xs, unpack_iq2_xs, 16, panel_16, ptile7_4, ptile7_1},
     {"IQ2_S", 'K', 82, 256, 0, -1, 1, iq2_s, unpack_iq2_s, 16, panel_16, ptile7_4, ptile7_1}, {"IQ3_XXS", 'B', 98, 256, 0, -1, 1, iq3_xxs, unpack_iq3_xxs, 0, panel_b64, ptile7b_4, ptile7b_1},
     {"IQ3_S", 'B', 110, 256, 0, -1, 1, iq3_s, unpack_iq3_s, 0, panel_b16, ptile5b_4, ptile5b_1}, {"IQ1_S", 'K', 50, 256, 0, -1, 1, iq1_s, unpack_iq1_s, 16, panel_16, ptile2_4, ptile2_1},
     {"IQ1_M", 'K', 56, 256, -1, -1, 1, iq1_m, unpack_iq1_m, 16, panel_16, ptile2_4, ptile2_1},
+    {"PTQ1_0", 'B', 28, 128, 26, -1, 1, ptq1_0, unpack_ptq1_0, 0, panel_b8, ptile4b_4, ptile4b_1, dot_ptq1_0}, {"PQ2_0", 'B', 34, 128, 0, -1, 1, q2_0, unpack_pq2_0, 0, panel_b8, ptile4b_4, ptile4b_1, dot_pq2_0},
+    {"F8_E4M3", 'F', 16, 16, -1, -1, 0, f8_e4m3, unpack_f8_e4m3},
 };
 
 #define N 1280
@@ -179,9 +192,33 @@ static void compare(const char *what, int r, int c, float got) {
     if (!(e < 2e-6)) { if (bad++ < 10) printf("   %s row %d column %d: %g instead of %g\n", what, r, c, got, true_sum[r][c]); }
 }
 
+/* the transform of Walsh and Hadamard, by its definition */
+static void check_transform(int avx) {
+    static float a[2048] __attribute__((aligned(64))), from[2049], factor[2048] __attribute__((aligned(64)));
+    double most = 0;
+    for (int block = 1; block <= 1024; block *= 2) {
+        int n = (rnd() % 2 + 1) * (block < 16 ? 16 : block);
+        for (int i = 0; i < n; i++) from[i + 1] = ((int)(rnd() % 20001) - 10000) / 3000.0f, factor[i] = rnd() & 1 ? 0.5f : -0.5f;
+        fold(a, from + 1, factor, n, block);
+        for (int i = 0; i < n; i++) {
+            double v = 0, all = 0;
+            for (int k = 0, at = i / block * block; k < block; k++) {
+                double x = from[1 + at + k] * (double)factor[at + k];
+                v += __builtin_parity(i % block & k) ? -x : x, all += fabs(x);
+            }
+            most = fmax(most, fabs(a[i] - v) / (all + 1e-9));
+        }
+        fwht(a, 0, 0, n, block);                        /* twice is the same vector again, times the size of a block */
+        for (int i = 0; i < n; i++) most = fmax(most, fabs(a[i] / block - from[1 + i] * factor[i]) / 10);
+    }
+    if (!(most < 1e-6)) bad++;
+    printf("%s transform of Walsh and Hadamard, largest error %.1e\n", avx ? "AVX2 " : "SSSE3", most);
+}
+
 int main(void) {
     for (int avx = 1; avx >= 0; avx--) {
         use_kernels(avx);
+        check_transform(avx);
         for (int t = 0; t < (int)(sizeof types / sizeof *types); t++) {
             char k = types[t].class; int per = types[t].weights, unit = k == 'K' ? 256 : k == 'F' ? 16 : 32, least = k == 'K' || k == 'F' ? 256 : per; worst = 0;
             for (int round = 0; round < 200; round++) {
@@ -215,6 +252,7 @@ int main(void) {
                         if (types[t].decode == iq1_m) { u8 h[2]; put_half(h, 1); for (int j = 0; j < 4; j++) b[49 + 2 * j] = (b[49 + 2 * j] & 15) | (read16(h) >> 4 * j & 15) << 4; }
                         for (int i = 0; k == 'F' && per == 16 && i < 16; i++) {
                             float f = ((int)(rnd() % 20001) - 10000) / 100000.0f;
+                            if (types[t].decode == f8_e4m3) continue;      /* every number is one */
                             if (types[t].bytes == 64) memcpy(b + 4 * i, &f, 4);
                             else if (types[t].decode == bf16) memcpy(b + 2 * i, (u8 *)&f + 2, 2);
                             else put_half(b + 2 * i, 1);
