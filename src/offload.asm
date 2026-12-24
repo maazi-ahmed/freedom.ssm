@@ -777,6 +777,18 @@ gpu_types:
         dd      T_F16, part_f16, 2, 0, 2, 4
         dd      T_BF16, part_bf16, 2, 0, 2, 4
         dd      T_Q4_K, part_q4_k, 6, 0, 256, 144
+        dd      T_Q5_K, part_q5_k, 6, 0, 256, 176
+        dd      T_IQ4_XS, part_iq4_xs, 6, 0, 256, 136
+        dd      T_Q6_K, part_q6_k, 6, pack_blocks, 256, 212
+        dd      T_Q3_K, part_q3_k, 6, pack_blocks, 256, 112
+        dd      T_Q2_K, part_q2_k, 6, 0, 256, 84
+        dd      T_Q8_0, part_q8_0, 6, pack_pairs, 64, 68
+        dd      T_Q5_0, part_q5_0, 6, pack_pairs, 64, 44
+        dd      T_Q4_0, part_q4_0, 6, pack_pairs, 64, 36
+        dd      T_IQ4_NL, part_iq4_nl, 6, pack_pairs, 64, 36
+        dd      T_Q4_1, part_q4_1, 6, pack_pairs, 64, 40
+        dd      T_Q5_1, part_q5_1, 6, pack_pairs, 64, 48
+        dd      T_MXFP4, part_mxfp4, 6, pack_exponents, 64, 36
         dd      0, 0
 section CODE
 
@@ -1398,6 +1410,11 @@ gpu_load:
         mov     rdi, [rsp+32]
         add     rdi, r13
         mov     rsi, r15
+        push    rdi
+        mov     rdi, rbx
+        call    gpu_type
+        mov     r8, rdx
+        pop     rdi
         mov     rdx, rbx
         call    [rsp+24]
         add     r15, [rbx+TN.rowb]
@@ -1413,6 +1430,120 @@ gpu_load:
         sub     r14, rbp
         jnz     .packed_lap
         jmp     .done
+
+; How a row goes over: rdi = where, rsi = the row in the file, rdx = TN; r8 = GQ
+pack_blocks:                            ; blocks that get two more bytes
+        SAVE    rbx
+        mov     ebx, [rdx+TN.ne0]
+        mov     r9d, [r8+GQ.bytes]
+        sub     r9d, 2
+.next:
+        mov     ecx, r9d
+        rep     movsb
+        mov     word [rdi], 0
+        add     rdi, 2
+        sub     ebx, 256
+        ja      .next
+        RESTORE rbx
+        ret
+
+pack_pairs:                             ; pairs of blocks of 32: what stands before their weights comes first
+        SAVE    rbx, r12
+        mov     ebx, [rdx+TN.ne0]
+        mov     r9d, [r8+GQ.bytes]
+        shr     r9d, 1                  ; bytes of a block
+        mov     r10d, 2                 ; scale,
+        mov     eax, [r8+GQ.type]
+        cmp     eax, T_Q4_1
+        je      .four
+        cmp     eax, T_Q5_1
+        jne     .next
+.four:
+        mov     r10d, 4                 ;   and what is added
+.next:
+        xor     r11d, r11d              ; which of the two
+.half:
+        mov     r12d, r11d
+        imul    r12d, r10d
+        xor     eax, eax
+        test    ebx, ebx
+        jle     .first_known            ; (there is no second block)
+        mov     eax, [rsi]
+.first_known:
+        cmp     r10d, 4
+        je      .word
+        mov     [rdi+r12], ax
+        jmp     .weights
+.word:
+        mov     [rdi+r12], eax
+.weights:
+        push    rdi
+        push    rsi
+        mov     ecx, r9d
+        sub     ecx, r10d
+        mov     eax, ecx
+        imul    eax, r11d
+        lea     rdi, [rdi+rax]
+        lea     rdi, [rdi+r10*2]
+        add     rsi, r10
+        test    ebx, ebx
+        jle     .nothing
+        rep     movsb
+        pop     rsi
+        add     rsi, r9
+        jmp     .placed
+.nothing:
+        xor     eax, eax
+        rep     stosb
+        pop     rsi
+.placed:
+        pop     rdi
+        sub     ebx, 32
+        inc     r11d
+        cmp     r11d, 2
+        jb      .half
+        lea     rdi, [rdi+r9*2]
+        test    ebx, ebx
+        jg      .next
+        RESTORE rbx, r12
+        ret
+
+pack_exponents:                         ; MXFP4: an exponent and 16 bytes with weights
+        SAVE    rbx
+        mov     ebx, [rdx+TN.ne0]
+.next:
+        call    .one
+        mov     [rdi], eax
+        push    rdi
+        add     rdi, 4
+        mov     ecx, 16
+        rep     movsb
+        xor     eax, eax
+        cmp     ebx, 32
+        jle     .none
+        call    .one
+        mov     ecx, 16
+        rep     movsb
+        jmp     .both
+.none:
+        mov     ecx, 4
+        rep     stosd
+        xor     eax, eax
+.both:
+        pop     rdx
+        mov     [rdx+1], al
+        sub     ebx, 64
+        jg      .next
+        RESTORE rbx
+        ret
+.one:                                   ; numbers are halves: one less.  (Next to nothing becomes nothing)
+        movzx   eax, byte [rsi]
+        inc     rsi
+        test    eax, eax
+        jz      .one_ret
+        dec     eax
+.one_ret:
+        ret
 
 is_tensor:                              ; rbx = what a GV names -> carry when it is a tensor (they are all in the list
         mov     eax, [go_count]             ;   of weights with their kind)

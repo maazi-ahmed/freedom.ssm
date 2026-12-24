@@ -55,6 +55,15 @@ kx              equ 36                  ; a number of x
         GREG    %$b, 8
         GREG    %$sx, 16
         GREG    %$y, 16
+        GREG    %$o
+        GREG    %$da, 8                  ; scales of steps 0-3 and of 4-7
+        GREG    %$db, 8
+        GREG    %$ea, 8
+        GREG    %$eb, 8
+        GREG    %$ma, 8
+        GREG    %$mb, 8
+        GREG    %$na, 8
+        GREG    %$nb, 8
         jwhen   J(4), EQ, I(1)
         gmul    %$r0, GROUP_X, J(2)
         jelse
@@ -337,34 +346,541 @@ part_bf16:
         jend
 %endmacro
 
-part_q4_k:
-        BLOCK_SCALES 36
-        gmad    %$zx, %$k, I(8), I(4)     ; the words of this quarter, in the block
+; The other kinds: an item is 64 weights as well, and a step takes four from its first half (their bytes in %$y) and
+; four from its second (in %$y+1).
+%macro STEPS 0
         gshl    %$t, %$i, I(6)
         gvar    %$k, I(0)
         gloop
         gcmp    GE, %$ok, %$k, I(8)
         gbreakif %$ok
         LOAD_X8
-        SUM_X8
-        jrep    kr, J(2)
-        gadd    %$v, R(%$b, kr, 1), %$zx
-        gadd    %$v, %$v, %$k
-        gld     %$v, PTR(0), %$v
-        jrep    kw, I(4)
-        jset    kx, J(kw), I(8), I(0)
-        gubits  %$y, %$v, J(kx), I(4)
-        gun     UTOF, R(%$q, kw, 1), %$y
-        jset    kx, J(kx), I(1), I(4)
-        gubits  %$y, %$v, J(kx), I(4)
-        jset    kx, J(kw), I(1), I(4)
-        gun     UTOF, R(%$q, kx, 1), %$y
-        jend
-        ADD_X8  1
-        jend
+%endmacro
+%macro STEPS_END 0
         gadd    %$k, %$k, I(1)
         gendloop
         gret
+%endmacro
+%macro BYTES 1                          ; to floats %$q[0..7]; 1 = they have signs
+        jrep    kw, I(4)
+        jset    kx, J(kw), I(8), I(0)
+        jset    38, J(kw), I(1), I(4)
+  %if %1
+        gsbits  %$v, %$y, J(kx), I(8)
+        gun     ITOF, R(%$q, kw, 1), %$v
+        gsbits  %$v, %$y+1, J(kx), I(8)
+        gun     ITOF, R(%$q, 38, 1), %$v
+  %else
+        gubits  %$v, %$y, J(kx), I(8)
+        gun     UTOF, R(%$q, kw, 1), %$v
+        gubits  %$v, %$y+1, J(kx), I(8)
+        gun     UTOF, R(%$q, 38, 1), %$v
+  %endif
+        jend
+%endmacro
+%macro BLOCK_WORD 2                           ; word %2 of the block of row kr
+        gadd    %$v, R(%$b, kr, 1), %2
+        gld     %1, PTR(0), %$v
+%endmacro
+%macro BLOCK_AT 1                       ; items that are blocks of %1 words
+        gmul    %$t, %$i, I(%1)
+        jrep    kr, J(2)
+        gadd    %$u, R(%$wb, kr, 1), %$t
+        gmov    R(%$b, kr, 1), %$u
+%endmacro
+%macro QUARTER_AT 1                     ; items that are quarters of blocks of %1 words: %$zx = which one
+        gand    %$zx, %$i, I(3)
+        gshr    %$t, %$i, I(2)
+        gmul    %$t, %$t, I(%1)
+        jrep    kr, J(2)
+        gadd    %$u, R(%$wb, kr, 1), %$t
+        gmov    R(%$b, kr, 1), %$u
+%endmacro
+%macro SCALES16 0                       ; a scale for every 16 weights: which ones hold for this step
+        gcmp    LT, %$ok, %$k, I(4)
+        gsel    R(%$d, kr, 1), %$ok, R(%$da, kr, 1), R(%$db, kr, 1)
+        gsel    R(%$e, kr, 1), %$ok, R(%$ea, kr, 1), R(%$eb, kr, 1)
+%endmacro
+%macro MINS16 0
+        gsel    R(%$m, kr, 1), %$ok, R(%$ma, kr, 1), R(%$mb, kr, 1)
+        gsel    R(%$n, kr, 1), %$ok, R(%$na, kr, 1), R(%$nb, kr, 1)
+%endmacro
+%macro HALVES_FROM 1                        ; the steps 0-3 take the lower halves of the bytes of four words, 4-7 the upper
+        gand    %$o, %$k, I(3)         ;   ones: %1 = first word
+        gadd    %$o, %$o, I(%1)
+        gand    %$zw, %$k, I(4)
+%endmacro
+%macro HALVES_OF 1                     ; of row kr; the second half begins %1 words later
+        BLOCK_WORD    %$y, %$o
+        gadd    %$v, %$v, I(%1)
+        gld     %$y+1, PTR(0), %$v
+        gshr    %$y, %$y, %$zw
+        gand    %$y, %$y, %$y+15
+        gshr    %$y+1, %$y+1, %$zw
+        gand    %$y+1, %$y+1, %$y+15
+%endmacro
+
+part_q4_k:
+        BLOCK_SCALES 36
+        gmad    %$zx, %$k, I(8), I(4)     ; the words of this quarter, in the block
+        gint    %$y+15, 0x0F0F0F0F
+        STEPS
+        SUM_X8
+        gadd    %$o, %$zx, %$k
+        jrep    kr, J(2)
+        BLOCK_WORD    %$y+2, %$o
+        gand    %$y, %$y+2, %$y+15
+        gshr    %$y+1, %$y+2, I(4)
+        gand    %$y+1, %$y+1, %$y+15
+        BYTES   0
+        ADD_X8  1
+        jend
+        STEPS_END
+
+part_q5_k:
+        BLOCK_SCALES 44
+        gmad    %$zx, %$k, I(8), I(12)
+        gshl    %$zw, %$k, I(1)           ; which bits of the bytes from word 4 on
+        gint    %$y+15, 0x0F0F0F0F
+        gint    %$y+14, 0x01010101
+        STEPS
+        SUM_X8
+        gadd    %$o, %$zx, %$k
+        jrep    kr, J(2)
+        BLOCK_WORD    %$y+2, %$o
+        gand    %$y, %$y+2, %$y+15
+        gshr    %$y+1, %$y+2, I(4)
+        gand    %$y+1, %$y+1, %$y+15
+        gadd    %$v, %$k, I(4)
+        BLOCK_WORD    %$y+2, %$v
+        gshr    %$y+2, %$y+2, %$zw
+        gand    %$y+3, %$y+2, %$y+14
+        gshl    %$y+3, %$y+3, I(4)
+        gor     %$y, %$y, %$y+3
+        gshr    %$y+2, %$y+2, I(1)
+        gand    %$y+3, %$y+2, %$y+14
+        gshl    %$y+3, %$y+3, I(4)
+        gor     %$y+1, %$y+1, %$y+3
+        BYTES   0
+        ADD_X8  1
+        jend
+        STEPS_END
+
+; words of a block: 0-31 lower 4 bits, 32-47 upper 2 bits, 48-51 scales, 52 what they are multiplied with
+part_q6_k:
+        QUARTER_AT 53
+        gadd    %$zw, %$zx, I(48)
+        BLOCK_WORD    %$y, %$zw
+        BLOCK_WORD    %$y+1, I(52)
+        gun     HALF, %$y+1, %$y+1
+        gsbits  %$y+2, %$y, I(0), I(8)
+        gun     ITOF, %$y+2, %$y+2
+        gmul    R(%$da, kr, 1), %$y+2, %$y+1
+        gsbits  %$y+2, %$y, I(8), I(8)
+        gun     ITOF, %$y+2, %$y+2
+        gmul    R(%$db, kr, 1), %$y+2, %$y+1
+        gsbits  %$y+2, %$y, I(16), I(8)
+        gun     ITOF, %$y+2, %$y+2
+        gmul    R(%$ea, kr, 1), %$y+2, %$y+1
+        gsbits  %$y+2, %$y, I(24), I(8)
+        gun     ITOF, %$y+2, %$y+2
+        gmul    R(%$eb, kr, 1), %$y+2, %$y+1
+        jend
+        gshr    %$o, %$zx, I(1)
+        gshl    %$o, %$o, I(3)          ; words of the upper bits
+        gand    %$zw, %$zx, I(1)
+        gshl    %$zw, %$zw, I(2)
+        gint    %$y+15, 0x0F0F0F0F
+        gint    %$y+14, 0x03030303
+        gfloat  %$y+13, 32.0
+        STEPS
+        SUM_X8
+        jrep    kr, J(2)
+        SCALES16
+        gmul    R(%$m, kr, 1), R(%$d, kr, 1), %$y+13
+        gmul    R(%$n, kr, 1), R(%$e, kr, 1), %$y+13
+        gadd    %$y+4, %$o, %$k
+        gadd    %$y+5, %$y+4, I(32)
+        BLOCK_WORD    %$y+2, %$y+5
+        gadd    %$y+5, %$y+4, %$o
+        BLOCK_WORD    %$y, %$y+5
+        gadd    %$y+5, %$y+5, I(8)
+        BLOCK_WORD    %$y+1, %$y+5
+        gshr    %$y, %$y, %$zw
+        gand    %$y, %$y, %$y+15
+        gshr    %$y+1, %$y+1, %$zw
+        gand    %$y+1, %$y+1, %$y+15
+        gshr    %$y+2, %$y+2, %$zw
+        gand    %$y+3, %$y+2, %$y+14
+        gshl    %$y+3, %$y+3, I(4)
+        gor     %$y, %$y, %$y+3
+        gshr    %$y+2, %$y+2, I(2)
+        gand    %$y+3, %$y+2, %$y+14
+        gshl    %$y+3, %$y+3, I(4)
+        gor     %$y+1, %$y+1, %$y+3
+        BYTES   0
+        ADD_X8  1
+        jend
+        STEPS_END
+
+; words of a block: 0-7 upper bit, 8-23 lower 2 bits, 24-26 scales, 27 what they are multiplied with
+part_q3_k:
+        QUARTER_AT 28
+        gint    %$y+15, 0x0F0F0F0F
+        gint    %$y+14, 0x03030303
+        gand    %$zw, %$zx, I(1)
+        gadd    %$zw, %$zw, I(24)
+        BLOCK_WORD    %$y, %$zw
+        gshr    %$zw, %$zx, I(1)
+        gshl    %$zw, %$zw, I(2)
+        gshr    %$y, %$y, %$zw
+        gand    %$y, %$y, %$y+15
+        BLOCK_WORD    %$y+1, I(26)
+        gshl    %$zw, %$zx, I(1)
+        gshr    %$y+1, %$y+1, %$zw
+        gand    %$y+1, %$y+1, %$y+14
+        gshl    %$y+1, %$y+1, I(4)
+        gor     %$y, %$y, %$y+1
+        BLOCK_WORD    %$y+1, I(27)
+        gun     HALF, %$y+1, %$y+1
+  %assign Q3 0
+  %rep 4
+        gubits  %$y+2+Q3, %$y, I(Q3*8), I(8)
+        gsub    %$y+2+Q3, %$y+2+Q3, I(32)
+        gun     ITOF, %$y+2+Q3, %$y+2+Q3
+    %assign Q3 Q3+1
+  %endrep
+        gmul    R(%$da, kr, 1), %$y+2, %$y+1
+        gmul    R(%$db, kr, 1), %$y+3, %$y+1
+        gmul    R(%$ea, kr, 1), %$y+4, %$y+1
+        gmul    R(%$eb, kr, 1), %$y+5, %$y+1
+        jend
+        gshl    %$o, %$zx, I(1)          ; which of the upper bits
+        gand    %$zw, %$zx, I(1)
+        gshl    %$zw, %$zw, I(2)          ;   and of the lower ones,
+        gshr    %$zx, %$zx, I(1)
+        gmad    %$zx, %$zx, I(8), I(8)    ;   in which words
+        gint    %$y+13, 0x01010101
+        gfloat  %$y+12, 4.0
+        STEPS
+        SUM_X8
+        jrep    kr, J(2)
+        SCALES16
+        gmul    R(%$m, kr, 1), R(%$d, kr, 1), %$y+12
+        gmul    R(%$n, kr, 1), R(%$e, kr, 1), %$y+12
+        gadd    %$y+4, %$zx, %$k
+        BLOCK_WORD    %$y+2, %$y+4
+        gshr    %$y+2, %$y+2, %$zw
+        gand    %$y, %$y+2, %$y+14
+        gshr    %$y+2, %$y+2, I(2)
+        gand    %$y+1, %$y+2, %$y+14
+        BLOCK_WORD    %$y+2, %$k
+        gshr    %$y+2, %$y+2, %$o
+        gand    %$y+3, %$y+2, %$y+13
+        gshl    %$y+3, %$y+3, I(2)
+        gor     %$y, %$y, %$y+3
+        gshr    %$y+2, %$y+2, I(1)
+        gand    %$y+3, %$y+2, %$y+13
+        gshl    %$y+3, %$y+3, I(2)
+        gor     %$y+1, %$y+1, %$y+3
+        BYTES   0
+        ADD_X8  1
+        jend
+        STEPS_END
+
+; words of a block: 0-3 scales and what is subtracted, 4-19 weights, 20 the two that those are multiplied with
+part_q2_k:
+        QUARTER_AT 21
+        BLOCK_WORD    %$y, %$zx
+        BLOCK_WORD    %$y+1, I(20)
+        gun     HALF, %$y+2, %$y+1
+        gun     HALFHI, %$y+3, %$y+1
+  %assign Q2 0
+  %rep 4
+        gubits  %$y+4+Q2, %$y, I(Q2*8), I(4)
+        gun     UTOF, %$y+4+Q2, %$y+4+Q2
+        gmul    %$y+4+Q2, %$y+4+Q2, %$y+2
+        gubits  %$y+8+Q2, %$y, I(Q2*8+4), I(4)
+        gun     UTOF, %$y+8+Q2, %$y+8+Q2
+        gmul    %$y+8+Q2, %$y+8+Q2, %$y+3
+    %assign Q2 Q2+1
+  %endrep
+        gmov    R(%$da, kr, 1), %$y+4
+        gmov    R(%$db, kr, 1), %$y+5
+        gmov    R(%$ea, kr, 1), %$y+6
+        gmov    R(%$eb, kr, 1), %$y+7
+        gmov    R(%$ma, kr, 1), %$y+8
+        gmov    R(%$mb, kr, 1), %$y+9
+        gmov    R(%$na, kr, 1), %$y+10
+        gmov    R(%$nb, kr, 1), %$y+11
+        jend
+        gand    %$zw, %$zx, I(1)
+        gshl    %$zw, %$zw, I(2)
+        gshr    %$zx, %$zx, I(1)
+        gmad    %$zx, %$zx, I(8), I(4)
+        gint    %$y+14, 0x03030303
+        STEPS
+        SUM_X8
+        jrep    kr, J(2)
+        SCALES16
+        MINS16
+        gadd    %$y+4, %$zx, %$k
+        BLOCK_WORD    %$y+2, %$y+4
+        gshr    %$y+2, %$y+2, %$zw
+        gand    %$y, %$y+2, %$y+14
+        gshr    %$y+2, %$y+2, I(2)
+        gand    %$y+1, %$y+2, %$y+14
+        BYTES   0
+        ADD_X8  1
+        jend
+        STEPS_END
+
+; Kinds with blocks of 32 weights: two of them are an item.  Word 0 has both scales, then come the weights
+%macro TWO_SCALES 0
+        gld     %$y, PTR(0), %$u
+        gun     HALF, %$y+1, %$y
+        gmov    R(%$d, kr, 1), %$y+1
+        gun     HALFHI, %$y+1, %$y
+        gmov    R(%$e, kr, 1), %$y+1
+%endmacro
+%macro BELOW_ZERO 1                     ; numbers begin at -%1
+        gfloat  %$y+2, %1
+        gmul    R(%$m, kr, 1), R(%$d, kr, 1), %$y+2
+        gmul    R(%$n, kr, 1), R(%$e, kr, 1), %$y+2
+%endmacro
+%macro SCALES_AND_FIRSTS 0              ; word 0: scale of the first and what is added; word 1: the same of the second
+        gld     %$y, PTR(0), %$u
+        gun     HALF, %$y+1, %$y
+        gmov    R(%$d, kr, 1), %$y+1
+        gun     HALFHI, %$y+1, %$y
+        gun     NEG, %$y+1, %$y+1
+        gmov    R(%$m, kr, 1), %$y+1
+        gadd    %$v, %$u, I(1)
+        gld     %$y, PTR(0), %$v
+        gun     HALF, %$y+1, %$y
+        gmov    R(%$e, kr, 1), %$y+1
+        gun     HALFHI, %$y+1, %$y
+        gun     NEG, %$y+1, %$y+1
+        gmov    R(%$n, kr, 1), %$y+1
+%endmacro
+%macro FIFTH_BIT 2                      ; to the bytes of %2, from word %1: four bits of it, from %$k * 4 on
+        BLOCK_WORD    %$y+2, I(%1)
+        gshl    %$v, %$k, I(2)
+        gshr    %$y+2, %$y+2, %$v
+        gand    %$y+2, %$y+2, I(15)
+        gmul    %$y+2, %$y+2, %$y+13    ; one for each byte
+        gand    %$y+2, %$y+2, %$y+14
+        gshl    %$y+2, %$y+2, I(4)
+        gor     %2, %2, %$y+2
+%endmacro
+
+part_q8_0:                              ; 1 + 16 words
+        BLOCK_AT 17
+        TWO_SCALES
+        jend
+        STEPS
+        gadd    %$o, %$k, I(1)
+        jrep    kr, J(2)
+        BLOCK_WORD    %$y, %$o
+        gadd    %$v, %$v, I(8)
+        gld     %$y+1, PTR(0), %$v
+        BYTES   1
+        ADD_X8  0
+        jend
+        STEPS_END
+
+part_q4_0:                              ; 1 + 8
+        BLOCK_AT 9
+        TWO_SCALES
+        BELOW_ZERO 8.0
+        jend
+        gint    %$y+15, 0x0F0F0F0F
+        STEPS
+        SUM_X8
+        HALVES_FROM 1
+        jrep    kr, J(2)
+        HALVES_OF 4
+        BYTES   0
+        ADD_X8  1
+        jend
+        STEPS_END
+
+part_q4_1:                              ; 2 + 8
+        BLOCK_AT 10
+        SCALES_AND_FIRSTS
+        jend
+        gint    %$y+15, 0x0F0F0F0F
+        STEPS
+        SUM_X8
+        HALVES_FROM 2
+        jrep    kr, J(2)
+        HALVES_OF 4
+        BYTES   0
+        ADD_X8  1
+        jend
+        STEPS_END
+
+part_q5_0:                              ; 1 + 5 + 5: the fifth bits, then the others
+        BLOCK_AT 11
+        TWO_SCALES
+        BELOW_ZERO 16.0
+        jend
+        gint    %$y+15, 0x0F0F0F0F
+        gint    %$y+14, 0x01010101
+        gint    %$y+13, 0x00204081
+        STEPS
+        SUM_X8
+        HALVES_FROM 2
+        jrep    kr, J(2)
+        HALVES_OF 5
+        FIFTH_BIT 1, %$y
+        FIFTH_BIT 6, %$y+1
+        BYTES   0
+        ADD_X8  1
+        jend
+        STEPS_END
+
+part_q5_1:                              ; 2 + 5 + 5
+        BLOCK_AT 12
+        SCALES_AND_FIRSTS
+        jend
+        gint    %$y+15, 0x0F0F0F0F
+        gint    %$y+14, 0x01010101
+        gint    %$y+13, 0x00204081
+        STEPS
+        SUM_X8
+        HALVES_FROM 3
+        jrep    kr, J(2)
+        HALVES_OF 5
+        FIFTH_BIT 2, %$y
+        FIFTH_BIT 7, %$y+1
+        BYTES   0
+        ADD_X8  1
+        jend
+        STEPS_END
+
+; 4 bits that stand for numbers from a table
+%macro IQ4_TABLE 0
+        gint    %$sx, 0xBFAD9881        ; -127 -104 -83 -65
+        gint    %$sx+1, 0xF6EADDCF      ;  -49  -35 -22 -10
+        gint    %$sx+2, 0x26190D01      ;    1   13  25  38
+        gint    %$sx+3, 0x71594535      ;   53   69  89 113
+%endmacro
+%macro IQ4_NUMBERS 0                    ; %$q[0..7] of the bytes
+        jrep    kw, I(4)
+        jset    kx, J(kw), I(8), I(0)
+        jset    38, J(kw), I(1), I(4)
+        gubits  %$v, %$y, J(kx), I(8)
+        IQ4_NUMBER
+        gmov    R(%$q, kw, 1), %$v
+        gubits  %$v, %$y+1, J(kx), I(8)
+        IQ4_NUMBER
+        gmov    R(%$q, 38, 1), %$v
+        jend
+%endmacro
+%macro IQ4_NUMBER 0
+        gand    %$y+4, %$v, I(4)
+        gcmp    EQ, %$ok, %$y+4, I(0)
+        gsel    %$y+5, %$ok, %$sx, %$sx+1
+        gsel    %$y+6, %$ok, %$sx+2, %$sx+3
+        gcmp    LT, %$ok, %$v, I(8)
+        gsel    %$y+5, %$ok, %$y+5, %$y+6
+        gand    %$y+4, %$v, I(3)
+        gshl    %$y+4, %$y+4, I(3)
+        gsbits  %$v, %$y+5, %$y+4, I(8)
+        gun     ITOF, %$v, %$v
+%endmacro
+
+part_iq4_nl:                            ; like Q4_0
+        BLOCK_AT 9
+        TWO_SCALES
+        jend
+        gint    %$y+15, 0x0F0F0F0F
+        IQ4_TABLE
+        STEPS
+        HALVES_FROM 1
+        jrep    kr, J(2)
+        HALVES_OF 4
+        IQ4_NUMBERS
+        ADD_X8  0
+        jend
+        STEPS_END
+
+; words of a block: 0 what the scales are multiplied with, and their upper bits; 1 their lower ones; 2-33 weights
+part_iq4_xs:
+        QUARTER_AT 34
+        gld     %$y, PTR(0), %$u
+        gun     HALF, %$y+1, %$y
+        BLOCK_WORD    %$y+2, I(1)
+  %assign IQ 0
+  %rep 2
+        gmad    %$zw, %$zx, I(8), I(IQ*4)
+        gubits  %$y+3+IQ, %$y+2, %$zw, I(4)
+        gmad    %$zw, %$zx, I(4), I(16+IQ*2)
+        gubits  %$y+5, %$y, %$zw, I(2)
+        gshl    %$y+5, %$y+5, I(4)
+        gor     %$y+3+IQ, %$y+3+IQ, %$y+5
+        gsub    %$y+3+IQ, %$y+3+IQ, I(32)
+        gun     ITOF, %$y+3+IQ, %$y+3+IQ
+        gmul    %$y+3+IQ, %$y+3+IQ, %$y+1
+    %assign IQ IQ+1
+  %endrep
+        gmov    R(%$d, kr, 1), %$y+3
+        gmov    R(%$e, kr, 1), %$y+4
+        jend
+        gint    %$y+15, 0x0F0F0F0F
+        gmul    %$zx, %$zx, I(8)
+        IQ4_TABLE
+        STEPS
+        HALVES_FROM 2
+        gadd    %$o, %$o, %$zx
+        jrep    kr, J(2)
+        HALVES_OF 4
+        IQ4_NUMBERS
+        ADD_X8  0
+        jend
+        STEPS_END
+
+%macro MXFP4_NUMBER 0                   ; 0 1 2 3 4 6 8 12 (halves), and the same below zero
+        gand    %$y+4, %$v, I(7)
+        gshl    %$y+4, %$y+4, I(2)
+        gubits  %$y+4, %$y+12, %$y+4, I(4)
+        gun     UTOF, %$y+4, %$y+4
+        gun     NEG, %$y+5, %$y+4
+        gcmp    LT, %$ok, %$v, I(8)
+        gsel    %$v, %$ok, %$y+4, %$y+5
+%endmacro
+part_mxfp4:                             ; 1 + 8; the scales are powers of 2: their exponents, 8 bits each
+        BLOCK_AT 9
+        gld     %$y, PTR(0), %$u
+        gubits  %$y+1, %$y, I(0), I(8)
+        gshl    %$y+1, %$y+1, I(23)
+        gun     ASF, %$y+2, %$y+1
+        gmov    R(%$d, kr, 1), %$y+2
+        gubits  %$y+1, %$y, I(8), I(8)
+        gshl    %$y+1, %$y+1, I(23)
+        gun     ASF, %$y+2, %$y+1
+        gmov    R(%$e, kr, 1), %$y+2
+        jend
+        gint    %$y+15, 0x0F0F0F0F
+        gint    %$y+12, 0xC8643210
+        STEPS
+        HALVES_FROM 1
+        jrep    kr, J(2)
+        HALVES_OF 4
+        jrep    kw, I(4)
+        jset    kx, J(kw), I(8), I(0)
+        jset    38, J(kw), I(1), I(4)
+        gubits  %$v, %$y, J(kx), I(8)
+        MXFP4_NUMBER
+        gmov    R(%$q, kw, 1), %$v
+        gubits  %$v, %$y+1, J(kx), I(8)
+        MXFP4_NUMBER
+        gmov    R(%$q, 38, 1), %$v
+        jend
+        ADD_X8  0
+        jend
+        STEPS_END
 
 ; ---- numbers of a column one by one ------------------------------------------
 ; For each of m times: n numbers of a (every "step") and of b.  J(2) = what is done, J(3) = the activation
