@@ -1732,6 +1732,7 @@ turn_run:
         inc     dword [turn_count]
 .some:
         call    region_choose
+        call    many_load
         call    reuse_cache
         mov     ecx, [turn_count]
         sub     ecx, eax
@@ -1765,6 +1766,9 @@ turn_run:
         jne     .stopped
         mov     eax, [turn_begin]
 .rest:
+        call    many_read               ; (when other replies wait for this prompt)
+        cmp     dword [stop_flag], 0
+        jne     .stopped
         mov     rdi, [cache_ids]
         lea     rdi, [rdi+rax*4]
         mov     esi, [turn_count]
@@ -1895,6 +1899,12 @@ thoughts_limit:
         jb      .give
         cmp     dword [rp_state], RP_THINK
         jne     .none
+        mov     rcx, [seat_now]
+        test    rcx, rcx
+        jz      .budget
+        cmp     dword [rcx+SEAT.force], 0
+        jne     .close
+.budget:
         mov     ecx, [rp_budget]
         test    ecx, ecx
         js      .none

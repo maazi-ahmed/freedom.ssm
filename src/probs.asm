@@ -14,13 +14,36 @@ pb_n            resd 1                  ;   a value for each.  This many of the 
 pb_on           resd 1                  ;   when they are wanted at all,
 pb_post         resd 1                  ;   1 = after sampling
 pb_told         resd 1                  ; so many dwords of the list are sent already
+ids_list        resq 1                  ; LS of dwords: the tokens of the reply,
+ids_told        resd 1                  ;   so many of them are sent already
+ids_on          resd 1                  ;   1 = they are wanted
 pb_shift        resq 1                  ; ln p = score + this, for all of them
 pb_piece        resb 2048
+
+PB_NOTHING      equ 0x7FC00000          ; instead of a value
 
 section CODE
 
 ; edi = the token that has been chosen
 probs_note:
+        cmp     dword [ids_on], 0
+        je      .no_ids
+        push    rdi
+        mov     rdi, [rp_arena]
+        call    desk_take
+        cmp     qword [ids_list], 0
+        jne     .ids
+        call    list_new
+        mov     [ids_list], rdx
+.ids:
+        mov     rdi, [ids_list]
+        mov     ecx, 2
+        call    ls_grow
+        mov     ecx, [rsp]
+        mov     [rax], ecx
+        call    desk_leave
+        pop     rdi
+.no_ids:
         cmp     dword [pb_on], 0
         je      .off
         SAVE    rbx, rbp, r12, r13, r14, r15
@@ -170,6 +193,23 @@ probs_note:
         movd    esi, xmm0
         ret
 
+probs_first:                            ; edi = the first token of a prompt: nothing says how likely it is
+        SAVE    rbx
+        mov     ebx, edi
+        mov     rdi, [rp_arena]
+        call    desk_take
+        call    list_new
+        mov     [pb_rows], rdx
+        mov     esi, ebx
+        call    probs_note.add
+        mov     esi, PB_NOTHING
+        call    probs_note.add
+        xor     esi, esi
+        call    probs_note.add
+        call    desk_leave
+        RESTORE rbx
+        ret
+
 section .rdata
         align   4, db 0
 pb_lowest:      dd 0xFF7FFFFF
@@ -214,9 +254,38 @@ probs_cut:
 .walked:
         ret
 
+put_ids:                                ; ,"tokens":[...]: those that have not been sent yet
+        SAVE    r12, r13, r14
+        PUT     ',"tokens":['
+        mov     r12, [ids_list]
+        test    r12, r12
+        jz      .end
+        mov     r13d, [ids_told]
+        mov     eax, [r12+LS.n]
+        mov     [ids_told], eax
+        mov     r14d, r13d
+.next:
+        cmp     r13d, [r12+LS.n]
+        jae     .end
+        cmp     r13d, r14d
+        je      .first
+        PUT     ','
+.first:
+        mov     rax, [r12+LS.at]
+        mov     edi, [rax+r13*4]
+        inc     r13d
+        call    put_int
+        jmp     .next
+.end:
+        PUT     ']'
+        RESTORE r12, r13, r14
+        ret
+
 probs_new:                              ; -> ZF clear: there are tokens that have not been sent
         cmp     dword [pb_on], 0
         je      .ret
+        cmp     dword [pb_hide], 0
+        jne     .none
         mov     rax, [pb_rows]
         test    rax, rax
         jz      .ret
@@ -383,9 +452,146 @@ put_probs:                              ; the tokens that have not been sent yet
 .prob:
         PUT     '],"prob":'
 .number:
+        cmp     r12d, PB_NOTHING
+        jne     .value
+        PUT     "null"
+        jmp     .number_end
+.value:
         movd    xmm0, r12d
         cvtss2sd xmm0, xmm0
         movq    rdi, xmm0
         call    put_float
+.number_end:
         RESTORE rbx, r12, r13, r14
         ret
+
+; The same tokens in the older form of OpenAI, for /v1/completions:
+; "tokens":[...],"token_logprobs":[...],"top_logprobs":[{...}, ...],"text_offset":[...]; before put_probs
+put_old_probs:
+        SAVE    rbx, rbp, r12, r13, r14
+        mov     r12, [pb_rows]
+        xor     r14d, r14d              ; which of the four lists
+.list:
+        lea     rax, [.names]
+        mov     edi, [rax+r14*8]
+        lea     rcx, [image_base]
+        add     rdi, rcx
+        mov     esi, [rax+r14*8+4]
+        call    put
+        mov     ebx, [pb_told]
+.row:
+        cmp     ebx, [r12+LS.n]
+        jae     .list_end
+        cmp     ebx, [pb_told]
+        je      .first
+        mov     dil, ','
+        call    put_char
+.first:
+        mov     r13, [r12+LS.at]
+        lea     r13, [r13+rbx*4]
+        cmp     r14d, 1
+        je      .value
+        cmp     r14d, 2
+        je      .top
+        mov     edi, [r13]
+        lea     rax, [pb_piece]
+        call    piece_at
+        test    r14d, r14d
+        jz      .token
+        mov     r8, rax                 ; how many characters
+        xor     ecx, ecx
+        xor     ebp, ebp
+.char:
+        cmp     ecx, edx
+        jae     .chars
+        mov     al, [r8+rcx]
+        inc     ecx
+        and     al, 0xC0
+        cmp     al, 0x80
+        je      .char
+        inc     ebp
+        jmp     .char
+.chars:
+        mov     edi, [rq_chars]
+        add     [rq_chars], ebp
+        call    put_int
+        jmp     .next
+.token:
+        mov     rcx, rax
+        mov     esi, edx
+        shl     rsi, 32
+        or      rsi, V_STR
+        mov     rdx, rcx
+        call    put_text
+        jmp     .next
+.value:
+        mov     esi, [r13+4]
+        call    .number
+        jmp     .next
+.top:
+        cmp     dword [r13+4], PB_NOTHING
+        jne     .some
+        PUT     'null'
+        jmp     .next
+.some:
+        PUT     '{'
+        xor     ebp, ebp
+.top_next:
+        cmp     ebp, [r13+8]
+        jae     .top_end
+        test    ebp, ebp
+        jz      .top_first
+        PUT     ','
+.top_first:
+        mov     edi, [r13+rbp*8+12]
+        lea     rax, [pb_piece]
+        call    piece_at
+        mov     rcx, rax
+        test    edx, edx
+        jnz     .top_text
+        mov     edi, [r13+rbp*8+12]
+        call    token_text
+        mov     rcx, rdx
+        shr     rax, 32
+        mov     edx, eax
+.top_text:
+        mov     esi, edx
+        shl     rsi, 32
+        or      rsi, V_STR
+        mov     rdx, rcx
+        call    put_text
+        PUT     ':'
+        mov     esi, [r13+rbp*8+16]
+        call    .number
+        inc     ebp
+        jmp     .top_next
+.top_end:
+        PUT     '}'
+.next:
+        mov     eax, [r13+8]
+        lea     ebx, [rbx+rax*2+3]
+        jmp     .row
+.list_end:
+        PUT     ']'
+        inc     r14d
+        cmp     r14d, 4
+        jb      .list
+        RESTORE rbx, rbp, r12, r13, r14
+        ret
+.number:                                ; esi = value
+        cmp     esi, PB_NOTHING
+        je      .nothing
+        movd    xmm0, esi
+        cvtss2sd xmm0, xmm0
+        movq    rdi, xmm0
+        jmp     put_float
+.nothing:
+        PUT     'null'
+        ret
+
+section .rdata
+old_names:      db ',"tokens":[', ',"token_logprobs":[', ',"top_logprobs":[', ',"text_offset":['
+        align   4, db 0
+put_old_probs.names:
+        dd      old_names, 11, old_names + 11, 19, old_names + 30, 17, old_names + 47, 16
+section CODE

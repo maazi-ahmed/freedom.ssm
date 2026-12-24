@@ -68,10 +68,12 @@
         SOURCE  "qwen4.asm"
         SOURCE  "inkling.asm"
         SOURCE  "kimi3.asm"
+        SOURCE  "minimax.asm"
         SOURCE  "gemma.asm"
         SOURCE  "encoder.asm"
         SOURCE  "mla.asm"
         SOURCE  "deepseek.asm"
+        SOURCE  "large4.asm"
         SOURCE  "kimi.asm"
         SOURCE  "nemochonk.asm"
         SOURCE  "hyper.asm"
@@ -105,6 +107,8 @@
         SOURCE  "keep.asm"
         SOURCE  "batch.asm"
         SOURCE  "seats.asm"
+        SOURCE  "many.asm"
+        SOURCE  "tape.asm"
         SOURCE  "command.asm"
 
 TOKENS_MAX      equ CTX_MAX

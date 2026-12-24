@@ -328,6 +328,17 @@ job_attention:                          ; one chunk per token and head
 .chosen:                                ; only some positions
         mov     eax, [r15+OP.i]
         call    ref_at
+        mov     ecx, [r14+LY.picks]
+        test    ecx, ecx
+        jz      .together
+        push    rax                     ; a list for the heads that share keys
+        mov     eax, ebp
+        mul     dword [r14+LY.kv_heads]
+        div     dword [r14+LY.heads]
+        imul    ecx, eax
+        pop     rax
+        lea     rax, [rax+rcx*4]
+.together:
         mov     ecx, [rax]
         mov     [rsp+A.runs], ecx
         mov     r13d, [rax+4]

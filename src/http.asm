@@ -40,6 +40,10 @@ struc CN
   .json         resq 1                  ; LS of the object in the body
   .came         resq 1                  ; when the request was there
   .seat         resq 1                  ; SEAT: it is a reply, and this thread has the engine for it
+  .many         resq 1                  ; MN: it is one of the replies to a request (many.asm), and this is no connection
+  .index        resd 1                  ;   and which one
+                resd 1
+  .tape         resq 1                  ; TP: the stream is kept too, and goes on without a reader (tape.asm)
   .arena        resb AR_size            ; what the request needs
   .scratch      resb AR_size            ; what one piece of a stream needs
   .out          resb OUT_ROOM
@@ -293,6 +297,8 @@ rs_head:                                ; edi = status, rsi, edx = type of the c
 
 ; A whole answer.  edi = status, rsi, rdx = text value, rcx, r8d = type of the content.  Not with the desk
 answer:
+        cmp     qword [rbx+CN.many], 0
+        jne     many_whole
         SAVE    r12, r13
         mov     r12, rsi
         mov     r13, rdx
@@ -405,6 +411,8 @@ stream_open:                            ; the head of a stream of events, once
         cmp     dword [rbx+CN.streaming], 0
         jne     .ret
         inc     dword [rbx+CN.streaming]
+        cmp     qword [rbx+CN.many], 0
+        jne     many_open
         LSTR    rsi, edx, "text/event-stream"
         mov     edi, 200
         call    rs_head
@@ -413,26 +421,43 @@ stream_open:                            ; the head of a stream of events, once
         ret
 
 event_send:                             ; rax, rdx = text: the data of one event
+        mov     ecx, 1
+        cmp     qword [rbx+CN.many], 0
+        jne     events_send.many
         SAVE    rax, rdx
         call    stream_open
         RS      "data: "
+        LSTR    rdi, esi, "data: "
+        call    tape_add
         pop     rdi
         pop     rsi
         shr     rsi, 32
-        call    rs_str
-        RS      10, 10
+        call    rs_both
+        LSTR    rdi, esi, 10, 10
+        call    rs_both
         jmp     events_send.out
+rs_both:                                ; rdi, rsi = text: for the connection and for its tape
+        SAVE    rdi, rsi
+        call    tape_add
+        RESTORE rdi, rsi
+        jmp     rs_str
 events_send:                            ; rax, rdx = text: one event or several as they go over the line
+        xor     ecx, ecx
+        cmp     qword [rbx+CN.many], 0
+        jne     .many
         SAVE    rax, rdx
         call    stream_open
         pop     rdi
         pop     rsi
         shr     rsi, 32
-        call    rs_str
+        call    rs_both
 .out:
         call    plat_time_us
         mov     [stream_since], rax
         jmp     rs_flush
+.many:
+        call    many_event
+        jmp     .out
 
 ; ---- receiving ---------------------------------------------------------
 
@@ -1104,6 +1129,7 @@ connection:                             ; a thread begins here, rcx = the socket
         call    route
 .over:
         call    rs_flush
+        call    tape_end
         cmp     dword [rbx+CN.unread], 0
         je      .hang_up
         mov     rdi, [rbx+CN.sock]      ; else the answer could be lost: somebody is still sending

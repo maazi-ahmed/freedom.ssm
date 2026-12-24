@@ -23,6 +23,7 @@ idx_at          resd 1                  ; where the small queries go; the key an
 idx_runs        resd 1                  ; where the chosen places go
 idx_tokens      resd 1                  ; 1 = single tokens are chosen, 2 = blocks with weights for their tokens,
 idx_eps         resd 1                  ;   and the epsilon of the norms of small keys and queries
+idx_best        resd 1                  ; 1 = a block counts as much as its best token, see minimax.asm
 idx_turn        resd 1                  ; the first float of them that rotates
 idx_block       resd 1                  ; tokens of a block, when the layers do not differ
         alignb  8
@@ -158,7 +159,7 @@ blocks_in:                              ; two more matrices for the input of att
 .ret:
         ret
 .all:
-        UNUSED S_IDX_Q, S_IDX_K, S_IDX_Q_NORM, S_IDX_K_NORM, S_IDX_KA, S_IDX_QB, S_IDX_PROJ, S_IDXC_GATE, S_IDXC_APE
+        UNUSED S_IDX_Q, S_IDX_K, S_IDX_Q_NORM, S_IDX_K_NORM, S_IDX_KA, S_IDX_QB, S_IDX_SSMAX, S_IDX_PROJ, S_IDXC_GATE, S_IDXC_APE
         ret
 
 idx_weights:                            ; -> esi = where the weights of the token for its block are
@@ -174,6 +175,8 @@ blocks_keep:                            ; what later tokens need
         jne     small_rope.ret
         cmp     dword [idx_tokens], 0
         jne     .tokens
+        cmp     dword [idx_best], 0
+        jne     .best
         SAVE    rbx
         lea     rdi, [b_pool]
         call    wait_op
@@ -194,6 +197,19 @@ blocks_keep:                            ; what later tokens need
         mov     [rbx+OP.q], rax
         RESTORE rbx
         jmp     plan_keeps
+.best:
+        IDX_KEY edx
+        lea     rdi, [r15+S_IDX_K_NORM]
+        mov     esi, edx
+        mov     ecx, [idx_size]
+        xor     r8d, r8d
+        xor     r9d, r9d
+        call    e_norm
+        IDX_KEY esi
+        mov     r8d, 1
+        call    blocks_choose.turn
+        lea     rdi, [b_keep_keys]
+        jmp     .keep
 .tokens:
         IDX_KEY edx
         lea     rdi, [r15+S_IDX_K_NORM]
@@ -266,19 +282,9 @@ blocks_choose:                          ; and which blocks a token looks at
         mov     r8d, [idx_heads]
         mov     r9d, ecx
         call    e_norm
-        mov     rcx, [r15+LY.rope]
-        test    rcx, rcx
-        jz      .turned
-        lea     rdi, [c_rope]
         mov     esi, REF(B_C, 0)
-        xor     edx, edx
-        mov     ecx, [idx_size]
         mov     r8d, [idx_heads]
-        mov     r9d, ecx
-        call    col_op
-        mov     rcx, [r15+LY.rope]
-        mov     [rax+OP.p], rcx
-.turned:
+        call    .turn
         xor     eax, eax
         jmp     .choose
 .tokens:
@@ -304,6 +310,9 @@ blocks_choose:                          ; and which blocks a token looks at
 .choose:
         push    rax
         lea     rdi, [c_choose]
+        lea     rcx, [c_pick]
+        cmp     dword [idx_best], 0
+        cmovne  rdi, rcx
         mov     esi, [idx_runs]
         mov     edx, [idx_at]
         mov     ecx, [idx_size]
@@ -316,7 +325,23 @@ blocks_choose:                          ; and which blocks a token looks at
         mov     esi, [idx_runs]
         mov     ecx, [r15+LY.blocks]
         lea     ecx, [rcx*2+4]          ; two numbers, and two for every run
+        cmp     dword [r15+LY.picks], 0
+        je      buf_use
+        mov     ecx, [r15+LY.picks]
+        imul    ecx, [r15+LY.kv_heads]
         jmp     buf_use
+.turn:                                  ; r8d small keys or queries at esi rotate as the large ones do
+        mov     rcx, [r15+LY.rope]
+        test    rcx, rcx
+        jz      small_rope.ret
+        lea     rdi, [c_rope]
+        xor     edx, edx
+        mov     ecx, [idx_size]
+        mov     r9d, ecx
+        call    col_op
+        mov     rcx, [r15+LY.rope]
+        mov     [rax+OP.p], rcx
+        ret
 
 ; ---- operations ------------------------------------------------------------------
 

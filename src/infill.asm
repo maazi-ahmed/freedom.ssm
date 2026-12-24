@@ -80,7 +80,7 @@ fim_token:                              ; edi = FIM_* -> eax = this token, SF se
 h_infill:                               ; POST /infill
         mov     esi, RK_OWN
         lea     rax, [infill_prepare]
-        jmp     reply_request
+        jmp     many_request
 
 infill_prepare:                         ; rdi = LS of the request, like text_prepare
         SAVE    rbp, r12, r13, r14, r15

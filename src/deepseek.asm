@@ -3,6 +3,8 @@
 ;                that looks only at the tokens an index finds (sparse.asm).
 ;                In GLM 5.2 three of four layers look where the one
 ;                before looked.
+;                Dots 3 Note has two kinds of layers with sizes of their own:
+;                those with the index, and those with a sliding window.
 ; ======================================================================
 
 section .mbss
@@ -10,6 +12,9 @@ section .mbss
 dsa_types_kv    resq 1                  ; which layers ask the index themselves
 dsa_rule        resd 1                  ;   if the file does not say it: 0 = all, 1 = as in GLM 5.2
 dsa_pairs       resd 1                  ; small keys turn in pairs: 0 = of two halves, 1 = of neighbours
+
+dots_wide       resd 3                  ; floats of the short vector, of a key and of a value: layers that see everything,
+dots_swa        resd 3                  ;   and those with a window
 
 section CODE
 
@@ -36,6 +41,55 @@ su_dsa:
         SETF    idx_eps, f_1e_6
         call    su_mla
         SETFN   rc_shape, shape_dsa
+        ret
+
+su_dots3note:
+        call    su_dsa
+        SETFN   rc_shape, .shape
+        SETFN   rc_attn, .attn
+        mov     eax, [rc_kv_rank]
+        mov     [dots_wide], eax
+        mov     eax, [hp_hk]
+        mov     [dots_wide+4], eax
+        mov     eax, [hp_hv]
+        mov     [dots_wide+8], eax
+        KEY_INT ".attention.kv_lora_rank_swa",     dots_swa
+        KEY_INT ".attention.key_length_mla_swa",   dots_swa+4
+        KEY_INT ".attention.value_length_mla_swa", dots_swa+8
+        mov     eax, [hp_rot]
+        cmp     eax, [hp_rot_swa]
+        jne     not_supported
+        cmp     dword [hp_swa], 0
+        jle     not_supported
+        ret
+.shape:
+        call    swa_layer
+        push    rax
+        call    .sizes
+        pop     rax
+        test    eax, eax
+        jz      shape_dsa
+        call    shape_mla
+        cmp     qword [r15+S_K_B+SL.w], 0
+        je      not_supported
+        ret
+.attn:
+        mov     eax, [r15+LY.swa]
+        call    .sizes
+        jmp     attn_mla
+.sizes:                                 ; eax = is it a layer with a window?
+        lea     rcx, [dots_wide]
+        lea     r8, [dots_swa]
+        test    eax, eax
+        cmovnz  rcx, r8
+        mov     eax, [rcx]
+        mov     [rc_kv_rank], eax
+        mov     eax, [rcx+4]
+        mov     [hp_hk], eax
+        mov     [hp_hk_swa], eax
+        mov     eax, [rcx+8]
+        mov     [hp_hv], eax
+        mov     [hp_hv_swa], eax
         ret
 
 index_place:                            ; the small queries go behind the vector they are made from

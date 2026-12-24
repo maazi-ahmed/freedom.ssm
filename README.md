@@ -75,6 +75,9 @@ curl http://127.0.0.1:8137/v1/chat/completions -d "{\"messages\":[{\"role\":\"us
 | `POST /models/load`, `/models/unload` | change the model |
 | `POST /tokenize`, `/detokenize`, `/apply-template` | tokens and chat templates |
 | `POST /infill` | what stands between two texts, for models for code |
+| `GET /v1/stream`, `POST /v1/streams/lookup` | a stream whose reader has lost it (requests with `X-Conversation-Id` go on without him) |
+| `POST /v1/chat/completions/control` | ends the thoughts of a reply that is being written |
+| `GET /models/sse` | news about models and downloads |
 | `GET /props`, `/slots`, `/health` | settings and state |
 | `POST /slots/0?action=save`, `restore`, `erase` | what the model remembers, in a file (with `--slot-save-path`) |
 | `GET /metrics` | numbers for Prometheus, with the names of llama-server and vLLM |
@@ -87,7 +90,9 @@ A request can name another model that is on the computer; it is loaded for it. W
 
 **Replies in a given form:** `response_format` with `json_schema` or `json_object`, and `json_schema` and `grammar` as in llama-server.
 
-**Probabilities:** `logprobs` with `top_logprobs`, or `n_probs` and `post_sampling_probs`.
+**Several replies:** `n`, `best_of` and lists of prompts. The prompt is read only once for all of its replies.
+
+**Probabilities:** `logprobs` with `top_logprobs`, or `n_probs` and `post_sampling_probs`; with `echo` in `/v1/completions` also those of the prompt.
 
 **Embeddings:** with a model made for that, `/v1/embeddings` gives vectors as OpenAI does (`encoding_format`, texts or tokens, one or many), and `/v1/rerank` puts documents in the order in which they fit a question. How the vectors of the tokens become one is written in the model file; `--pooling` says it for models that are silent about it. Some of these models, like BERT, only make vectors: asked for a reply, the server says so.
 
@@ -95,7 +100,7 @@ The thoughts of models that think are in `reasoning_content`, apart from the ans
 
 ## What it runs
 
-**Models:** GGUF files of 157 architectures, among them Llama 2 to 4, Mistral, Qwen 2 to 4, Gemma 1 to 4 and 3n, Phi 2 to 4, DeepSeek V2 to V3.2, GLM 4 and 5, Granite 3 and 4, SmolLM, LFM 2 and 3, Kimi Linear, Raon 1, Ling 3, ZAYA1, Command R, OLMo, Falcon, Mamba, Jamba, RWKV 6 and 7, Nemotron, Hunyuan, MiniMax M2, Step 3.5, Grok, Inkling 2, NemoChonk, gpt-oss, Chameleon and the ternary Bonsai models. For embeddings and for judging documents: BERT and its relatives (BGE, E5, GTE, Nomic, Jina, ModernBERT, EuroBERT, NeoBERT), EmbeddingGemma, Qwen 3 Embedding and Reranker, LFM 2.5 Embedding. The [whole list](#architectures) is below. A model of another kind is refused with a message that says what is missing. Text only: no pictures, no sound.
+**Models:** GGUF files of 161 architectures, among them Llama 2 to 4, Mistral, Qwen 2 to 4, Gemma 1 to 4 and 3n, Phi 2 to 4, DeepSeek V2 to V3.2, GLM 4 and 5, Granite 3 and 4, SmolLM, LFM 2 and 3, Kimi Linear, Raon 1, Ling 3, ZAYA1, Command R, OLMo, Falcon, Mamba, Jamba, RWKV 6 and 7, Nemotron, Hunyuan, MiniMax M2, Step 3.5, Grok, Inkling 2, NemoChonk, gpt-oss, Chameleon and the ternary Bonsai models. For embeddings and for judging documents: BERT and its relatives (BGE, E5, GTE, Nomic, Jina, ModernBERT, EuroBERT, NeoBERT), EmbeddingGemma, Qwen 3 Embedding and Reranker, LFM 2.5 Embedding. The [whole list](#architectures) is below. A model of another kind is refused with a message that says what is missing. Text only: no pictures, no sound.
 
 **Weights:** all types that llama.cpp has: Q2_K to Q6_K, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, IQ1_S to IQ4_XS, MXFP4 (gpt-oss), NVFP4, TQ1_0, TQ2_0, Q1_0, Q2_0, PTQ1_0, F8_E4M3, F16, BF16, F32, and PQ2_0, which only its makers have. Large models in several files (`...-00001-of-00003.gguf`) are read as they are.
 
@@ -114,7 +119,7 @@ Yes, as far as that can be said. Compared on a text of 400 tokens (English, Arab
 | Qwen 3.5 0.8B | 0.003 and 0.003 | 0.003 |
 | SmolLM2 135M | 0.004 and 0.004 | 0.004 |
 
-The larger part of the 157 architectures belongs to models that are too big or too many to try. Each of them is tested with small models with random weights: with weights that are not rounded, the scores agree with those of llama.cpp to about 1 part in 100,000. Tried with real files: Gemma 3 1B and 4B, Gemma 3n E2B, Gemma 4 12B, Qwen 3.5 0.8B and 4B, SmolLM2 135M, LFM3 1.7B, Nanbeige 4.3 3B, Ling 3.0 tiny, ZAYA1 8B, HRM-Text 1B, PLaMo 2 1B, RWKV 7 G1d 0.4B, Ternary Bonsai 2 2B; and for vectors and scores BGE small, BGE reranker v2 M3, Nomic Embed 1.5, EmbeddingGemma 300M, Qwen 3 Embedding and Reranker 0.6B, LFM 2.5 Embedding 350M, Jina reranker 1 tiny.
+The larger part of the 161 architectures belongs to models that are too big or too many to try. Each of them is tested with small models with random weights: with weights that are not rounded, the scores agree with those of llama.cpp to about 1 part in 100,000. Tried with real files: Gemma 3 1B and 4B, Gemma 3n E2B, Gemma 4 12B, Qwen 3.5 0.8B and 4B, SmolLM2 135M, LFM3 1.7B, Nanbeige 4.3 3B, Ling 3.0 tiny, ZAYA1 8B, HRM-Text 1B, PLaMo 2 1B, RWKV 7 G1d 0.4B, Ternary Bonsai 2 2B; and for vectors and scores BGE small, BGE reranker v2 M3, Nomic Embed 1.5, EmbeddingGemma 300M, Qwen 3 Embedding and Reranker 0.6B, LFM 2.5 Embedding 350M, Jina reranker 1 tiny.
 
 ## Speed
 
@@ -152,7 +157,7 @@ The program for ARM64 is made from the same source: a tool translates it, instru
 | `mul.asm`, `kernels.inc`, `formats.inc`, `panels.inc`, `rows.inc`, `gridrows.inc` | matrices of weights; the inner loops are assembled twice, for AVX2 and for SSSE3 |
 | `grids.asm` | the tables of the weight types IQ1, IQ2 and IQ3 |
 | `attn.asm`, `mla.asm`, `moe.asm`, `recur.asm`, `mamba.asm`, `rwkv.asm` | attention, experts, short convolutions, state space layers, RWKV |
-| `gemma.asm`, `gemma3n.asm`, `qwen4.asm`, `deepseek.asm`, `kimi.asm`, `kimi3.asm`, `inkling.asm`, `nemochonk.asm`, `hyper.asm`, `deepseek4.asm`, `deepseek41.asm`, `engram.asm`, `steer.asm`, `plamo2.asm`, `hrm.asm`, `chameleon.asm`, `graniteswitch.asm`, `zaya1.asm`, `variants.asm` | what only some families have |
+| `gemma.asm`, `gemma3n.asm`, `qwen4.asm`, `deepseek.asm`, `large4.asm`, `hunyuan4.asm`, `kimi.asm`, `kimi3.asm`, `minimax.asm`, `inkling.asm`, `nemochonk.asm`, `hyper.asm`, `deepseek4.asm`, `deepseek41.asm`, `engram.asm`, `steer.asm`, `plamo2.asm`, `hrm.asm`, `chameleon.asm`, `graniteswitch.asm`, `zaya1.asm`, `variants.asm` | what only some families have |
 | `sparse.asm`, `turn.asm` | attention that chooses what it looks at; matrices that were turned before they were rounded |
 | `gpu.asm`, `spirv.inc` | graphics processors through Vulkan, with their programs written as SPIR-V instructions; the beginning of it |
 | `threads.asm`, `engine.asm` | the processor cores, the memory |
@@ -163,6 +168,8 @@ The program for ARM64 is made from the same source: a tool translates it, instru
 | `grammar.asm`, `schema.asm`, `forms.asm` | grammars, JSON schemas, replies in a given form |
 | `http.asm`, `server.asm`, `json.asm` | the server |
 | `seats.asm`, `batch.asm` | several replies at the same time: who waits for whom; tokens of several texts in one calculation |
+| `many.asm` | requests for several replies (`n`, `best_of`, lists of prompts), `echo` |
+| `tape.asm` | streams that outlive their connection, orders for replies, news about models |
 | `apis.asm` | the forms of Anthropic (Messages) and OpenAI (Responses) |
 | `keep.asm` | conversations that are put aside and taken up again |
 | `infill.asm`, `meters.asm` | text between two others; numbers for Prometheus |
@@ -192,7 +199,7 @@ They need Python with numpy, and make their own small models. The others compare
 
 ## Architectures
 
-`afmoe` `aion` `apertus` `arcee` `arctic` `arwkv7` `baichuan` `bailingmoe` `bailingmoe2` `bailingmoe3` `beam` `bert` `bienenelfe1` `bitnet` `bloom` `chameleon` `chatglm` `codeshell` `cohere2` `cohere2moe` `command-r` `dbrx` `deci` `deepseek` `deepseek2` `deepseek32` `deepseek4` `deepseek41` `domynedge` `dots1` `ergo` `ernie4_5` `ernie4_5-moe` `eurobert` `exaone` `exaone-moe` `exaone4` `falcon` `falcon-h1` `flint` `gemma` `gemma-embedding` `gemma-embedding2` `gemma2` `gemma3` `gemma3n` `gemma4` `glm-dsa` `glm4` `glm4moe` `glm5-next` `gpt-oss` `gpt2` `gptneox` `granite` `granite_swa` `granitehybrid` `granitemoe` `graniteswitch` `grok` `grovemoe` `hrm_text` `hunyuan-dense` `hunyuan-moe` `hunyuan_vl` `hy_v3` `inkling2` `inkling2_loop` `internlm2` `jais` `jais2` `jamba` `jina-bert-v2` `jina-bert-v3` `k2-horizon` `kimi-k3` `kimi-k31` `kimi-linear` `kolibri1` `laguna` `lfm2` `lfm2moe` `lfm3` `limite` `llama` `llama-embed` `llama4` `maincoder` `maion-coder` `mamba` `mamba2` `maple` `mellum` `mimo2` `minicpm` `minicpm3` `minicpm5_moe` `minimax-m2` `mistral3` `mistral4` `modern-bert` `mpt` `muse-glimmer` `muse-spark` `nanbeige` `nemochonk` `nemotron` `nemotron_h` `nemotron_h_moe` `neo-bert` `nomic-bert` `nomic-bert-moe` `olmo` `olmo2` `olmoe` `openelm` `orion` `paddleocr` `pangu-embedded` `phi2` `phi3` `phimoe` `plamo` `plamo2` `plamo3` `plm` `quark` `qwen` `qwen2` `qwen2moe` `qwen2vl` `qwen3` `qwen35` `qwen35moe` `qwen3moe` `qwen3next` `qwen3vl` `qwen3vlmoe` `qwen4exp` `raon1` `refact` `ricursive` `rwkv6` `rwkv6qwen2` `rwkv7` `seed_oss` `smallthinker` `smollm3` `spark2_5` `stablelm` `starcoder` `starcoder2` `step35` `talkie` `xing4_0` `xverse` `zaya1`
+`afmoe` `aion` `apertus` `arcee` `arctic` `arwkv7` `baichuan` `bailingmoe` `bailingmoe2` `bailingmoe3` `beam` `bert` `bienenelfe1` `bitnet` `bloom` `chameleon` `chatglm` `codeshell` `cohere2` `cohere2moe` `command-r` `dbrx` `deci` `deepseek` `deepseek2` `deepseek32` `deepseek4` `deepseek41` `domynedge` `dots1` `dots3note` `ergo` `ernie4_5` `ernie4_5-moe` `eurobert` `exaone` `exaone-moe` `exaone4` `falcon` `falcon-h1` `flint` `gemma` `gemma-embedding` `gemma-embedding2` `gemma2` `gemma3` `gemma3n` `gemma4` `glm-dsa` `glm4` `glm4moe` `glm5-next` `gpt-oss` `gpt2` `gptneox` `granite` `granite_swa` `granitehybrid` `granitemoe` `graniteswitch` `grok` `grovemoe` `hrm_text` `hunyuan-dense` `hunyuan-moe` `hunyuan_vl` `hy_v3` `inkling2` `inkling2_loop` `internlm2` `jais` `jais2` `jamba` `jina-bert-v2` `jina-bert-v3` `k2-horizon` `kimi-k3` `kimi-k31` `kimi-linear` `kolibri1` `laguna` `lfm2` `lfm2moe` `lfm3` `limite` `llama` `llama-embed` `llama4` `maincoder` `maion-coder` `mamba` `mamba2` `maple` `mellum` `mimo2` `minicpm` `minicpm3` `minicpm5_moe` `minimax-01` `minimax-m2` `minimax-m3` `mistral-large4` `mistral3` `mistral4` `modern-bert` `mpt` `muse-glimmer` `muse-spark` `nanbeige` `nemochonk` `nemotron` `nemotron_h` `nemotron_h_moe` `neo-bert` `nomic-bert` `nomic-bert-moe` `olmo` `olmo2` `olmoe` `openelm` `orion` `paddleocr` `pangu-embedded` `phi2` `phi3` `phimoe` `plamo` `plamo2` `plamo3` `plm` `quark` `qwen` `qwen2` `qwen2moe` `qwen2vl` `qwen3` `qwen35` `qwen35moe` `qwen3moe` `qwen3next` `qwen3vl` `qwen3vlmoe` `qwen4exp` `raon1` `refact` `ricursive` `rwkv6` `rwkv6qwen2` `rwkv7` `seed_oss` `smallthinker` `smollm3` `spark2_5` `stablelm` `starcoder` `starcoder2` `step35` `talkie` `xing4_0` `xverse` `zaya1`
 
 ## Thanks
 

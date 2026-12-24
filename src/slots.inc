@@ -88,6 +88,8 @@
         SLOT    S_IDX_KA,       "indexer.attn_k"
         SLOT    S_IDX_QB,       "indexer.attn_q_b"
         SLOT    S_IDX_PROJ,     "indexer.proj"
+        SLOT    S_IDX_SSMAX,    "indexer.ssmax"
+        SLOT    S_ATTN_SSMAX,   "attn_ssmax"
         SLOT    S_COMP_KV,      "attn_compressor_kv"
         SLOT    S_COMP_GATE,    "attn_compressor_gate"
         SLOT    S_COMP_APE,     "attn_compressor_ape"
@@ -328,6 +330,7 @@ struc LY                        ; a layer
   .same         resd 1          ; 1 = keys are values, too
   .extent       resd 1          ;   and how many distances these are
   .dev          resd 1          ; the graphics processor that has it (+ 1), 0 = it is done here
+  .picks        resd 1          ; numbers of the list of positions for each head of keys, 0 = they have one together
   .phys         resd 1          ; its number in the model file, where layers run several times
                 alignb 8        ; (whole layers are copied)
 endstruc
