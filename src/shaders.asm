@@ -19,7 +19,8 @@ kx              equ 36                  ; a number of x
 ; whole rows; 1: the invocations of a group share the rows among them and
 ; add up what they have, for a few columns.  J(6) = bytes that places in x are multiples of.  The weights come in "items",
 ; how many of them each has depends on their kind; part 0 adds one item to
-; the sums.  The third dimension with J(5) = 1: the experts that a token asks.
+; the sums.  The third dimension: with J(5) = 1 the experts that a token asks,
+; with 2 matrices that lie one behind the other.
 
         GPROG   sh_mul, 4, 10           ; PTR: weights, x, out, choice of experts
 %define mu_rows     PAR(0)
@@ -80,7 +81,11 @@ kx              equ 36                  ; a number of x
         gld     %$t, PTR(3), %$t
         gmul    %$zw, %$t, mu_zw
         jelse
+        jwhen   J(5), EQ, I(2)
+        gmul    %$zw, SELF_Z, mu_zw
+        jelse
         gmov    %$zw, I(0)
+        jfi
         jfi
         jrep    kr, J(2)
         gadd    %$t, %$r0, J(kr)
@@ -1064,6 +1069,60 @@ act_relu2_g:
         gmul    %$x, %$x, %$x
         gret
 
+act_oai_g:                              ; and these change y, too
+        gfloat  %$u, 7.0
+        gbin    MIN, %$x, %$x, %$u
+        gfloat  %$v, -7.0
+        dw      G_CLAMP, %$y, %$y, %$v, %$u
+        gfloat  %$u, 1.0
+        gadd    %$y, %$y, %$u
+        gfloat  %$v, 1.702
+        gmul    %$g, %$x, %$v
+        GSIGMOID %$g, %$g
+        gmul    %$x, %$x, %$g
+        gret
+act_clamped_g:                          ; %$f = the limit
+        GSIGMOID %$v, %$x
+        gmul    %$x, %$x, %$v
+        gbin    MIN, %$x, %$x, %$f
+        gun     NEG, %$v, %$f
+        dw      G_CLAMP, %$y, %$y, %$v, %$f
+        gret
+act_clamped_in_g:
+        gbin    MIN, %$x, %$x, %$f
+        GSIGMOID %$v, %$x
+        gmul    %$x, %$x, %$v
+        gun     NEG, %$v, %$f
+        dw      G_CLAMP, %$y, %$y, %$v, %$f
+        gret
+act_softplus_g:                         ; log(1 + e^x)
+        gun     ABS, %$u, %$x
+        gun     NEG, %$u, %$u
+        gun     EXP, %$u, %$u
+        gfloat  %$v, 1.0
+        gadd    %$u, %$u, %$v
+        gun     LOG, %$u, %$u
+        gfloat  %$v, 0.0
+        gbin    MAX, %$x, %$x, %$v
+        gadd    %$x, %$x, %$u
+        gret
+act_exp_g:
+        gun     EXP, %$x, %$x
+        gret
+act_situ_g:                             ; f tanh(x/f) sigmoid(x), g tanh(y/g) (g = 0: y)
+        GSIGMOID %$p, %$x
+        gdiv    %$x, %$x, %$f
+        gun     TANH, %$x, %$x
+        gmul    %$x, %$x, %$f
+        gmul    %$x, %$x, %$p
+        gfloat  %$u, 0.0
+        gcmp    EQ, %$ok, %$g, %$u
+        gdiv    %$v, %$y, %$g
+        gun     TANH, %$v, %$v
+        gmul    %$v, %$v, %$g
+        gsel    %$y, %$ok, %$y, %$v
+        gret
+
 ; ---- norms -------------------------------------------------------------------
 ; A group for every time and column: a = norm(b) * p + q.  J(1) = room for the sums, J(2) = 1: without the mean,
 ; J(3) = 1: there are weights p, J(4) = 1: and numbers q
@@ -1267,10 +1326,54 @@ act_relu2_g:
         gendif
         GEND
 
+; ---- what grows with the position ------------------------------------------------
+; a *= ln(floor(position / length) + 1) * scale + 1, or with J(2) = 1: (1 + position / length) ^ scale
+        GPROG   sh_grow, 2, 6           ; PTR: a, what changes with every batch
+%define gw_n        PAR(0)
+%define gw_a        PAR(1)
+%define gw_first    PAR(2)              ; what is added to the position,
+%define gw_len      PAR(3)
+%define gw_scale    PAR(4)
+%define gw_skip     PAR(5)              ;   and the token of the first column
+        GREG    %$ok
+        GREG    %$t
+        GREG    %$x
+        GREG    %$f
+        GREG    %$one
+        GREG    %$i
+        gcmp    LT, %$ok, SELF_X, gw_n
+        gif     %$ok
+        gld     %$t, PTR(1), I(0)
+        gadd    %$t, %$t, SELF_Y
+        gadd    %$t, %$t, gw_skip
+        gadd    %$t, %$t, gw_first
+        gfloat  %$one, 1.0
+        gun     ASF, %$f, gw_scale
+        jwhen   J(2), EQ, I(1)
+        gun     UTOF, %$x, %$t
+        gun     UTOF, %$i, gw_len
+        gdiv    %$x, %$x, %$i
+        gadd    %$x, %$x, %$one
+        gbin    POW, %$x, %$x, %$f
+        jelse
+        gdiv    %$t, %$t, gw_len
+        gadd    %$t, %$t, I(1)
+        gun     UTOF, %$x, %$t
+        gun     LOG, %$x, %$x
+        gmad    %$x, %$x, %$f, %$one
+        jfi
+        gmad    %$i, SELF_Y, gw_a, SELF_X
+        gldf    %$f, PTR(0), %$i
+        gmul    %$f, %$f, %$x
+        gst     PTR(0), %$i, %$f
+        gendif
+        GEND
+
 ; ---- attention -------------------------------------------------------------------
 ; A group for every head and block of J(3) columns.  It goes through the cells of the cache in pieces of J(2) = AT_CELLS:
 ; scores, softmax with the largest score so far, and what the values add.  J(4) = words of values that an
-; invocation takes care of.  J(5) = 1: scores are held below a number.  J(6) = 1: the caches hold floats of 32 bits
+; invocation takes care of.  J(5) = 1: scores are held below a number.  J(6) = 1: the caches hold floats of 32 bits.
+; J(7) = 1: every head has a score for nothing at all; 2: the window is a block that begins at a multiple of it
 AT_CELLS        equ 512
 %macro PAIR 5                           ; the two floats at base (3) + number (4) of the cache 5
         jwhen   J(6), EQ, I(1)
@@ -1287,7 +1390,7 @@ AT_CELLS        equ 512
         jfi
 %endmacro
 AT_ROWS         equ 4                   ; cells that an invocation looks at together
-        GPROG   sh_attn, 5, 14          ; PTR: queries, keys, values, out, what changes with every batch
+        GPROG   sh_attn, 6, 14          ; PTR: queries, keys, values, out, what changes with every batch, scores for nothing
 %define an_hk       PAR(0)
 %define an_hv       PAR(1)
 %define an_ring     PAR(2)
@@ -1356,8 +1459,14 @@ AT_ROWS         equ 4                   ; cells that an invocation looks at toge
         gmad    R(%$qb, kc, 1), GROUP_X, an_hk, %$v
         gadd    %$t, %$t, an_first
         gadd    R(%$pos, kc, 1), %$u, %$t
+        jwhen   J(7), EQ, I(1)
+        gldf    %$t, PTR(5), GROUP_X
+        gvar    R(%$m, kc, 1), %$t
+        gfloat  %$t, 1.0
+        jelse
         gvar    R(%$m, kc, 1), %$big
         gfloat  %$t, 0.0
+        jfi
         gvar    R(%$l, kc, 1), %$t
         jend
         gfloat  %$t, 0.0
@@ -1430,10 +1539,16 @@ AT_ROWS         equ 4                   ; cells that an invocation looks at toge
         jrep    kc, J(3)
         gcmp    LE, %$see, %$ago, R(%$pos, kc, 1)
         gand    %$see, %$see, %$ok
+        jwhen   J(7), EQ, I(2)
+        gdiv    %$u, R(%$pos, kc, 1), an_window
+        gmul    %$u, %$u, an_window
+        gcmp    GE, %$v, %$ago, %$u
+        jelse
         gadd    %$u, %$ago, an_window
         gcmp    GT, %$v, %$u, R(%$pos, kc, 1)
         gcmp    EQ, %$u, an_window, I(0)
         gor     %$v, %$v, %$u
+        jfi
         gand    %$see, %$see, %$v
         jset    ks, J(kr), J(3), J(kc)
         gmul    %$u, R(%$s, ks, 1), %$d
@@ -1608,3 +1723,674 @@ AT_ROWS         equ 4                   ; cells that an invocation looks at toge
         gendif
         GEND
 section CODE
+
+; ---- experts -----------------------------------------------------------------------
+; A group for every column: the scores of the experts become weights (in place, as here), and the best ones are
+; chosen, one after the other.  J(2) = GATE_*, J(3) = 1: the weights add up to 1 (2: tiny ones too), J(4) = 1: there
+; are numbers that count for the choice only, J(5) = 1: they are added before the scores become weights.
+; J(1) = 64 for the sums, then the numbers that decide, then the weights of the chosen ones
+        GPROG   sh_route, 3, 5          ; PTR: scores, choice, numbers for it
+%define rt_n        PAR(0)              ; experts,
+%define rt_m        PAR(1)              ;   and how many are chosen
+%define rt_a        PAR(2)              ; from one column to the next
+%define rt_scale    PAR(3)
+%define rt_weights  PAR(4)              ; where the weights are behind the choice
+        GREG    %$i
+        GREG    %$ia
+        GREG    %$x
+        GREG    %$y
+        GREG    %$t
+        GREG    %$k
+        GREG    %$ok
+        GREG    %$s
+        GREG    %$best
+        GREG    %$at
+        GREG    %$e
+        GREG    %$inf
+        GREG    %$one
+        GREG    %$mine
+        GREG    %$to
+        GREG    %$big
+        GREG    %$f
+%macro RT_EACH 0
+        gvar    %$i, IN_X
+        gloop
+        gcmp    GE, %$ok, %$i, rt_n
+        gbreakif %$ok
+        gadd    %$t, %$ia, %$i
+        gldf    %$x, PTR(0), %$t
+%endmacro
+%macro RT_NEXT 0
+        gadd    %$i, %$i, J(0)
+        gendloop
+%endmacro
+%macro RT_DECIDE 0
+        RT_EACH
+        jwhen   J(4), EQ, I(1)
+        gldf    %$y, PTR(2), %$i
+        gadd    %$x, %$x, %$y
+        jfi
+        gadd    %$t, %$i, I(64)
+        gsst    %$t, %$x
+        RT_NEXT
+%endmacro
+%macro GROUP_MAX 1
+        gun     SGMAX, %$x, %1
+        gsst    SUB_N, %$x
+        gbarrier
+        gmov    %1, %$inf
+        gvar    %$k, I(0)
+        gloop
+        gcmp    GE, %$ok, %$k, SUB_MANY
+        gbreakif %$ok
+        gsld    %$x, %$k
+        gbin    MAX, %1, %1, %$x
+        gadd    %$k, %$k, I(1)
+        gendloop
+        gbarrier
+%endmacro
+        gmul    %$ia, GROUP_X, rt_a
+        gfloat  %$inf, -3.0e38
+        gfloat  %$one, 1.0
+        gvar    %$best, %$inf
+        gfloat  %$t, 0.0
+        gvar    %$s, %$t
+        gint    %$big, 0x7FFFFFFF
+        gvar    %$at, %$big
+        jwhen   J(5), EQ, I(1)
+        RT_DECIDE
+        jfi
+        jwhen   J(2), EQ, I(GATE_SOFTMAX)
+        RT_EACH
+        gbin    MAX, %$best, %$best, %$x
+        RT_NEXT
+        GROUP_MAX %$best
+        RT_EACH
+        gsub    %$x, %$x, %$best
+        gun     EXP, %$x, %$x
+        gadd    %$s, %$s, %$x
+        gst     PTR(0), %$t, %$x
+        RT_NEXT
+        GROUP_SUM %$s
+        RT_EACH
+        gdiv    %$x, %$x, %$s
+        gst     PTR(0), %$t, %$x
+        RT_NEXT
+        jfi
+        jwhen   J(2), EQ, I(GATE_SIGMOID)
+        RT_EACH
+        gun     NEG, %$x, %$x
+        gun     EXP, %$x, %$x
+        gadd    %$x, %$x, %$one
+        gdiv    %$x, %$one, %$x
+        gst     PTR(0), %$t, %$x
+        RT_NEXT
+        jfi
+        jwhen   J(2), EQ, I(GATE_SOFTPLUS)
+        RT_EACH                         ; sqrt(max(x, 0) + log(1 + exp(-|x|)))
+        gun     ABS, %$y, %$x
+        gun     NEG, %$y, %$y
+        gun     EXP, %$y, %$y
+        gadd    %$y, %$y, %$one
+        gun     LOG, %$y, %$y
+        gfloat  %$f, 0.0
+        gbin    MAX, %$x, %$x, %$f
+        gadd    %$x, %$x, %$y
+        gun     SQRT, %$x, %$x
+        gst     PTR(0), %$t, %$x
+        RT_NEXT
+        jfi
+        gbarrier                        ; (what was written there is read again)
+        jwhen   J(5), EQ, I(0)
+        RT_DECIDE
+        jfi
+        gbarrier
+        gvar    %$e, I(0)
+        gloop
+        gcmp    GE, %$ok, %$e, rt_m
+        gbreakif %$ok
+        ; the best one of those this invocation has, then of all
+        gmov    %$best, %$inf
+        gmov    %$at, %$big
+        gvar    %$i, IN_X
+        gloop
+        gcmp    GE, %$ok, %$i, rt_n
+        gbreakif %$ok
+        gadd    %$t, %$i, I(64)
+        gsld    %$x, %$t
+        gcmp    GT, %$ok, %$x, %$best
+        gsel    %$best, %$ok, %$x, %$best
+        gsel    %$at, %$ok, %$i, %$at
+        gadd    %$i, %$i, J(0)
+        gendloop
+        gmov    %$y, %$best
+        GROUP_MAX %$best
+        gcmp    EQ, %$ok, %$y, %$best
+        gsel    %$at, %$ok, %$at, %$big
+        gun     SGMIN, %$t, %$at        ; (the first one if several are as good)
+        gun     ASF, %$x, %$t
+        gsst    SUB_N, %$x
+        gbarrier
+        gmov    %$at, %$big
+        gvar    %$k, I(0)
+        gloop
+        gcmp    GE, %$ok, %$k, SUB_MANY
+        gbreakif %$ok
+        gsld    %$x, %$k
+        gun     ASU, %$t, %$x
+        gbin    MIN, %$at, %$at, %$t
+        gadd    %$k, %$k, I(1)
+        gendloop
+        gbarrier
+        gsub    %$t, rt_n, I(1)
+        gbin    MIN, %$at, %$at, %$t
+        gmod    %$t, %$at, J(0)
+        gcmp    EQ, %$mine, %$t, IN_X
+        gif     %$mine                  ; who has it says what its weight is
+        gadd    %$t, %$at, I(64)
+        gsst    %$t, %$inf
+        gadd    %$t, %$t, %$e
+        gsub    %$t, %$t, %$at
+        gadd    %$t, %$t, rt_n
+        gadd    %$to, %$ia, %$at
+        gldf    %$x, PTR(0), %$to
+        gsst    %$t, %$x
+        gmad    %$t, GROUP_X, rt_m, %$e
+        gst     PTR(1), %$t, %$at
+        gendif
+        gadd    %$e, %$e, I(1)
+        gendloop
+        gbarrier
+        gcmp    EQ, %$mine, IN_X, I(0)
+        gif     %$mine                  ; the rest is little
+        gadd    %$to, rt_n, I(64)
+%macro RT_CHOSEN 0
+        gvar    %$e, I(0)
+        gloop
+        gcmp    GE, %$ok, %$e, rt_m
+        gbreakif %$ok
+        gadd    %$t, %$to, %$e
+        gsld    %$x, %$t
+%endmacro
+%macro RT_CHOSEN_NEXT 0
+        gadd    %$e, %$e, I(1)
+        gendloop
+%endmacro
+        gfloat  %$f, 0.0
+        jwhen   J(2), EQ, I(GATE_CHOSEN)
+        gmov    %$best, %$inf
+        gmov    %$s, %$f
+        RT_CHOSEN
+        gbin    MAX, %$best, %$best, %$x
+        RT_CHOSEN_NEXT
+        RT_CHOSEN
+        gsub    %$x, %$x, %$best
+        gun     EXP, %$x, %$x
+        gadd    %$s, %$s, %$x
+        gsst    %$t, %$x
+        RT_CHOSEN_NEXT
+        RT_CHOSEN
+        gdiv    %$x, %$x, %$s
+        gsst    %$t, %$x
+        RT_CHOSEN_NEXT
+        jfi
+        gmov    %$s, %$one
+        jwhen   J(3), NE, I(0)
+        gmov    %$s, %$f
+        RT_CHOSEN
+        gadd    %$s, %$s, %$x
+        RT_CHOSEN_NEXT
+        jwhen   J(3), EQ, I(1)
+        gfloat  %$f, 6.103515625e-5
+        gbin    MAX, %$s, %$s, %$f
+        jelse
+        gfloat  %$f, 1.0e-20
+        gadd    %$s, %$s, %$f
+        jfi
+        jfi
+        gun     ASF, %$f, rt_scale
+        gdiv    %$f, %$f, %$s
+        RT_CHOSEN
+        gmul    %$x, %$x, %$f
+        gmad    %$t, GROUP_X, rt_m, %$e
+        gadd    %$t, %$t, rt_weights
+        gst     PTR(1), %$t, %$x
+        RT_CHOSEN_NEXT
+        gendif
+        GEND
+
+; What stands beside the matrices of the experts.  A number of an expert is added (J(2) = 0) to what it made of a
+; column, or it is a factor (1); J(3) = 1: there is one for each expert, 0: one for each row
+        GPROG   sh_beside, 3, 6         ; PTR: a, choice, numbers
+%define be_n        PAR(0)
+%define be_m        PAR(1)              ; experts that a column asks
+%define be_slot     PAR(2)              ; floats from one of them to the next,
+%define be_a        PAR(3)              ;   and from one column to the next
+%define be_row      PAR(4)              ; numbers of an expert
+        GREG    %$ok
+        GREG    %$t
+        GREG    %$u
+        GREG    %$x
+        GREG    %$y
+        gcmp    LT, %$ok, SELF_X, be_n
+        gif     %$ok
+        gmad    %$t, SELF_Y, be_m, SELF_Z
+        gld     %$u, PTR(1), %$t
+        gmul    %$u, %$u, be_row
+        jwhen   J(3), EQ, I(0)
+        gadd    %$u, %$u, SELF_X
+        jfi
+        gldf    %$y, PTR(2), %$u
+        gmad    %$t, SELF_Z, be_slot, SELF_X
+        gmad    %$t, SELF_Y, be_a, %$t
+        gldf    %$x, PTR(0), %$t
+        jwhen   J(2), EQ, I(0)
+        gadd    %$x, %$x, %$y
+        jelse
+        gmul    %$x, %$x, %$y
+        jfi
+        gst     PTR(0), %$t, %$x
+        gendif
+        GEND
+
+; Every chosen expert gets the column times its weight
+        GPROG   sh_spread, 3, 6         ; PTR: for the experts, columns, choice
+%define spr_n        PAR(0)
+%define spr_m        PAR(1)
+%define spr_slot     PAR(2)
+%define spr_a        PAR(3)
+%define spr_b        PAR(4)
+%define spr_weights  PAR(5)
+        GREG    %$ok
+        GREG    %$t
+        GREG    %$x
+        GREG    %$y
+        gcmp    LT, %$ok, SELF_X, spr_n
+        gif     %$ok
+        gmad    %$t, SELF_Y, spr_b, SELF_X
+        gldf    %$x, PTR(1), %$t
+        gmad    %$t, SELF_Y, spr_m, SELF_Z
+        gadd    %$t, %$t, spr_weights
+        gldf    %$y, PTR(2), %$t
+        gmul    %$x, %$x, %$y
+        gmad    %$t, SELF_Y, spr_a, SELF_X
+        gmad    %$t, SELF_Z, spr_slot, %$t
+        gst     PTR(0), %$t, %$x
+        gendif
+        GEND
+
+; What the chosen experts made of a column, each times its weight (J(2) = 1: as it is), comes together
+        GPROG   sh_total, 3, 6          ; PTR: a, what they made, choice
+%define tt_n        PAR(0)
+%define tt_m        PAR(1)
+%define tt_slot     PAR(2)
+%define tt_b        PAR(3)
+%define tt_a        PAR(4)
+%define tt_weights  PAR(5)
+        GREG    %$ok
+        GREG    %$t
+        GREG    %$i
+        GREG    %$w
+        GREG    %$e
+        GREG    %$x
+        GREG    %$y
+        GREG    %$s
+        gcmp    LT, %$ok, SELF_X, tt_n
+        gif     %$ok
+        gmul    %$w, SELF_Y, tt_m
+        gadd    %$w, %$w, tt_weights
+        gmad    %$i, SELF_Y, tt_b, SELF_X
+        gfloat  %$t, 0.0
+        gvar    %$s, %$t
+        gvar    %$e, I(0)
+        gloop
+        gcmp    GE, %$ok, %$e, tt_m
+        gbreakif %$ok
+        gadd    %$t, %$w, %$e
+        gldf    %$x, PTR(2), %$t
+        gmad    %$t, %$e, tt_slot, %$i
+        gldf    %$y, PTR(1), %$t
+        jwhen   J(2), EQ, I(1)
+        gadd    %$s, %$s, %$y
+        jelse
+        gmad    %$s, %$x, %$y, %$s
+        jfi
+        gadd    %$e, %$e, I(1)
+        gendloop
+        gmad    %$t, SELF_Y, tt_a, SELF_X
+        gst     PTR(0), %$t, %$s
+        gendif
+        GEND
+
+; ---- layers with a memory ------------------------------------------------------------
+; Every float of a column with the same float of J(m)-1 tokens before, each times its weight.  What came before the
+; batch is in the memory of the text: rows of cv_row floats.  J(2) = 1: the memory takes the last rows
+        GPROG   sh_conv, 4, 7           ; PTR: a, b, weights, memory
+%define cv_n        PAR(0)
+%define cv_m        PAR(1)
+%define cv_step     PAR(2)              ; tokens that they are apart
+%define cv_a        PAR(3)
+%define cv_b        PAR(4)
+%define cv_row      PAR(5)
+%define cv_cols     PAR(6)
+        GREG    %$ok
+        GREG    %$t
+        GREG    %$i
+        GREG    %$r
+        GREG    %$x
+        GREG    %$w
+        GREG    %$s
+        GREG    %$old
+        gcmp    LT, %$ok, SELF_X, cv_n
+        gif     %$ok
+        gsub    %$old, cv_m, I(1)
+        gmul    %$old, %$old, cv_step
+        gfloat  %$t, 0.0
+        gvar    %$s, %$t
+        gvar    %$x, %$t
+        gvar    %$i, I(0)
+        gloop
+        jwhen   J(2), EQ, I(1)
+        gcmp    GE, %$ok, %$i, %$old
+        gbreakif %$ok
+        gadd    %$r, %$i, cv_cols
+        jelse
+        gcmp    GE, %$ok, %$i, cv_m
+        gbreakif %$ok
+        gmad    %$r, %$i, cv_step, SELF_Y
+        jfi
+        gcmp    LT, %$ok, %$r, %$old
+        gif     %$ok
+        gmad    %$t, %$r, cv_row, SELF_X
+        gldf    %$w, PTR(3), %$t
+        gmov    %$x, %$w
+        gelse
+        gsub    %$t, %$r, %$old
+        gmad    %$t, %$t, cv_b, SELF_X
+        gldf    %$w, PTR(1), %$t
+        gmov    %$x, %$w
+        gendif
+        gmad    %$t, %$i, cv_row, SELF_X
+        jwhen   J(2), EQ, I(1)
+        gst     PTR(3), %$t, %$x
+        jelse
+        gldf    %$w, PTR(2), %$t
+        gmad    %$s, %$w, %$x, %$s
+        jfi
+        gadd    %$i, %$i, I(1)
+        gendloop
+        jwhen   J(2), EQ, I(0)
+        gmad    %$t, SELF_Y, cv_a, SELF_X
+        gst     PTR(0), %$t, %$s
+        jfi
+        gendif
+        GEND
+
+; The gated delta net: every head has a matrix S; for each token S = S * decay, S += beta (v - S k) k', and the result
+; is S q.  An invocation takes care of a row of S, which is in the memory of the group meanwhile: J(1) = J(0) * n.
+; J(2) = 1: a decay for every float of a head, 0: one for all; J(3) = 1: neighbours use the same key; J(6) as for sh_mul
+        GPROG   sh_delta, 5, 8          ; PTR: queries, keys, values;  decays, betas, a, memory
+%define dn_n        PAR(0)
+%define dn_m        PAR(1)              ; heads of values,
+%define dn_k        PAR(2)              ;   and of keys
+%define dn_b        PAR(3)
+%define dn_r        PAR(4)
+%define dn_a        PAR(5)
+%define dn_cols     PAR(6)
+%define dn_beta     PAR(7)              ; from one column to the next: of the betas
+        GREG    %$ok
+        GREG    %$t
+        GREG    %$u
+        GREG    %$c
+        GREG    %$i
+        GREG    %$head
+        GREG    %$row
+        GREG    %$key
+        GREG    %$own
+        GREG    %$s0
+        GREG    %$q0
+        GREG    %$k0
+        GREG    %$d0
+        GREG    %$e
+        GREG    %$sum
+        GREG    %$beta
+        GREG    %$zero
+        GREG    %$x, 4
+        GREG    %$y, 4
+        GREG    %$z, 4
+        gmul    %$t, dn_m, dn_n
+        gcmp    LT, %$ok, SELF_X, %$t
+        gif     %$ok
+        gfloat  %$zero, 0.0
+        gdiv    %$head, SELF_X, dn_n
+        gmul    %$t, %$head, dn_n
+        gsub    %$row, SELF_X, %$t
+        jwhen   J(3), EQ, I(1)
+        gmul    %$t, %$head, dn_k
+        gdiv    %$key, %$t, dn_m
+        jelse
+        gmod    %$key, %$head, dn_k
+        jfi
+        gmul    %$own, IN_X, dn_n
+        gmul    %$s0, SELF_X, dn_n
+%macro DN_EACH 0
+        gvar    %$i, I(0)
+        gloop
+        gcmp    GE, %$ok, %$i, dn_n
+        gbreakif %$ok
+%endmacro
+%macro DN_NEXT 0
+        gadd    %$i, %$i, I(4)
+        gendloop
+%endmacro
+        DN_EACH
+        gadd    %$t, %$s0, %$i
+        gldf4   %$x, PTR(4), %$t, I(16)
+        gadd    %$u, %$own, %$i
+        jrep    kw, I(4)
+        gadd    %$t, %$u, J(kw)
+        gsst    %$t, R(%$x, kw, 1)
+        jend
+        DN_NEXT
+        gvar    %$sum, %$zero
+        gvar    %$c, I(0)
+        gloop
+        gcmp    GE, %$ok, %$c, dn_cols
+        gbreakif %$ok
+        gmul    %$q0, %$key, dn_n
+        gmad    %$q0, %$c, dn_b, %$q0
+        gmad    %$k0, dn_k, dn_n, %$q0
+        gmad    %$d0, %$c, dn_beta, %$head
+        gldf    %$beta, PTR(2), %$d0
+        gmad    %$d0, %$c, dn_r, %$head
+        jwhen   J(2), EQ, I(1)
+        gmul    %$d0, %$head, dn_n
+        gmad    %$d0, %$c, dn_r, %$d0
+        jelse
+        gldf    %$e, PTR(1), %$d0
+        jrep    kw, I(4)
+        gmov    R(%$z, kw, 1), %$e
+        jend
+        jfi
+        gmov    %$sum, %$zero
+        DN_EACH
+        gadd    %$t, %$k0, %$i
+        gldf4   %$y, PTR(0), %$t, J(6)
+        jwhen   J(2), EQ, I(1)
+        gadd    %$t, %$d0, %$i
+        gldf4   %$z, PTR(1), %$t, I(4)
+        jfi
+        gadd    %$u, %$own, %$i
+        jrep    kw, I(4)
+        gadd    %$t, %$u, J(kw)
+        gsld    %$e, %$t
+        gmul    %$e, %$e, R(%$z, kw, 1)
+        gsst    %$t, %$e
+        gmad    %$sum, %$e, R(%$y, kw, 1), %$sum
+        jend
+        DN_NEXT
+        gmul    %$t, dn_k, dn_n
+        gshl    %$t, %$t, I(1)
+        gadd    %$t, %$t, SELF_X
+        gmad    %$t, %$c, dn_b, %$t
+        gldf    %$e, PTR(0), %$t
+        gsub    %$e, %$e, %$sum
+        gmul    %$beta, %$e, %$beta
+        gmov    %$sum, %$zero
+        DN_EACH
+        gadd    %$t, %$k0, %$i
+        gldf4   %$y, PTR(0), %$t, J(6)
+        gadd    %$t, %$q0, %$i
+        gldf4   %$x, PTR(0), %$t, J(6)
+        gadd    %$u, %$own, %$i
+        jrep    kw, I(4)
+        gadd    %$t, %$u, J(kw)
+        gsld    %$e, %$t
+        gmad    %$e, R(%$y, kw, 1), %$beta, %$e
+        gsst    %$t, %$e
+        gmad    %$sum, %$e, R(%$x, kw, 1), %$sum
+        jend
+        DN_NEXT
+        gmad    %$t, %$c, dn_a, SELF_X
+        gst     PTR(3), %$t, %$sum
+        gadd    %$c, %$c, I(1)
+        gendloop
+        gvar    %$i, I(0)
+        gloop
+        gcmp    GE, %$ok, %$i, dn_n
+        gbreakif %$ok
+        gadd    %$t, %$own, %$i
+        gsld    %$e, %$t
+        gadd    %$t, %$s0, %$i
+        gst     PTR(4), %$t, %$e
+        gadd    %$i, %$i, I(1)
+        gendloop
+        gendif
+        GEND
+
+; State space layers: every channel x has a state s; for each token s = s * decay + x dt B, a = s C + d x.  An
+; invocation takes care of a channel, its state is in the memory of the group meanwhile: J(1) = J(0) * floats of a state.
+; J(2) = 0: heads of channels have one decay, and groups of heads a B and a C, behind x; 1: decay = e^(dt A), every
+; channel has its dt and a row of A
+        GPROG   sh_scan, 7, 10          ; PTR: x, dt, decay or B, a, memory, d, A
+%define zn_n        PAR(0)              ; channels of a head,
+%define zn_m        PAR(1)              ;   heads,
+%define zn_k        PAR(2)              ;   groups
+%define zn_g        PAR(3)              ; floats of a state
+%define zn_x        PAR(4)              ; from one column to the next: of x,
+%define zn_dt       PAR(5)              ;   dt,
+%define zn_r        PAR(6)              ;   decay or B,
+%define zn_a        PAR(7)              ;   a
+%define zn_cols     PAR(8)
+        GREG    %$ok
+        GREG    %$t
+        GREG    %$i
+        GREG    %$c
+        GREG    %$head
+        GREG    %$own
+        GREG    %$s0
+        GREG    %$b0
+        GREG    %$c0
+        GREG    %$group
+        GREG    %$dt
+        GREG    %$decay
+        GREG    %$d
+        GREG    %$x
+        GREG    %$xd
+        GREG    %$e
+        GREG    %$f
+        GREG    %$sum
+        GREG    %$zero
+        gmul    %$t, zn_n, zn_m
+        gcmp    LT, %$ok, SELF_X, %$t
+        gif     %$ok
+        gfloat  %$zero, 0.0
+        gvar    %$sum, %$zero
+        gdiv    %$head, SELF_X, zn_n
+        jwhen   J(2), EQ, I(0)
+        gldf    %$d, PTR(5), %$head
+        gmul    %$t, %$head, zn_k
+        gdiv    %$t, %$t, zn_m
+        gmul    %$group, %$t, zn_g
+        gmad    %$group, zn_n, zn_m, %$group
+        jelse
+        gldf    %$d, PTR(5), SELF_X
+        jfi
+        gmul    %$own, IN_X, zn_g
+        gmul    %$s0, SELF_X, zn_g
+%macro ZN_EACH 0
+        gvar    %$i, I(0)
+        gloop
+        gcmp    GE, %$ok, %$i, zn_g
+        gbreakif %$ok
+%endmacro
+%macro ZN_NEXT 0
+        gadd    %$i, %$i, I(1)
+        gendloop
+%endmacro
+        ZN_EACH
+        gadd    %$t, %$s0, %$i
+        gldf    %$e, PTR(4), %$t
+        gadd    %$t, %$own, %$i
+        gsst    %$t, %$e
+        ZN_NEXT
+        gvar    %$c, I(0)
+        gloop
+        gcmp    GE, %$ok, %$c, zn_cols
+        gbreakif %$ok
+        gmul    %$c0, %$c, zn_x
+        gadd    %$t, %$c0, SELF_X
+        gldf    %$x, PTR(0), %$t
+        jwhen   J(2), EQ, I(0)
+        gmad    %$t, %$c, zn_dt, %$head
+        gldf    %$dt, PTR(1), %$t
+        gmad    %$t, %$c, zn_r, %$head
+        gldf    %$decay, PTR(2), %$t
+        gadd    %$b0, %$c0, %$group
+        gmad    %$c0, zn_k, zn_g, %$b0
+        jelse
+        gmad    %$t, %$c, zn_dt, SELF_X
+        gldf    %$dt, PTR(1), %$t
+        gmul    %$b0, %$c, zn_r
+        gadd    %$c0, %$b0, I(1024)
+        jfi
+        gmul    %$xd, %$x, %$dt
+        gmov    %$sum, %$zero
+        ZN_EACH
+        jwhen   J(2), EQ, I(0)
+        gadd    %$t, %$b0, %$i
+        gldf    %$f, PTR(0), %$t
+        jelse
+        gadd    %$t, %$s0, %$i
+        gldf    %$decay, PTR(6), %$t
+        gmul    %$decay, %$decay, %$dt
+        gun     EXP, %$decay, %$decay
+        gadd    %$t, %$b0, %$i
+        gldf    %$f, PTR(2), %$t
+        jfi
+        gadd    %$t, %$own, %$i
+        gsld    %$e, %$t
+        gmul    %$e, %$e, %$decay
+        gmad    %$e, %$f, %$xd, %$e
+        gsst    %$t, %$e
+        gadd    %$t, %$c0, %$i
+        jwhen   J(2), EQ, I(0)
+        gldf    %$f, PTR(0), %$t
+        jelse
+        gldf    %$f, PTR(2), %$t
+        jfi
+        gmad    %$sum, %$e, %$f, %$sum
+        ZN_NEXT
+        gmad    %$e, %$x, %$d, %$sum
+        gmad    %$t, %$c, zn_a, SELF_X
+        gst     PTR(3), %$t, %$e
+        gadd    %$c, %$c, I(1)
+        gendloop
+        ZN_EACH
+        gadd    %$t, %$own, %$i
+        gsld    %$e, %$t
+        gadd    %$t, %$s0, %$i
+        gst     PTR(4), %$t, %$e
+        ZN_NEXT
+        gendif
+        GEND

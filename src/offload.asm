@@ -21,7 +21,9 @@ SY_FLOATS       equ 3                   ;   numbers that are here in memory,
 SY_KEYS         equ 4                   ;   the caches of a layer,
 SY_VALUES       equ 5
 SY_BATCH        equ 6                   ;   what changes with every batch,
-SY_ROPE         equ 7                   ;   cosines and sines
+SY_ROPE         equ 7                   ;   cosines and sines,
+SY_CHOICE       equ 8                   ;   the experts that every column asks,
+SY_STATE        equ 9                   ;   the memory of a recurrent layer, from a byte on
 
 struc GY
   .kind         resd 1
@@ -51,7 +53,7 @@ struc GO                                ; a program that is run
   .own          resd 1                  ; 1 = it is run for every text of the batch
   .beside       resd 1                  ; 1 = does not have to wait for the one before
   .push         resb 128
-  .sym          resb 6 * GY_size
+  .sym          resb 8 * GY_size
   .fix          resd 2 * 6              ; which number, FX_*
   .copy         resd 2                  ; 1 = this buffer comes over, 2 = goes back
 endstruc
@@ -81,6 +83,7 @@ struc GH                                ; what a model has on a device
   .batch        resb GM_size            ; numbers and angles that change with every batch
   .up           resb GM_size            ; what goes there,
   .down         resb GM_size            ;   and what comes back
+  .choice       resb GM_size            ; the experts of every column, then their weights
   .cmds         resq 4                  ; commands that were written,
   .keys         resq 4                  ;   and what for
   .after        resd 4                  ; 1 = then only the columns that are wanted are left
@@ -93,6 +96,8 @@ section .bss
 opt_ngl         resq 1                  ; layers for graphics processors: a number, "auto" or "all"
 opt_dev         resq 1                  ; which ones
 opt_gpu_check   resd 1
+opt_gpu_list    resd 1
+opt_gpu_apart   resd 1                  ; for tests: memory of the devices is only reached with copies
 opt_gpu_times   resd 1
 
 section .mbss
@@ -100,6 +105,7 @@ section .mbss
 go_base         resq 1
 go_at           resq 1                  ; the GO being written
 go_count            resd 1
+g2_moe_in       resd 1                  ; what the experts work on
 go_bad          resd 1                  ; 1 = the operation cannot be done there
 gpu_layers      resd 1                  ; layers that are on a device
 gpu_all         resd 1                  ; 1 = and all that follows them, too
@@ -122,6 +128,8 @@ struc PZ                                ; a piece of the plan for a device
   .op_end       resq 1
   .up           resd 1                  ; buffers (bits) that it needs from here,
   .down         resd 1                  ;   and that are needed here afterwards
+  .wrote        resd 1                  ; those that it, and the pieces before it on the same device, change
+                resd 1
 endstruc
 
 section CODE
@@ -224,7 +232,7 @@ g2_each:
         jne     .known
 .act:
         mov     eax, [r15+OP.i]
-        cmp     eax, ACT_SIGMOID
+        cmp     eax, ACT_SITU
         ja      .bad
         lea     rcx, [g2_acts]
         mov     edi, [rcx+rax*4]
@@ -266,8 +274,22 @@ g2_each:
         call    ref_stride
 .no_b:
         call    go_num
+        cmp     r12d, EA_GATE
+        jne     .own_numbers
+        cmp     dword [r15+OP.i], ACT_CLAMPED
+        jb      .own_numbers
+        mov     rax, [r15+OP.q]         ; the limits of the activation
+        NUM     [rax]
+        mov     rax, [r15+OP.q]
+        xor     ecx, ecx
+        cmp     dword [r15+OP.i], ACT_SITU
+        cmove   ecx, [rax+4]
+        NUM     ecx
+        jmp     .numbers_there
+.own_numbers:
         NUM     [r15+OP.f]
         NUM     [r15+OP.g]
+.numbers_there:
         NUM     0
 .ret:
         RESTORE rbx, r12, r13
@@ -490,14 +512,12 @@ g2_attn:
         mov     eax, [r15+OP.i]
         or      eax, [r15+OP.j]
         or      eax, [rc_alibi]
-        or      eax, [r12+LY.chunked]
         or      eax, [r12+LY.block]
         or      eax, [r12+LY.picks]
         or      eax, [r12+LY.same]
         or      eax, [r12+LY.ratio]
         or      eax, [r12+LY.sees]
         or      rax, [r12+LY.bias]
-        or      rax, [r12+S_SINKS+SL.w]
         jnz     .bad
         cmp     dword [rc_both], BOTH_NONE
         jne     .bad
@@ -548,6 +568,21 @@ g2_attn:
         mov     eax, [kc_exact]
         mov     [rbx+GO.j1+24], eax
         mov     [rbx+GO.j2+24], eax
+        xor     eax, eax
+        cmp     dword [r12+LY.window], 0
+        je      .no_chunks
+        cmp     [r12+LY.chunked], eax
+        je      .no_chunks
+        mov     al, 2
+.no_chunks:
+        cmp     qword [r12+S_SINKS+SL.w], 0
+        je      .no_sinks
+        test    eax, eax
+        jnz     .bad
+        mov     al, 1
+.no_sinks:
+        mov     [rbx+GO.j1+28], eax
+        mov     [rbx+GO.j2+28], eax
         mov     eax, [r12+LY.heads]
         mov     [rbx+GO.x], eax
         mov     dword [rbx+GO.yk], FX_COLS
@@ -563,6 +598,13 @@ g2_attn:
         call    go_buf
         mov     eax, SY_BATCH
         call    go_sym
+        mov     rdx, [r12+S_SINKS+SL.w]
+        test    rdx, rdx
+        jz      .sinks_there
+        mov     rdx, [rdx+TN.data]
+.sinks_there:
+        mov     esi, [r12+LY.heads]
+        call    go_floats
         NUM     [r12+LY.hkp]
         NUM     [r12+LY.hvp]
         call    layer_ring
@@ -682,6 +724,13 @@ g2_matrix:
         mov     r14, rdx
         test    dword [r12+TN.turned], TURN_IN | TURN_ROWS
         jnz     .bad
+        mov     ecx, [r14+GQ.shift]     ; an item reads whole vectors: rows have to have as many
+        mov     eax, -1
+        shl     eax, cl
+        not     eax
+        and     eax, 3
+        test    [r12+TN.ne0], eax
+        jnz     .bad
         lea     rsi, [sh_mul]
         mov     edi, [r14+GQ.part]
         lea     rcx, [image_base]
@@ -784,15 +833,638 @@ g2_mul:
         RESTORE rbx, r12, r13
         ret
 
+; The scores of a column become a choice of experts and their weights: they stay in memory of the device (SY_CHOICE)
+g2_route:
+        SAVE    rbx, r12
+        cmp     dword [r15+OP.g], 1
+        ja      .bad
+        mov     eax, [r15+OP.i]
+        cmp     eax, GATE_SOFTPLUS
+        ja      .bad
+        lea     rsi, [sh_route]
+        xor     edi, edi
+        call    go_new
+        mov     eax, [r15+OP.n]
+        mov     ecx, 64                 ; invocations of a group
+        cmp     eax, ecx
+        jae     .group
+        mov     ecx, 32
+.group:
+        mov     [rbx+GO.j1], ecx
+        add     eax, [r15+OP.m]
+        add     eax, 64
+        mov     [rbx+GO.j1+4], eax
+        mov     eax, [r15+OP.i]
+        mov     [rbx+GO.j1+8], eax
+        mov     eax, [r15+OP.j]
+        mov     [rbx+GO.j1+12], eax
+        xor     eax, eax
+        cmp     [r15+OP.p], rax
+        setne   al
+        mov     [rbx+GO.j1+16], eax
+        xor     eax, eax
+        cmp     [r15+OP.q], rax
+        setne   al
+        mov     [rbx+GO.j1+20], eax
+        mov     dword [rbx+GO.xk], FX_COLS
+        mov     esi, [r15+OP.to]
+        call    go_buf
+        mov     eax, SY_CHOICE
+        call    go_sym
+        mov     rdx, [r15+OP.p]
+        mov     esi, [r15+OP.n]
+        call    go_floats
+        NUM     [r15+OP.n]
+        NUM     [r15+OP.m]
+        STRIDE  [r15+OP.to]
+        NUM     [r15+OP.f]
+        call    choice_floats
+        call    go_num
+.ret:
+        RESTORE rbx, r12
+        ret
+.bad:
+        mov     dword [go_bad], 1
+        jmp     .ret
+
+choice_floats:                          ; -> eax = where the weights begin, behind the choice
+        mov     eax, [n_batch]
+        imul    eax, [moe_used]
+        ret
+
+; Parts of a column: m times n floats, from every i floats of b to every step floats of a
+g2_parts:
+        SAVE    rbx
+        mov     edi, EA_COPY
+        mov     r8d, 1
+        call    g2_each
+        call    go_last
+        mov     eax, [r15+OP.i]
+        mov     [rbx+GO.push+3*8+3*4], eax
+        RESTORE rbx
+        ret
+
+; Every head has a matrix
+g2_heads_matrix:
+        SAVE    rbx
+        mov     rdi, [r15+OP.p]
+        mov     esi, [r15+OP.from]
+        mov     edx, [r15+OP.to]
+        call    g2_matrix
+        cmp     dword [go_bad], 0
+        jne     .ret
+        call    go_last
+        mov     eax, 2
+        mov     [rbx+GO.j1+20], eax
+        mov     [rbx+GO.j2+20], eax
+        mov     eax, [r15+OP.m]
+        mov     [rbx+GO.z], eax
+        lea     rdx, [rbx+GO.push+4*8]
+        mov     rcx, [r15+OP.p]
+        mov     eax, [rdx+4]
+        imul    eax, [rcx+TN.ne1]
+        mov     [rdx+6*4], eax
+        mov     eax, [r15+OP.step]
+        mov     [rdx+8*4], eax
+        mov     eax, [r15+OP.i]
+        mov     [rdx+7*4], eax
+        test    eax, 3                  ; (then they are not at multiples of 16 bytes)
+        jz      .ret
+        mov     dword [rbx+GO.j1+24], 4
+        mov     dword [rbx+GO.j2+24], 4
+.ret:
+        RESTORE rbx
+        ret
+
+g2_grow:
+        SAVE    rbx
+        lea     rsi, [sh_grow]
+        xor     edi, edi
+        call    go_new
+        mov     dword [rbx+GO.j1], 64
+        mov     dword [rbx+GO.div], 64
+        xor     eax, eax
+        cmp     [rc_temp_pow], eax
+        setne   al
+        mov     [rbx+GO.j1+8], eax
+        mov     eax, [r15+OP.n]
+        mov     [rbx+GO.x], eax
+        mov     dword [rbx+GO.yk], FX_COLS
+        mov     esi, [r15+OP.to]
+        call    go_buf
+        mov     eax, SY_BATCH
+        call    go_sym
+        NUM     [r15+OP.n]
+        STRIDE  [r15+OP.to]
+        NUM     [rc_temp_first]
+        NUM     [rc_temp_len]
+        NUM     [rc_temp_scale]
+        FIX     FX_FIRST
+        RESTORE rbx
+        ret
+
+; ---- layers with a memory
+
+go_state:                               ; rdx = layer, esi = the byte in its memory
+        mov     eax, SY_STATE
+        jmp     go_sym
+
+g2_conv:
+        SAVE    rbx, r12, r13
+        mov     r12, [r15+OP.q]
+        mov     eax, [r15+OP.i]
+        or      eax, [conv_ahead]
+        jnz     .bad
+        cmp     qword [r12+LY.source], 0
+        jne     .bad
+        mov     r13d, [r15+OP.n]
+        add     r13d, 15
+        and     r13d, -16
+        xor     edx, edx
+        call    .one
+        mov     dword [rbx+GO.yk], FX_COLS
+        mov     edx, 1
+        call    .one
+.ret:
+        RESTORE rbx, r12, r13
+        ret
+.bad:
+        mov     dword [go_bad], 1
+        jmp     .ret
+.one:
+        push    rdx
+        lea     rsi, [sh_conv]
+        xor     edi, edi
+        call    go_new
+        pop     rdx
+        mov     dword [rbx+GO.j1], 64
+        mov     dword [rbx+GO.div], 64
+        mov     [rbx+GO.j1+8], edx
+        mov     eax, [r15+OP.n]
+        mov     [rbx+GO.x], eax
+        mov     esi, [r15+OP.to]
+        call    go_buf
+        mov     esi, [r15+OP.from]
+        call    go_buf
+        mov     rdx, [r15+OP.p]
+        mov     esi, [r15+OP.m]
+        imul    esi, r13d
+        call    go_floats
+        mov     rdx, r12
+        mov     esi, [r15+OP.j]
+        call    go_state
+        NUM     [r15+OP.n]
+        NUM     [r15+OP.m]
+        NUM     [r15+OP.step]
+        STRIDE  [r15+OP.to]
+        STRIDE  [r15+OP.from]
+        NUM     r13d
+        FIX     FX_COLS
+        ret
+
+g2_delta:
+        SAVE    rbx, r12
+        mov     r12, [r15+OP.p]
+        mov     eax, [r15+OP.n]
+        cmp     eax, 1024
+        ja      .bad
+        test    eax, 15
+        jnz     .bad
+        cmp     qword [r12+LY.source], 0
+        jne     .bad
+        lea     rsi, [sh_delta]
+        xor     edi, edi
+        call    go_new
+        mov     ecx, 64                 ; rows that a group has: 16 KiB of memory are there everywhere
+.rows:
+        mov     eax, [r15+OP.n]
+        imul    eax, ecx
+        cmp     eax, 4096
+        jbe     .group
+        shr     ecx, 1
+        jmp     .rows
+.group:
+        mov     [rbx+GO.j1], ecx
+        mov     [rbx+GO.div], ecx
+        mov     [rbx+GO.j1+4], eax
+        mov     eax, [r15+OP.g]
+        mov     [rbx+GO.j1+8], eax
+        mov     eax, dword [r15+OP.q]
+        mov     [rbx+GO.j1+12], eax
+        mov     dword [rbx+GO.j1+24], 4
+        mov     eax, [r15+OP.n]
+        imul    eax, [r15+OP.m]
+        mov     [rbx+GO.x], eax
+        mov     esi, [r15+OP.from]
+        call    go_buf
+        mov     esi, [r15+OP.i]
+        call    go_buf
+        mov     esi, [r15+OP.j]
+        call    go_buf
+        mov     esi, [r15+OP.to]
+        call    go_buf
+        mov     rdx, r12
+        mov     esi, [r15+OP.f]
+        call    go_state
+        NUM     [r15+OP.n]
+        NUM     [r15+OP.m]
+        NUM     [r15+OP.step]
+        STRIDE  [r15+OP.from]
+        STRIDE  [r15+OP.i]
+        STRIDE  [r15+OP.to]
+        FIX     FX_COLS
+        STRIDE  [r15+OP.j]
+        mov     eax, [r15+OP.from]
+        call    ref_stride
+        or      eax, [r15+OP.from]
+        test    eax, 3
+        jnz     .ret
+        mov     dword [rbx+GO.j1+24], 16
+.ret:
+        RESTORE rbx, r12
+        ret
+.bad:
+        mov     dword [go_bad], 1
+        jmp     .ret
+
+g2_scan1:
+        mov     edx, 1
+        jmp     g2_scans
+g2_scan:
+        xor     edx, edx
+g2_scans:
+        SAVE    rbx, r12, r13
+        mov     r13d, edx
+        mov     r12, [r15+OP.p]
+        cmp     qword [r12+LY.source], 0
+        jne     .bad
+        lea     rsi, [sh_scan]
+        xor     edi, edi
+        call    go_new
+        mov     ecx, 64
+.rows:
+        mov     eax, [r15+OP.g]
+        imul    eax, ecx
+        cmp     eax, 4096
+        jbe     .group
+        shr     ecx, 1
+        jmp     .rows
+.group:
+        mov     [rbx+GO.j1], ecx
+        mov     [rbx+GO.div], ecx
+        mov     [rbx+GO.j1+4], eax
+        mov     [rbx+GO.j1+8], r13d
+        mov     ecx, 1                  ; heads
+        test    r13d, r13d
+        cmovz   ecx, [r15+OP.m]
+        imul    ecx, [r15+OP.n]
+        mov     [rbx+GO.x], ecx
+        mov     esi, [r15+OP.from]
+        call    go_buf
+        mov     esi, [r15+OP.i]
+        call    go_buf
+        mov     esi, [r15+OP.j]
+        call    go_buf
+        mov     esi, [r15+OP.to]
+        call    go_buf
+        mov     rdx, r12
+        xor     esi, esi
+        call    go_state
+        mov     rdx, [r15+OP.q]
+        mov     esi, [rbx+GO.x]
+        test    r13d, r13d
+        cmovz   esi, [r15+OP.m]
+        call    go_floats
+        xor     edx, edx
+        test    r13d, r13d
+        jz      .no_a
+        mov     edx, [r15+OP.m]
+        shl     rdx, 32
+        mov     eax, [r15+OP.f]
+        or      rdx, rax
+.no_a:
+        mov     esi, [r15+OP.n]
+        imul    esi, [r15+OP.g]
+        call    go_floats
+        NUM     [r15+OP.n]
+        mov     ecx, 1
+        test    r13d, r13d
+        cmovz   ecx, [r15+OP.m]
+        NUM     ecx
+        NUM     [r15+OP.step]
+        NUM     [r15+OP.g]
+        STRIDE  [r15+OP.from]
+        STRIDE  [r15+OP.i]
+        STRIDE  [r15+OP.j]
+        STRIDE  [r15+OP.to]
+        FIX     FX_COLS
+.ret:
+        RESTORE rbx, r12, r13
+        ret
+.bad:
+        mov     dword [go_bad], 1
+        jmp     .ret
+
+go_last:                                ; -> rbx = the GO that was written last
+        imul    ebx, [go_count], GO_size
+        add     rbx, [go_base]
+        sub     rbx, GO_size
+        ret
+
+; What the chosen experts make of a column
+g2_moe:
+        SAVE    rbx, rbp, r12, r13, r14
+        mov     r12, [r15+OP.p]
+        cmp     qword [r12+S_EXP_NORM+SL.w], 0
+        jne     .bad
+        mov     eax, [r15+OP.from]
+        mov     [g2_moe_in], eax
+        test    dword [r15+OP.j], MOE_FIRST << 16
+        jz      .weighed
+        lea     rsi, [sh_spread]        ; the weights first
+        xor     edi, edi
+        call    go_new
+        mov     dword [rbx+GO.j1], 64
+        mov     dword [rbx+GO.div], 64
+        mov     eax, [r15+OP.n]
+        mov     [rbx+GO.x], eax
+        mov     dword [rbx+GO.yk], FX_COLS
+        mov     eax, [r15+OP.m]
+        mov     [rbx+GO.z], eax
+        mov     esi, REF(B_MD, 0)
+        mov     [g2_moe_in], esi
+        call    go_buf
+        mov     esi, [r15+OP.from]
+        call    go_buf
+        mov     eax, SY_CHOICE
+        call    go_sym
+        NUM     [r15+OP.n]
+        NUM     [r15+OP.m]
+        STRIDE  REF(B_MD, 0)
+        mov     eax, REF(B_MD, 0)
+        call    .column
+        call    go_num
+        STRIDE  [r15+OP.from]
+        call    choice_floats
+        call    go_num
+.weighed:
+        mov     ebp, REF(B_MG, 0)
+        mov     r13d, [r15+OP.step]     ; floats inside
+        test    r13d, r13d
+        jnz     .inside
+        mov     rax, [r12+S_DOWN_EXPS+SL.w]
+        mov     r13d, [rax+TN.ne0]
+.inside:
+        lea     r14d, [r13+15]          ; where "up" begins
+        and     r14d, -16
+        add     r14d, ebp
+        ; the matrices that go in
+        lea     rdi, [r12+S_GU_EXPS]
+        cmp     qword [rdi+SL.w], 0
+        jne     .together
+        lea     rdi, [r12+S_GATE_EXPS]
+        cmp     qword [rdi+SL.w], 0
+        je      .plain
+        mov     edx, ebp
+        call    .in
+        lea     rdi, [r12+S_UP_EXPS]
+        mov     edx, r14d
+        call    .in
+        jmp     .gate
+.together:
+        mov     edx, ebp
+        call    .in
+.gate:
+        mov     edi, EA_GATE
+        mov     r8d, 1
+        jmp     .act
+.plain:
+        lea     rdi, [r12+S_UP_EXPS]
+        mov     edx, ebp
+        call    .in
+        mov     edi, EA_ACT
+        xor     r8d, r8d
+.act:
+        call    .activation
+        cmp     dword [go_bad], 0
+        jne     .ret
+        cmp     dword [r15+OP.step], 0
+        jne     .sum
+        ; the one that goes out
+        lea     rdi, [r12+S_DOWN_EXPS]
+        mov     esi, ebp
+        mov     edx, REF(B_MD, 0)
+        call    .matrix
+        mov     ebp, REF(B_MD, 0)
+        mov     r13d, [r15+OP.n]
+.sum:
+        lea     rsi, [sh_total]
+        xor     edi, edi
+        call    go_new
+        mov     dword [rbx+GO.j1], 64
+        mov     dword [rbx+GO.div], 64
+        mov     [rbx+GO.x], r13d
+        mov     eax, [r15+OP.j]
+        shr     eax, 16                 ; MOE_FIRST
+        mov     [rbx+GO.j1+8], eax
+        mov     dword [rbx+GO.yk], FX_COLS
+        mov     esi, [r15+OP.to]
+        call    go_buf
+        mov     esi, ebp
+        call    go_buf
+        mov     eax, SY_CHOICE
+        call    go_sym
+        NUM     r13d
+        NUM     [r15+OP.m]
+        STRIDE  ebp
+        mov     eax, ebp
+        call    .column
+        call    go_num
+        STRIDE  [r15+OP.to]
+        call    choice_floats
+        call    go_num
+.ret:
+        RESTORE rbx, rbp, r12, r13, r14
+        ret
+.bad:
+        mov     dword [go_bad], 1
+        jmp     .ret
+
+.column:                                ; eax = B_MG or B_MD -> eax = floats of all the experts of a column
+        call    ref_stride
+        imul    eax, [r15+OP.m]
+        ret
+
+.in:                                    ; rdi = slot, edx = where the results go
+        mov     esi, [g2_moe_in]
+.matrix:                                ; the same with esi = where the vectors are
+        SAVE    r12, r13, r14
+        mov     r12, rdi
+        mov     r13d, esi
+        mov     r14d, edx
+        mov     rdi, [rdi+SL.w]
+        test    rdi, rdi
+        jz      .matrix_bad
+        call    g2_matrix
+        cmp     dword [go_bad], 0
+        jne     .matrix_done
+        call    go_last
+        mov     eax, 1                  ; one column at a time
+        mov     [rbx+GO.j1+20], eax
+        mov     [rbx+GO.j2+20], eax
+        mov     [rbx+GO.j2+12], eax
+        mov     [rbx+GO.div+12], eax
+        mov     eax, [r15+OP.m]
+        mov     [rbx+GO.z], eax
+        mov     dword [rbx+3*GY_size+GO.sym+GY.kind], SY_CHOICE
+        lea     r8, [rbx+GO.push+4*8]
+        mov     [r8+9*4], eax
+        mov     rcx, [r12+SL.w]
+        mov     eax, [r8+4]             ; words of an expert
+        imul    eax, [rcx+TN.ne1]
+        mov     [r8+6*4], eax
+        mov     eax, r14d
+        push    r8
+        call    ref_stride
+        pop     r8
+        mov     [r8+8*4], eax
+        imul    eax, [r15+OP.m]
+        mov     [r8+3*4], eax
+        cmp     r13d, REF(B_MG, 0)
+        jb      .shared                 ; (all of them take the same vector)
+        mov     eax, r13d
+        push    r8
+        call    ref_stride
+        pop     r8
+        mov     [r8+7*4], eax
+        imul    eax, [r15+OP.m]
+        mov     [r8+2*4], eax
+.shared:
+        cmp     r14d, REF(B_MG, 0)      ; "up" does not wait for "gate"
+        jbe     .waits
+        cmp     r14d, REF(B_MD, 0)
+        je      .waits
+        cmp     qword [r12+S_GATE_EXPS-S_UP_EXPS+SL.s], 0
+        jne     .waits
+        cmp     qword [r12+S_GATE_EXPS-S_UP_EXPS+SL.b], 0
+        jne     .waits
+        mov     dword [rbx+GO.beside], 1
+.waits:
+        mov     rsi, [r12+SL.s]
+        test    rsi, rsi
+        jz      .no_scale
+        mov     edi, 1
+        call    .beside
+.no_scale:
+        mov     rsi, [r12+SL.b]
+        test    rsi, rsi
+        jz      .matrix_done
+        xor     edi, edi
+        call    .beside
+.matrix_done:
+        RESTORE r12, r13, r14
+        ret
+.matrix_bad:
+        mov     dword [go_bad], 1
+        jmp     .matrix_done
+
+.beside:                                ; edi = 1: factors, rsi = TN of the numbers, r12 = slot, r14d = results
+        push    r13
+        push    rdi
+        mov     r13, rsi
+        lea     rsi, [sh_beside]
+        xor     edi, edi
+        call    go_new
+        pop     rax
+        mov     dword [rbx+GO.j1], 64
+        mov     dword [rbx+GO.div], 64
+        mov     [rbx+GO.j1+8], eax
+        mov     ecx, [r13+TN.ne0]       ; numbers of an expert
+        test    eax, eax
+        jz      .rows
+        cmp     qword [r13+TN.ne1], 1
+        ja      .rows
+        mov     dword [rbx+GO.j1+12], 1
+        cmp     ecx, 1                  ; the same for all?
+        setne   cl
+        movzx   ecx, cl
+.rows:
+        push    rcx
+        mov     rax, [r12+SL.w]
+        mov     eax, [rax+TN.ne1]
+        mov     [rbx+GO.x], eax
+        mov     dword [rbx+GO.yk], FX_COLS
+        mov     eax, [r15+OP.m]
+        mov     [rbx+GO.z], eax
+        mov     esi, r14d
+        call    go_buf
+        mov     eax, SY_CHOICE
+        call    go_sym
+        mov     rdx, [r13+TN.data]
+        mov     esi, [r13+TN.ne0]
+        imul    esi, [r13+TN.ne1]
+        call    go_floats
+        NUM     [rbx+GO.x]
+        NUM     [r15+OP.m]
+        STRIDE  r14d
+        mov     eax, r14d
+        call    .column
+        call    go_num
+        pop     rax
+        call    go_num
+        NUM     0
+        pop     r13
+        ret
+
+.activation:                            ; edi = EA_ACT or EA_GATE, r8d as g2_each takes it: for r13d floats in ebp of each
+        sub     rsp, OP_size + 8        ; expert, as many "times" as a column asks
+        mov     rcx, rsp
+        push    r15
+        push    rdi
+        mov     r15, rcx
+        mov     rdi, rcx
+        xor     eax, eax
+        mov     ecx, OP_size / 8
+        rep     stosq
+        pop     rdi
+        mov     rcx, [rsp]
+        mov     rax, [rcx+OP.q]
+        mov     [r15+OP.q], rax
+        mov     eax, [rcx+OP.i]
+        mov     [r15+OP.i], eax
+        mov     eax, [rcx+OP.m]
+        mov     [r15+OP.m], eax
+        mov     [r15+OP.n], r13d
+        mov     [r15+OP.to], ebp
+        mov     [r15+OP.from], r14d
+        mov     eax, ebp
+        call    ref_stride
+        mov     [r15+OP.step], eax
+        call    g2_each
+        cmp     dword [go_bad], 0
+        jne     .activation_ret
+        call    go_last
+        mov     eax, [r15+OP.step]
+        imul    eax, [r15+OP.m]
+        mov     [rbx+GO.push+3*8+5*4], eax
+        mov     [rbx+GO.push+3*8+6*4], eax
+.activation_ret:
+        pop     r15
+        add     rsp, OP_size + 8
+        ret
+
 section .rdata
         align   4, db 0
-g2_acts:        dd act_silu_g, act_gelu_g, act_relu_g, act_relu2_g, 0, act_sigmoid_g
+g2_acts:        dd act_silu_g, act_gelu_g, act_relu_g, act_relu2_g, 0, act_sigmoid_g, act_oai_g, act_clamped_g, act_clamped_in_g
+                dd act_softplus_g, act_exp_g, 0, act_situ_g
 g2_table:                               ; an operation, and who finds the program for it
         dd      c_norm, g2_norm, b_mul, g2_mul, c_quant, g2_nothing, c_add, g2_add, c_addf, g2_addf
         dd      c_mul, g2_mulb, c_copy, g2_copy, c_scale, g2_scale, c_shift, g2_shift, c_mulp, g2_mulp
         dd      c_addp, g2_addp, c_divp, g2_divp, c_clamp, g2_clamp, c_softcap, g2_softcap, c_act, g2_act
         dd      c_gate, g2_gate, c_heads_mul, g2_heads_mul, c_heads, g2_heads, c_rope, g2_rope
         dd      c_query, g2_nothing, c_store, g2_store, b_attn, g2_attn, b_crop, g2_crop
+        dd      c_route, g2_route, b_moe, g2_moe, c_parts, g2_parts, b_heads_mul, g2_heads_matrix, c_temp, g2_grow
+        dd      b_conv, g2_conv, b_delta, g2_delta, b_scan, g2_scan, b_scan1, g2_scan1
         dd      0
 gpu_types:
         dd      T_F32, part_f32, 2, 0, 1, 4

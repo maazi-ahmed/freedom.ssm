@@ -104,6 +104,8 @@ option_table:
         OPT     OK_TEXT,  opt_ngl,         "-ngl", "--gpu-layers", "--n-gpu-layers"
         OPT     OK_TEXT,  opt_shares,      "-ts", "--tensor-split"
         OPT     OK_FLAG,  opt_gpu_check,   "--gpu-check"
+        OPT     OK_FLAG,  opt_gpu_list,    "--gpu-list"
+        OPT     OK_FLAG,  opt_gpu_apart,   "--gpu-apart"
         OPT     OK_FLAG,  opt_gpu_times,   "--gpu-times"
         OPT     OK_TEXT,  opt_dev,         "-dev", "--device"
         OPT     OK_TEXT,  opt_cpu,         "--cpu"

@@ -41,6 +41,11 @@ section CODE
 state_save:                             ; before every batch: a snapshot when many tokens follow, or did
         cmp     qword [state_all], 0
         je      .ret
+        cmp     dword [n_past], 0
+        jne     .goes_on
+        xor     ecx, ecx                ; nothing at all: the devices have to know
+        call    state_move
+.goes_on:
         xor     eax, eax
         cmp     dword [d_n], 1
         seta    al
@@ -59,6 +64,12 @@ state_save:                             ; before every batch: a snapshot when ma
         inc     ecx
         cmp     ecx, [snap_count]
         jb      .known
+        push    rax
+        push    rdx
+        mov     ecx, 1
+        call    state_move
+        pop     rdx
+        pop     rax
         mov     ecx, [snap_next]
         mov     [rdx+rcx*4], eax
         mov     rdi, [state_total]
@@ -122,6 +133,12 @@ state_rewind:                           ; eax = position -> eax = the nearest on
         mov     rcx, [state_total]
         shr     rcx, 3
         rep     movsq
+        push    rax
+        push    rax
+        xor     ecx, ecx
+        call    state_move
+        pop     rax
+        pop     rax
 .ret:
         ret
 

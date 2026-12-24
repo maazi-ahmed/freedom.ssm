@@ -255,9 +255,19 @@ keep_walk:
         jnz     .layer
         cmp     qword [state_total], 0
         je      .done
+        cmp     dword [kw_way], KW_SAVE
+        jne     .state_here
+        mov     ecx, 1
+        call    state_move
+.state_here:
         mov     rsi, [state_base]
         mov     rdx, [state_total]
         call    keep_part
+        cmp     dword [kw_way], KW_LOAD
+        jne     .state_there
+        xor     ecx, ecx
+        call    state_move
+.state_there:
         ; the snapshots, the oldest first
         xor     ebp, ebp
         mov     r12, [kw_image]

@@ -423,7 +423,10 @@ gpu_look:                               ; rdi = what Vulkan calls it: one more G
         cmp     dword [rbx+GD.direct], 0
         jne     .not_local
         mov     [rbx+GD.local], ecx
+        cmp     dword [opt_gpu_apart], 0
+        jne     .apart
         mov     dword [rbx+GD.direct], 1
+.apart:
 .not_local:
         mov     edx, eax
         and     edx, 6
@@ -779,6 +782,8 @@ gpu_fetch:                              ; rdi = GD, rsi = GM, rdx = from which b
         mov     rax, [rsi+GM.map]       ;   -> rax = where we can read them
         test    rax, rax
         jz      .copy
+        cmp     dword [rdi+GD.kind], 1  ; (through a bus that takes very long)
+        jne     .copy
         add     rax, rdx
         ret
 .copy:

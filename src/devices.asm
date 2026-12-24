@@ -14,6 +14,7 @@ struc DC                                ; the caches of a layer, for one text
   .keys         resq 1                  ;   and where in it
   .values       resq 1
   .device       resq 1                  ; GD
+  .state        resq 1                  ; what a recurrent layer remembers, where in the piece
 endstruc
 
 struc GR                                ; the columns of a text in the batch
@@ -103,6 +104,8 @@ gpu_choose:
         mov     [n_batch], eax
 .batch_said:
         call    gpu_translate
+        cmp     dword [opt_gpu_list], 0
+        jne     gpu_missing
         ; from the last layer backwards, as long as they can go
         mov     r14d, [hp_layers]
         lea     rax, [layer_ops]
@@ -166,6 +169,31 @@ gpu_choose:
 .done:
         RESTORE rbx, rbp, r12, r13, r14, r15
         ret
+
+gpu_missing:                            ; --gpu-list: operations that no program does, and that is all
+        SAVE    rbx, r12
+        mov     rbx, [op_first]
+        mov     r12, [plan_base]
+.op:
+        cmp     r12, [plan_end]
+        jae     .done
+        cmp     dword [rbx+4], 0
+        jge     .next
+        PRINT   "no program for operation "
+        mov     rdi, [r12+OP.fn]
+        lea     rax, [image_base]
+        sub     rdi, rax
+        call    out_hex
+        PRINT   10
+.next:
+        add     rbx, 8
+        add     r12, OP_size
+        jmp     .op
+.done:
+        xor     edi, edi
+        call    out_flush
+        xor     edi, edi
+        jmp     plat_exit
 
 gpu_clear:                              ; no layer is on a device
         lea     rdx, [layers]
@@ -424,6 +452,8 @@ gpu_cache_size:                         ; r12 = layer -> rax = bytes of its cach
         xor     eax, eax
         cmp     qword [r12+LY.source], 0
         jne     .ret
+        cmp     [r12+LY.caches], eax
+        je      .state
         call    layer_ring
         mov     ecx, [r12+LY.kv_heads]
         imul    rcx, rax
@@ -436,6 +466,11 @@ gpu_cache_size:                         ; r12 = layer -> rax = bytes of its cach
         add     rax, rdx
         add     rax, 255
         and     rax, -256
+.state:
+        mov     rdx, [r12+LY.state_bytes]
+        add     rdx, 255
+        and     rdx, -256
+        add     rax, rdx
 .ret:
         ret
 
@@ -1015,6 +1050,18 @@ gpu_buffers:                            ; r12 = GD, r13 = GH: buffers, and what 
         call    gpu_alloc
         test    eax, eax
         jz      gpu_piece.no
+        mov     esi, [n_batch]
+        imul    esi, [moe_used]
+        test    esi, esi
+        jz      .no_experts
+        shl     rsi, 3
+        mov     rdi, r12
+        mov     edx, GPU_OWN
+        lea     rcx, [r13+GH.choice]
+        call    gpu_alloc
+        test    eax, eax
+        jz      gpu_piece.no
+.no_experts:
         RESTORE rbx, rbp, r14, r15
         ret
 
@@ -1280,6 +1327,8 @@ gpu_settle:
         lea     rbx, [r15+rax+GO.sym]
         mov     eax, [rbx+GY.kind]
         mov     rsi, [rbx+GY.what]
+        cmp     eax, SY_CHOICE
+        je      .choice
         cmp     eax, SY_KEYS            ; is it different for every text?
         jb      .same
         mov     dword [r15+GO.own], 1
@@ -1311,6 +1360,9 @@ gpu_settle:
         jmp     .set
 .batch:
         mov     rax, [r13+GH.batch+GM.address]
+        jmp     .set
+.choice:
+        mov     rax, [r13+GH.choice+GM.address]
         jmp     .set
 .rope:
         mov     rax, [r13+GH.batch+GM.address]
@@ -1393,6 +1445,12 @@ gpu_region:                             ; edi = number of the text: caches for i
         jz      .placed
         imul    edx, r13d, DC_size
         mov     [rbx+rdx+DC.keys], r15
+        mov     rax, [r12+LY.state_bytes]       ; (it comes last)
+        add     rax, 255
+        and     rax, -256
+        neg     rax
+        add     rax, rcx
+        mov     [rbx+rdx+DC.state], rax
         push    rcx
         push    rdx
         call    layer_ring
@@ -1550,6 +1608,49 @@ keep_device:
         add     r13, rax
         dec     ebp
         jnz     .head
+        ret
+
+; What the recurrent layers of the text remember: ecx = 1: it comes from the devices to our memory, 0: it goes there
+state_move:
+        cmp     dword [gpu_layers], 0
+        je      .none
+        cmp     qword [state_total], 0
+        jne     .go
+.none:
+        ret
+.go:
+        SAVE    rbx, rbp, r12, r13
+        mov     ebp, ecx
+        mov     rax, [region_now]
+        test    rax, rax
+        jz      .first
+        call    gpu_text_n
+.first:
+        lea     rcx, [gpu_regions]
+        mov     r12, [rcx+rax*8]
+        test    r12, r12
+        jz      .ret
+        lea     rbx, [layers]
+        mov     r13d, [hp_layers]
+.layer:
+        cmp     dword [rbx+LY.dev], 0
+        je      .next
+        cmp     qword [rbx+LY.state_bytes], 0
+        je      .next
+        mov     rdi, [r12+DC.device]
+        mov     rsi, [r12+DC.piece]
+        mov     r9, [r12+DC.state]
+        mov     rdx, [rbx+LY.state_bytes]
+        mov     r8, [rbx+LY.state]
+        mov     ecx, ebp
+        call    gpu_move
+.next:
+        add     rbx, LY_size
+        add     r12, DC_size
+        dec     r13d
+        jnz     .layer
+.ret:
+        RESTORE rbx, rbp, r12, r13
         ret
 
 ; rdi = GD, rsi = GM, r9 = from which byte on, rdx = bytes, r8 = our memory, ecx = 1: from the device to it, 0: back
@@ -1721,8 +1822,11 @@ gpu_cut:
         add     rdx, OP_size
         cmp     r10d, [rbx+PZ.dev]
         je      .no_up
-        mov     dword [rbx+PZ.up], 1 << B_X
+        mov     r11, rbx                ; the first one of a run: all that these read goes over with it
+        xor     r9d, r9d
+        mov     dword [rbx+PZ.up], 0
 .no_up:
+        call    piece_touches
         mov     r10d, [rbx+PZ.dev]
         mov     eax, 1 << B_L
         cmp     rdx, [plan_end]
@@ -1738,9 +1842,118 @@ gpu_cut:
         mov     r10d, -1
         add     rdx, OP_size
         jmp     .piece
-.ret:
+.ret:                                   ; other buffers that were changed there and are read later on
+        xor     r8d, r8d
+.back:
+        sub     rdx, OP_size
+        cmp     rdx, [plan_base]
+        jb      .back_done
+        lea     rcx, [b_gpu]
+        cmp     [rdx+OP.fn], rcx
+        je      .back_piece
+        mov     ecx, [rdx+OP.to]
+        shr     ecx, 24
+        bts     r8d, ecx
+        mov     ecx, [rdx+OP.from]
+        shr     ecx, 24
+        bts     r8d, ecx
+        jmp     .back
+.back_piece:
+        mov     rbx, [rdx+OP.p]
+        mov     eax, [rbx+PZ.wrote]
+        and     eax, r8d
+        and     eax, (1 << B_MG) - 2
+        or      [rbx+PZ.down], eax
+        or      r8d, [rbx+PZ.up]
+        jmp     .back
+.back_done:
         RESTORE rbx, rbp, r12, r13, r14, r15
         ret
+
+; What the programs of the piece rbx read before they write it: to PZ.up of the first piece r11; r9d = buffers that have
+; been written since.  Changes rax, rcx, rsi, rdi
+piece_touches:
+        SAVE    rbx, rbp, r12, r13, r14
+        mov     ebp, [rbx+PZ.first]
+.go:
+        cmp     ebp, [rbx+PZ.last]
+        jae     .done
+        imul    r12, rbp, GO_size
+        add     r12, [go_base]
+        inc     ebp
+        cmp     qword [r12+GO.program], 0
+        je      .go
+        mov     r13d, -1                ; which address is only written to
+        mov     rax, [r12+GO.program]
+        lea     rsi, [go_writes]
+.look:
+        mov     ecx, [rsi]
+        test    ecx, ecx
+        jz      .known
+        lea     rdi, [image_base]
+        add     rcx, rdi
+        add     rsi, 8
+        cmp     rcx, rax
+        jne     .look
+        mov     r13d, [rsi-4]
+.known:
+        lea     rcx, [sh_each]
+        cmp     rax, rcx
+        jne     .marks
+        cmp     dword [r12+GO.j1+8], EA_COPY
+        je      .copy
+        cmp     dword [r12+GO.j1+8], EA_SPREAD
+        jne     .marks
+.copy:
+        xor     r13d, r13d
+.marks:
+        xor     r14d, r14d              ; all that it reads
+.read:
+        cmp     r14d, [r12+GO.addrs]
+        jae     .written
+        mov     eax, r14d
+        shl     eax, 4
+        lea     rsi, [r12+rax+GO.sym]
+        inc     r14d
+        cmp     dword [rsi+GY.kind], SY_BUF
+        jne     .read
+        mov     ecx, [rsi+GY.ref]
+        shr     ecx, 24
+        lea     eax, [r14-1]
+        cmp     eax, r13d
+        je      .read
+        bt      r9d, ecx
+        jc      .read
+        cmp     ecx, B_MG
+        jae     .read
+        mov     eax, [r11+PZ.up]
+        bts     eax, ecx
+        mov     [r11+PZ.up], eax
+        jmp     .read
+.written:
+        test    r13d, r13d
+        jns     .one
+        xor     r13d, r13d              ; (what others change is the first one)
+.one:
+        mov     eax, r13d
+        shl     eax, 4
+        lea     rsi, [r12+rax+GO.sym]
+        cmp     dword [rsi+GY.kind], SY_BUF
+        jne     .go
+        mov     ecx, [rsi+GY.ref]
+        shr     ecx, 24
+        bts     r9d, ecx
+        jmp     .go
+.done:
+        mov     [rbx+PZ.wrote], r9d
+        RESTORE rbx, rbp, r12, r13, r14
+        ret
+
+section .rdata
+        align   4, db 0
+go_writes:      dd      sh_mul, 2, sh_conv, 0, sh_delta, 3, sh_scan, 3, sh_norm, 0, sh_attn, 3, sh_total, 0, sh_spread, 0
+                dd      0
+section CODE
 
 ; ---- running a piece -------------------------------------------------------------------
 
@@ -2364,6 +2577,8 @@ piece_program:                          ; r12 = GO: for all columns, or for ever
         je      .cache
         cmp     eax, SY_VALUES
         je      .cache
+        cmp     eax, SY_STATE
+        je      .cache
 .address_next:
         inc     r8d
         jmp     .address
@@ -2406,6 +2621,11 @@ piece_program:                          ; r12 = GO: for all columns, or for ever
         mov     rcx, [rax+DC.keys]
         cmp     r10d, SY_KEYS
         cmovne  rcx, [rax+DC.values]
+        cmp     r10d, SY_STATE
+        jne     .cache_known
+        mov     ecx, [r9+GY.ref]
+        add     rcx, [rax+DC.state]
+.cache_known:
         mov     rax, [rax+DC.piece]
         add     rcx, [rax+GM.address]
         lea     rax, [gr_push]
@@ -2745,6 +2965,14 @@ gt_names:
         GTNAME  sh_store, "store"
         GTNAME  sh_attn, "attend"
         GTNAME  sh_pick, "pick"
+        GTNAME  sh_route, "route"
+        GTNAME  sh_beside, "beside"
+        GTNAME  sh_total, "total"
+        GTNAME  sh_spread, "spread"
+        GTNAME  sh_grow, "grow"
+        GTNAME  sh_conv, "conv"
+        GTNAME  sh_delta, "delta"
+        GTNAME  sh_scan, "scan"
         GTNAME  0, "?"
 section CODE
 
@@ -2764,6 +2992,16 @@ gpu_compare:
         lea     rdx, [c_query]          ; (is done elsewhere there)
         cmp     [r15+OP.fn], rdx
         je      .ret
+        mov     r8d, [r15+OP.n]
+        lea     rdx, [c_route]
+        cmp     [r15+OP.fn], rdx
+        cmove   ecx, r8d
+        lea     rdx, [b_moe]
+        cmp     [r15+OP.fn], rdx
+        cmove   ecx, r8d
+        lea     rdx, [b_conv]
+        cmp     [r15+OP.fn], rdx
+        cmove   ecx, r8d
         lea     rdx, [b_attn]
         cmp     [r15+OP.fn], rdx
         jne     .sized
@@ -2897,7 +3135,7 @@ gpu_close:
         mov     ebp, GPU_PIECES
         call    .free
         lea     rbx, [r13+GH.bufs]
-        mov     ebp, BUFS + 3
+        mov     ebp, BUFS + 4
         call    .free
         inc     r14d
         cmp     r14d, [gpu_used]
@@ -2917,6 +3155,7 @@ gpu_close:
 gpu_choose:
 gpu_ready:
 gpu_region:
+state_move:
 gpu_say:
 gpu_close:
 keep_device:
