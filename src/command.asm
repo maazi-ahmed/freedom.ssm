@@ -43,6 +43,7 @@ command:
         jne     .window
         mov     dword [opt_serve], 1
 .window:
+        call    draft_begin
         mov     rax, [opt_model]
         or      rax, [opt_hf]
         jnz     .model

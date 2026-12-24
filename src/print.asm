@@ -377,6 +377,7 @@ section .bss
         alignb  8
 mem_list        resq MEM_MAX
 mem_count       resd 1
+                resd 1
 section CODE
 
 mem_alloc:                              ; rdi = bytes -> rax = zeroed memory, until mem_release

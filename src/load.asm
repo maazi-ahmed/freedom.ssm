@@ -70,15 +70,18 @@ model_open:
         jnz     .read
         RESTORE rbx, rbp
         cmp     dword [pool_running], 0
-        jne     .ret
+        jne     .small
         inc     dword [pool_running]
-        jmp     pool_start
+        call    pool_start
+.small:
+        jmp     draft_open
 .ret:
         ret
 
 model_close:
         cmp     dword [model_open_now], 0
         je      .ret
+        call    draft_close
         mov     dword [model_open_now], 0
         call    gpu_close
         call    keep_clear

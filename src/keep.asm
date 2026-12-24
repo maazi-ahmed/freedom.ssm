@@ -491,6 +491,8 @@ keep_test:                              ; puts the text aside, reads another one
         je      .ret
         call    keep_can
         jz      .ret
+        cmp     dword [opt_keep_test], 1
+        ja      .guesses
         call    keep_size
         mov     r12, rax
         mov     rdi, rax
@@ -522,6 +524,26 @@ keep_test:                              ; puts the text aside, reads another one
 .ret:
         RESTORE rbx, r12
         ret
+.guesses:                               ; --guess-test: so many wrong tokens are read and forgotten again (draft.asm)
+        mov     r12d, [n_past]
+        mov     esi, [opt_keep_test]
+        cmp     esi, [n_batch]
+        cmova   esi, [n_batch]
+        mov     eax, [n_ctx]
+        sub     eax, r12d
+        cmp     esi, eax
+        cmova   esi, eax
+        test    esi, esi
+        jz      .ret
+        lea     rdi, [tokens+12]
+        xor     edx, edx
+        call    decode
+        mov     eax, [n_past]
+        mov     [spec_end], eax
+        mov     [n_past], r12d
+        mov     dword [spec_left], 1
+        call    spec_stop
+        jmp     .ret
 
 ; ---- the images in memory ------------------------------------------------
 
@@ -908,7 +930,10 @@ h_slots:                                ; GET /slots
         PUT     ',"n_ctx":'
         mov     edi, [n_ctx]
         call    put_int
-        PUT     ',"speculative":false,"is_processing":'
+        PUT     ',"speculative":'
+        mov     edi, [sp_kinds]
+        call    put_bool
+        PUT     ',"is_processing":'
         mov     edi, [r12+RG.busy]
         call    put_bool
         PUT     ',"waiting":'
