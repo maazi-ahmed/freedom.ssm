@@ -8,6 +8,7 @@
 
 GPU_MOST        equ 16
 GPU_PIPES       equ 512
+GPU_TICK        equ 424                 ; where it stands in the limits of a device
 GPU_LAPS        equ 64 << 20            ; bytes that go over at once
 
 %ifdef LINUX
@@ -44,6 +45,7 @@ struc GD                                ; a device
   .kind         resd 1                  ; 1 = shares the memory of the computer, 2 = has its own, 4 = is no graphics processor
   .vendor       resd 1
   .subgroup     resd 1
+  .tick         resd 1                  ; nanoseconds of a tick of its clock (a float)
   .usable       resd 1                  ; 0 = something is missing that our programs need
   .count        resd 1                  ; pipelines
   .uuid         resq 2
@@ -74,6 +76,7 @@ imp_vk%1        resq 1
         %1      CreateCommandPool, DestroyCommandPool, AllocateCommandBuffers, BeginCommandBuffer, EndCommandBuffer
         %1      CmdBindPipeline, CmdPushConstants, CmdDispatch, CmdCopyBuffer, CmdPipelineBarrier
         %1      CreateFence, DestroyFence, ResetFences, WaitForFences, QueueSubmit, DeviceWaitIdle, DestroyPipelineLayout
+        %1      CreateQueryPool, CmdResetQueryPool, CmdWriteTimestamp, GetQueryPoolResults
 %endmacro
         VKALL   VKNAMES
 vk_instance     resq 1
@@ -239,6 +242,8 @@ gpu_look:                               ; rdi = what Vulkan calls it: one more G
         mov     [rbx+GD.vendor], eax
         mov     eax, [rdx+16]
         mov     [rbx+GD.kind], eax
+        mov     eax, [rdx+296+GPU_TICK]
+        mov     [rbx+GD.tick], eax
         lea     rsi, [rdx+20]
         lea     rdi, [rbx+GD.name]
         mov     ecx, 255

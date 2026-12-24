@@ -91,6 +91,7 @@ section .bss
 opt_ngl         resq 1                  ; layers for graphics processors: a number, "auto" or "all"
 opt_dev         resq 1                  ; which ones
 opt_gpu_check   resd 1
+opt_gpu_times   resd 1
 
 section .mbss
         alignb  8
@@ -705,6 +706,16 @@ g2_matrix:
         mov     dword [rbx+GO.j2+12], 4
         mov     dword [rbx+GO.div+8], 4 * 64
         mov     dword [rbx+GO.div+12], 4
+        mov     eax, r13d                ; are the numbers of x at multiples of 16 bytes?
+        call    ref_stride
+        or      eax, r13d
+        mov     ecx, 4
+        test    eax, 3
+        jnz     .loose
+        mov     ecx, 16
+.loose:
+        mov     [rbx+GO.j1+24], ecx
+        mov     [rbx+GO.j2+24], ecx
         mov     eax, [r12+TN.ne1]
         mov     [rbx+GO.x], eax
         mov     dword [rbx+GO.yk], FX_COLS
@@ -1809,6 +1820,7 @@ gr_first        resd 1
 gr_cells        resd 1
 gr_last         resq 1                  ; the pipeline that is bound
 gr_down         resd 1
+gr_which        resd 1
 section CODE
 
 ; The operation of the plan: r15 = it, r12 = its place in the plan, r13 = where decode stops.  The pieces that
@@ -1879,6 +1891,7 @@ b_gpu:
         inc     dword [rbp+GH.turn]
         and     ecx, 3
         mov     [rsp+32], ecx
+        mov     [gt_cmd], ecx
         call    .write
         mov     ecx, [rsp+32]
         mov     eax, ecx
@@ -1900,7 +1913,12 @@ b_gpu:
         mov     [gr_first], eax
         mov     rdi, r14
         mov     rsi, [rbp+rcx*8+GH.cmds]
+        push    rcx
+        push    rcx
         call    gpu_submit
+        pop     rdi
+        pop     rcx
+        call    times_read
         call    .back
         add     rsp, 56
         RESTORE rbx, rbp, r14
@@ -2071,6 +2089,7 @@ b_gpu:
         mov     qword [gr_last], 0
         mov     rsi, r12
         call    gpu_begin
+        call    times_begin
         ; buffers that come over
         xor     r13d, r13d
         xor     r15d, r15d              ; where in the memory for it
@@ -2102,6 +2121,7 @@ b_gpu:
         imul    r15, r13, GO_size
         add     r15, [go_base]
         call    .one
+        call    times_mark
         inc     r13d
         jmp     .go
 .gone:
@@ -2190,6 +2210,7 @@ b_gpu:
         jb      .chosen
         inc     r10d
 .chosen:
+        mov     [gr_which], r10d
         push    r10
         mov     rax, [r15+r10*8+GO.pipe]
         cmp     rax, [gr_last]
@@ -2255,6 +2276,250 @@ b_gpu:
         cmp     eax, [r15+GO.ring]
         cmova   eax, [r15+GO.ring]
         ret
+
+; ---- --gpu-times: what each kind of program takes ------------------------------
+
+GPU_MARKS       equ 4096
+
+struc TK                                ; programs of a kind
+  .program      resq 1
+  .part         resq 1
+  .which        resd 1                  ; for few columns or for many
+  .rows         resd 1
+  .items        resd 1
+  .count        resd 1
+  .ticks        resq 1
+endstruc
+
+section .mbss
+        alignb  8
+gt_pool         resq 4                  ; for each of the commands: marks,
+gt_n            resd 4                  ;   how many,
+gt_cmd          resd 1                  ; which one is being written
+gt_kinds        resd 1
+gt_go           resq 4                  ;   and what stands before each: GO
+gt_which        resd 4 * GPU_MARKS
+gt_table        resb 256 * TK_size
+gt_ticks        resq GPU_MARKS
+section CODE
+
+times_begin:                            ; r12 = commands, r14 = GD
+        cmp     dword [opt_gpu_times], 0
+        je      .ret
+        SAVE    rbx
+        mov     ebx, [gt_cmd]
+        lea     rax, [gt_pool]
+        cmp     qword [rax+rbx*8], 0
+        jne     .there
+        mov     eax, 11
+        call    vk_new
+        mov     dword [rdx+20], 2
+        mov     dword [rdx+24], GPU_MARKS
+        lea     rcx, [gt_pool]
+        lea     rcx, [rcx+rbx*8]
+        VK      CreateQueryPool, qword [r14+GD.device], rdx, 0, rcx
+        call    gpu_check
+        mov     edi, 8 * GPU_MARKS
+        call    mem_alloc
+        lea     rcx, [gt_go]
+        mov     [rcx+rbx*8], rax
+.there:
+        lea     rax, [gt_n]
+        mov     dword [rax+rbx*4], 0
+        lea     rax, [gt_pool]
+        VK      CmdResetQueryPool, r12, qword [rax+rbx*8], 0, GPU_MARKS
+        push    r15
+        xor     r15d, r15d
+        call    times_mark
+        pop     r15
+        RESTORE rbx
+.ret:
+        ret
+
+times_mark:                             ; r12 = commands, r15 = GO that was written last
+        cmp     dword [opt_gpu_times], 0
+        je      .ret
+        SAVE    rbx, rbp
+        mov     ebx, [gt_cmd]
+        lea     rax, [gt_n]
+        mov     ebp, [rax+rbx*4]
+        cmp     ebp, GPU_MARKS
+        jae     .full
+        inc     dword [rax+rbx*4]
+        lea     rax, [gt_go]
+        mov     rax, [rax+rbx*8]
+        mov     [rax+rbp*8], r15
+        mov     ecx, ebx
+        imul    ecx, ecx, GPU_MARKS
+        add     ecx, ebp
+        lea     rax, [gt_which]
+        mov     edx, [gr_which]
+        mov     [rax+rcx*4], edx
+        lea     rax, [gt_pool]
+        VK      CmdWriteTimestamp, r12, 0x800, qword [rax+rbx*8], rbp
+.full:
+        RESTORE rbx, rbp
+.ret:
+        ret
+
+times_read:                             ; edi = which commands are done, r14 = GD
+        cmp     dword [opt_gpu_times], 0
+        je      .ret
+        SAVE    rbx, rbp, r12, r13, r15
+        mov     ebx, edi
+        lea     rax, [gt_n]
+        mov     r12d, [rax+rbx*4]
+        lea     rax, [gt_pool]
+        lea     rdx, [gt_ticks]
+        VK      GetQueryPoolResults, qword [r14+GD.device], qword [rax+rbx*8], 0, r12, 8*GPU_MARKS, rdx, 8, 3
+        call    gpu_check
+        mov     ebp, 1
+.next:
+        cmp     ebp, r12d
+        jae     .done
+        lea     rax, [gt_go]
+        mov     rax, [rax+rbx*8]
+        mov     r15, [rax+rbp*8]
+        lea     rax, [gt_ticks]
+        mov     r13, [rax+rbp*8]
+        sub     r13, [rax+rbp*8-8]
+        ; what kind is it?
+        mov     ecx, ebx
+        imul    ecx, ecx, GPU_MARKS
+        add     ecx, ebp
+        lea     rax, [gt_which]
+        mov     r8d, [rax+rcx*4]
+        mov     eax, [r15+GO.addrs]
+        lea     rax, [r15+rax*8+GO.push]
+        mov     r9d, [rax]              ; rows
+        mov     r10d, [rax+16]          ; items
+        mov     rsi, [r15+GO.program]
+        mov     rdi, [r15+GO.part]
+        lea     rdx, [gt_table]
+        xor     ecx, ecx
+.look:
+        cmp     ecx, [gt_kinds]
+        jae     .new
+        cmp     [rdx+TK.program], rsi
+        jne     .other
+        cmp     [rdx+TK.part], rdi
+        jne     .other
+        cmp     [rdx+TK.which], r8d
+        jne     .other
+        cmp     [rdx+TK.rows], r9d
+        jne     .other
+        cmp     [rdx+TK.items], r10d
+        je      .found
+.other:
+        add     rdx, TK_size
+        inc     ecx
+        jmp     .look
+.new:
+        cmp     ecx, 256
+        jae     .skip
+        inc     dword [gt_kinds]
+        mov     [rdx+TK.program], rsi
+        mov     [rdx+TK.part], rdi
+        mov     [rdx+TK.which], r8d
+        mov     [rdx+TK.rows], r9d
+        mov     [rdx+TK.items], r10d
+.found:
+        inc     dword [rdx+TK.count]
+        add     [rdx+TK.ticks], r13
+.skip:
+        inc     ebp
+        jmp     .next
+.done:
+        RESTORE rbx, rbp, r12, r13, r15
+.ret:
+        ret
+
+times_show:                             ; at the end
+        cmp     dword [opt_gpu_times], 0
+        je      .ret
+        SAVE    rbx, rbp, r12
+        lea     rbx, [gt_table]
+        mov     ebp, [gt_kinds]
+        lea     r12, [gpus]
+        mov     eax, [gpu_use]
+        imul    rax, rax, GD_size
+        add     r12, rax
+.next:
+        test    ebp, ebp
+        jz      .done
+        lea     rcx, [gt_names]
+.name:
+        mov     eax, [rcx]
+        lea     rdi, [rcx+4]
+        add     rcx, 12
+        test    eax, eax
+        jz      .named
+        lea     rdx, [image_base]
+        add     rax, rdx
+        cmp     rax, [rbx+TK.program]
+        jne     .name
+.named:
+        call    out_z
+        PRINT   " part "
+        mov     edi, [rbx+TK.part]
+        lea     rcx, [image_base]
+        test    edi, edi
+        jz      .no_part
+        sub     edi, ecx
+.no_part:
+        call    out_dec
+        mov     edi, [rbx+TK.which]
+        test    edi, edi
+        jz      .few
+        PRINT   " many"
+.few:
+        PRINT   ", "
+        mov     edi, [rbx+TK.rows]
+        call    out_dec
+        PRINT   " x "
+        mov     edi, [rbx+TK.items]
+        call    out_dec
+        PRINT   ": "
+        mov     edi, [rbx+TK.count]
+        call    out_dec
+        PRINT   " times, ms: "
+        cvtsi2ss xmm0, qword [rbx+TK.ticks]
+        mulss   xmm0, [r12+GD.tick]
+        divss   xmm0, [gt_million]
+        mov     edi, 2
+        call    out_f32
+        PRINT   10
+        add     rbx, TK_size
+        dec     ebp
+        jmp     .next
+.done:
+        lea     rdi, [gt_table]
+        mov     ecx, 256 * TK_size / 8
+        xor     eax, eax
+        rep     stosq
+        mov     [gt_kinds], eax
+        RESTORE rbx, rbp, r12
+.ret:
+        ret
+
+section .rdata
+        align   4, db 0
+gt_million:     dd 1000000.0
+%macro GTNAME 2
+        dd      %1
+%%at:   db      %2
+        times 8-($-%%at) db 0
+%endmacro
+gt_names:
+        GTNAME  sh_mul, "matrix"
+        GTNAME  sh_each, "each"
+        GTNAME  sh_norm, "norm"
+        GTNAME  sh_rope, "rope"
+        GTNAME  sh_store, "store"
+        GTNAME  sh_attn, "attend"
+        GTNAME  sh_pick, "pick"
+        GTNAME  0, "?"
+section CODE
 
 ; --gpu-check: is what the operation r15 left there (it is in GH.down of rbp) the same as here?
 gpu_compare:
@@ -2423,5 +2688,6 @@ gpu_close:
 gpu_choose:
 gpu_ready:
 gpu_close:
+times_show:
         ret
 %endif

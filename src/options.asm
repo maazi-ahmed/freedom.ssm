@@ -99,6 +99,7 @@ option_table:
         OPT     OK_TEXT,  opt_kv,          "--kv"
         OPT     OK_TEXT,  opt_ngl,         "-ngl", "--gpu-layers", "--n-gpu-layers"
         OPT     OK_FLAG,  opt_gpu_check,   "--gpu-check"
+        OPT     OK_FLAG,  opt_gpu_times,   "--gpu-times"
         OPT     OK_TEXT,  opt_dev,         "-dev", "--device"
         OPT     OK_TEXT,  opt_cpu,         "--cpu"
         ; the choice of words

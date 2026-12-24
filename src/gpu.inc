@@ -43,7 +43,7 @@ G_%1            equ GOPS
         GOP     LD, LDF, ST, SLD, SST, BARRIER, SGADD, SGMAX, SGMIN
         GOP     LOOP, BREAKIF, ENDLOOP, IF, ELSE, ENDIF
         GOP     JSET, JREP, JEND, JWHEN, JELSE, JFI, USE, RET
-        GOP     LDH, STH, MAD, LOADI
+        GOP     LDH, STH, MAD, LOADI, LD4, LDF4
 
 %macro gmov 2+
         dw      G_MOV, %1, %2
@@ -122,6 +122,12 @@ G_%1            equ GOPS
 %endmacro
 %macro gld 3+                           ; result, PTR(k), number of the word there
         dw      G_LD, %1, %2, %3
+%endmacro
+%macro gld4 4+                          ; four words at once, to a register and the three behind it: the last operand
+        dw      G_LD4, %1, %2, %3, %4   ;   says that the address is a multiple of so many bytes
+%endmacro
+%macro gldf4 4+                         ;   as floats
+        dw      G_LDF4, %1, %2, %3, %4
 %endmacro
 %macro gldf 3+                          ; the same as a float
         dw      G_LDF, %1, %2, %3

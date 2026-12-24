@@ -632,6 +632,7 @@ bench:
         call    log_on
         PRINT   "[per token read:    "
         call    bench_show
+        call    times_show
         xor     r12d, r12d
         xor     r13d, r13d              ; all together
 .write:
@@ -655,6 +656,7 @@ bench:
         call    log_on
         PRINT   "[per token written: "
         call    bench_show
+        call    times_show
         call    show_speed
         xor     edi, edi
         jmp     plat_exit

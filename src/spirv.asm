@@ -28,7 +28,7 @@ ID_%1           equ ID_AT
         ID      VOID, FVOID, U32, F32, BOOL, V3, V2F, WORDS, BLOCK, PBLOCK, PWORD, VU32, VF32, VBOOL
         ID      IV3, IU32, PUSH, PPUSH, PUSHP, PUSHU, SHARR, PSHARR, PSHF, GLSL
         ID      VPUSH, GID, LID, WID, SGID, SGN, SGIN, SHARED, MAIN, FIRST
-        ID      U16, HALVES, HBLOCK, PHBLOCK, PHALF
+        ID      U16, HALVES, HBLOCK, PHBLOCK, PHALF, V4U, V4F, PV4U, PV4F
 ID_FREE         equ ID_AT
 
 section .bss
@@ -258,6 +258,10 @@ jt_begin:
         T       30, ID_BLOCK, ID_WORDS
         T       32, ID_PBLOCK, 5349, ID_BLOCK
         T       32, ID_PWORD, 5349, ID_U32
+        T       23, ID_V4U, ID_U32, 4
+        T       23, ID_V4F, ID_F32, 4
+        T       32, ID_PV4U, 5349, ID_V4U
+        T       32, ID_PV4F, 5349, ID_V4F
         T       29, ID_HALVES, ID_U16
         T       30, ID_HBLOCK, ID_HALVES
         T       32, ID_PHBLOCK, 5349, ID_HBLOCK
@@ -878,6 +882,46 @@ jt_LDF:
         O       124, ID_F32, eax, r10d
         mov     edx, JT_F32
         jmp     jt_put
+jt_LD4:                                 ; the type of the numbers, of four, of a place with four
+        mov     esi, ID_U32
+        mov     r11d, ID_V4U
+        push    ID_PV4U
+        jmp     jt_four
+jt_LDF4:
+        mov     esi, ID_F32
+        mov     r11d, ID_V4F
+        push    ID_PV4F
+jt_four:
+        push    r11
+        push    rsi
+        call    jt_place
+        push    rax
+        call    jt_address
+        push    rax
+        call    jt_number
+        mov     r11d, eax               ; a multiple of that
+        pop     r9
+        pop     rdi                     ; first register
+        pop     rsi
+        pop     r8
+        pop     rcx
+        NEW     r10d
+        O       124, ecx, r10d, r9d
+        NEW     r9d
+        O       61, r8d, r9d, r10d, 2, r11d
+        xor     r10d, r10d
+.next:
+        NEW     eax
+        O       81, esi, eax, r9d, r10d
+        lea     edx, [rsi-ID_U32]
+        SAVE    rsi, r9, r10
+        call    jt_put
+        RESTORE rsi, r9, r10
+        add     rdi, 8
+        inc     r10d
+        cmp     r10d, 4
+        jb      .next
+        ret
 jt_ST:
         call    jt_address
         push    rax
@@ -1274,7 +1318,7 @@ jt_table:
         JT      0, LD, LDF, ST, SLD, SST, BARRIER, SGADD, SGMAX, SGMIN
         JT      0, LOOP, BREAKIF, ENDLOOP, IF, ELSE, ENDIF
         JT      0, JSET, JREP, JEND, JWHEN, JELSE, JFI, USE, RET
-        JT      0, LDH, STH, MAD, LOADI
+        JT      0, LDH, STH, MAD, LOADI, LD4, LDF4
 jt_words:                               ; how many operands each has
         db      0, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3
         db      3, 3, 3, 3, 3, 3, 3, 3, 2, 2, 2, 2, 2, 2, 2, 2
@@ -1283,7 +1327,7 @@ jt_words:                               ; how many operands each has
         db      3, 3, 3, 2, 2, 0, 2, 2, 2
         db      0, 1, 0, 1, 0, 0
         db      4, 2, 0, 3, 0, 0, 1, 0
-        db      3, 3, 4, 1
+        db      3, 3, 4, 1, 4, 4
   %if $-jt_words != GOPS
     %error jt_words has gaps
   %endif
