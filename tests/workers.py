@@ -120,6 +120,11 @@ def calculations():
         check('the worker took its own file', b'from the file here' in started[2].log, started[2].log)
         check('the weights were sent', b'from the main program' in started[0].log, started[0].log)
         together(MODEL, f'{a},{b}')
+        turned, err = scores(MODEL, '--rope-freq-scale', '0.5')
+        got, err = scores(MODEL, '--rope-freq-scale', '0.5', '--workers', a)
+        check('RoPE as the command line says, on the worker too', same(turned, got) and not same(alone, got), (different(turned, got), err))
+        code, out, err = run('-m', MODEL, '-p', 'w300', '-n', 2, '--workers', a, '--override-kv', 'llama.rope.freq_base=float:500')
+        check('--override-kv is refused', code == 1 and 'override-kv' in err, (code, err))
         # rubbish: the worker says no and waits for the next one
         r = random.Random(1)
         for data in (b'', b'GET / HTTP/1.1\r\n\r\n', r.randbytes(4096), struct.pack('<IIQ', 2, 0, 1 << 62),
@@ -153,9 +158,9 @@ def keys():
         w.stop()
 
 
-def ask(port, content):
+def ask(port, content, tokens=12):
     c = http.client.HTTPConnection('127.0.0.1', port, timeout=60)
-    body = {'messages': [{'role': 'user', 'content': content}], 'max_tokens': 12, 'temperature': 0}
+    body = {'messages': [{'role': 'user', 'content': content}], 'max_tokens': tokens, 'temperature': 0}
     try:
         c.request('POST', '/v1/chat/completions', json.dumps(body))
         r = c.getresponse()
@@ -206,13 +211,35 @@ def server():
             w.stop()
 
 
+def cache_orders():
+    """what the server does to its caches: the oldest tokens left out, and text that has moved"""
+    def answers(*more):
+        port = free_port()
+        s = Program(b'is ready', 'serve', MODEL, '--port', port, '--no-open', '-t', 1, '--kv', 'f32', *more)
+        try:
+            long = ask(port, 'w300 w301 w302', 150)
+            text = ' '.join(f'w{300 + i}' for i in range(30))
+            return [long, ask(port, text), ask(port, 'w700 ' + text)], s.log
+        finally:
+            s.stop()
+
+    w = Worker()
+    try:
+        for name, more in (('a full context is shifted', ['-c', 128, '--context-shift']), ('--cache-reuse', ['-c', 1024, '--cache-reuse', 4])):
+            alone, _ = answers(*(x for x in more if x not in ('--cache-reuse', 4)))
+            got, log = answers(*more, '--workers', w.address)
+            check(f'{name}, with a worker', got == alone and all(x[0] == 200 for x in got), (got, alone, log, w.log))
+    finally:
+        w.stop()
+
+
 # 104 is no multiple of 16: the program stores such matrices in its own way, and must send them as they are
 MODEL = WORK / 'model.gguf'
 MODEL.write_bytes(models.model(5, embd=104, ff=200, heads=4, layers=6))
 IDS = WORK / 'ids'
 IDS.write_text(' '.join(str(random.Random(i).randrange(264, models.WORDS)) for i in range(60)))
 try:
-    for part in (calculations, keys, server):
+    for part in (calculations, keys, server, cache_orders):
         part()
 finally:
     shutil.rmtree(WORK, ignore_errors=True)

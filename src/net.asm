@@ -90,6 +90,7 @@ struc SU                                ; SETUP; behind it for every part its si
   .size         resq 1
   .sum          resb 64
   .name         resb 256
+  .rope         resd 9                  ; what the command line says about RoPE (flags.asm, from rp_said on)
 endstruc
 
 struc RY                                ; READY
@@ -1320,6 +1321,8 @@ net_cut:
         jne     .whole
         cmp     dword [rc_diffuse], 0
         jne     .whole
+        cmp     dword [opt_kv_n], 0
+        jne     .overrides
         cmp     dword [lora_n], 0
         jne     .adapters
         cmp     dword [peers_n], 0
@@ -1403,6 +1406,8 @@ net_cut:
         DIE     "--workers works with models that write text: not with encoders, embedding or diffusion models"
 .adapters:
         DIE     "--workers cannot be used with adapters (--lora) yet"
+.overrides:
+        DIE     "--workers cannot be used with --override-kv yet"
 
 ; ---- what the workers are told ----------------------------------------------
 
@@ -1476,6 +1481,10 @@ net_load_peer:
         mov     [r15+SU.all], eax
         mov     eax, [opt_rough]
         mov     [r15+SU.rough], eax
+        lea     rsi, [rp_said]
+        lea     rdi, [r15+SU.rope]
+        mov     ecx, 9
+        rep     movsd
         mov     eax, [rbx+PR.first]
         mov     [r15+SU.first], eax
         mov     eax, [rbx+PR.last]
