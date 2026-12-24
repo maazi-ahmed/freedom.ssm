@@ -2520,17 +2520,17 @@ endstruc
 
 section .mbss
         alignb  8
-gt_pool         resq 4                  ; for each of the commands: marks,
-gt_n            resd 4                  ;   how many,
+gt_pool         resq 4*GPU_MOST                  ; for each of the commands: marks,
+gt_n            resd 4*GPU_MOST                  ;   how many,
 gt_cmd          resd 1                  ; which one is being written
 gt_kinds        resd 1
-gt_go           resq 4                  ;   and what stands before each: GO
-gt_which        resd 4 * GPU_MARKS
+gt_go           resq 4*GPU_MOST                  ;   and what stands before each: GO
+gt_which        resd 4*GPU_MOST * GPU_MARKS
 gt_table        resb 256 * TK_size
 gt_ticks        resq GPU_MARKS
 section CODE
 
-times_begin:                            ; r12 = commands, r14 = GD
+times_begin:                            ; r15 = commands, r14 = GD
         cmp     dword [opt_gpu_times], 0
         je      .ret
         SAVE    rbx
@@ -2554,16 +2554,16 @@ times_begin:                            ; r12 = commands, r14 = GD
         lea     rax, [gt_n]
         mov     dword [rax+rbx*4], 0
         lea     rax, [gt_pool]
-        VK      CmdResetQueryPool, r12, qword [rax+rbx*8], 0, GPU_MARKS
-        push    r15
-        xor     r15d, r15d
+        VK      CmdResetQueryPool, r15, qword [rax+rbx*8], 0, GPU_MARKS
+        push    r12
+        xor     r12d, r12d
         call    times_mark
-        pop     r15
+        pop     r12
         RESTORE rbx
 .ret:
         ret
 
-times_mark:                             ; r12 = commands, r15 = GO that was written last
+times_mark:                             ; r15 = commands, r12 = GO that was written last
         cmp     dword [opt_gpu_times], 0
         je      .ret
         SAVE    rbx, rbp
@@ -2575,7 +2575,7 @@ times_mark:                             ; r12 = commands, r15 = GO that was writ
         inc     dword [rax+rbx*4]
         lea     rax, [gt_go]
         mov     rax, [rax+rbx*8]
-        mov     [rax+rbp*8], r15
+        mov     [rax+rbp*8], r12
         mov     ecx, ebx
         imul    ecx, ecx, GPU_MARKS
         add     ecx, ebp
@@ -2583,17 +2583,17 @@ times_mark:                             ; r12 = commands, r15 = GO that was writ
         mov     edx, [gr_which]
         mov     [rax+rcx*4], edx
         lea     rax, [gt_pool]
-        VK      CmdWriteTimestamp, r12, 0x800, qword [rax+rbx*8], rbp
+        VK      CmdWriteTimestamp, r15, 0x800, qword [rax+rbx*8], rbp
 .full:
         RESTORE rbx, rbp
 .ret:
         ret
 
-times_read:                             ; edi = which commands are done, r14 = GD
+times_read:                             ; the commands gt_cmd are done, r14 = GD
         cmp     dword [opt_gpu_times], 0
         je      .ret
         SAVE    rbx, rbp, r12, r13, r15
-        mov     ebx, edi
+        mov     ebx, [gt_cmd]
         lea     rax, [gt_n]
         mov     r12d, [rax+rbx*4]
         lea     rax, [gt_pool]
