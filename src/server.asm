@@ -414,7 +414,14 @@ put_model:                              ; rdi = its name, rsi = its path, rdx = 
         PUT     ',"size":'
         mov     rdi, r14
         call    put_int
-        PUT     ',"architecture":{"input_modalities":["text"],"output_modalities":["text"]},"meta":'
+        PUT     ',"architecture":{"input_modalities":["text"'
+        cmp     r15d, ST_READY
+        jne     .text_only
+        cmp     qword [opt_mmproj], 0
+        je      .text_only
+        PUT     ',"image"'
+.text_only:
+        PUT     '],"output_modalities":["text"]},"meta":'
         cmp     r15d, ST_READY
         jne     .no_meta
         call    put_meta
@@ -542,6 +549,12 @@ h_models:                               ; GET /v1/models
         inc     r13d
         ret
 
+put_sees:                               ; true when the model takes pictures (--mmproj)
+        xor     edi, edi
+        cmp     qword [opt_mmproj], 0
+        setne   dil
+        jmp     put_bool
+
 h_state:                                ; GET /hub/state: all that the page shows about the program
         SAVE    r12, r13, r14
         SB_BEGIN
@@ -586,6 +599,8 @@ h_state:                                ; GET /hub/state: all that the page show
         PUT     ',"thinking":'
         mov     edi, [ct_think]
         call    put_bool
+        PUT     ',"vision":'
+        call    put_sees
         PUT     ',"system":'
         mov     edi, [ct_system]
         call    put_bool
@@ -686,8 +701,9 @@ h_props:                                ; GET /props
         PUT     ',"model_path":'
         lea     rdi, [cur_path]
         call    put_z_text
-        PUT     ',"modalities":{"vision":false,"video":false,"audio":false},"endpoint_slots":true,', \
-                '"endpoint_props":'
+        PUT     ',"modalities":{"vision":'
+        call    put_sees
+        PUT     ',"video":false,"audio":false},"endpoint_slots":true,"endpoint_props":'
         mov     edi, [opt_props]
         call    put_bool
         PUT     ',"endpoint_metrics":true,"chat_template":'

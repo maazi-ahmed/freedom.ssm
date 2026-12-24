@@ -446,6 +446,8 @@ def interface():
         check('props', p['default_generation_settings']['n_ctx'] == 512 and p['chat_template'] == models.TEMPLATE
               and p['bos_token'] == '<s>' and p['model_alias'] == 'the model', p)
         check('slots', s.get('/slots')[0]['is_processing'] is False)
+        check('no pictures without --mmproj', s.get('/props')['modalities']['vision'] is False and s.get('/hub/state')['model']['vision'] is False
+              and s.get('/v1/models')['data'][0]['architecture']['input_modalities'] == ['text'] and b'id="attach"' in s.ask('GET', '/')[2])
         check('unknown address', s.ask('GET', '/etc/passwd')[0] == 404)
         check('unknown method', s.ask('GET', '/v1/chat/completions')[0] == 405)
 
@@ -857,7 +859,7 @@ def apis():
         check('found texts', n and tokens('/v1/messages/count_tokens', messages=[{'role': 'user', 'content': found}]) == n, n)
 
         for body, words in (({}, "'messages' is required"), ({'messages': []}, "'messages' is missing"), ({'messages': [5]}, 'must be a list of objects'),
-                            ({'messages': [{'role': 'user', 'content': [{'type': 'image', 'source': {}}]}]}, 'reads only text'),
+                            ({'messages': [{'role': 'user', 'content': [{'type': 'image', 'source': {}}]}]}, 'a part with a picture needs'),
                             ({'messages': user, 'tools': mine, 'tool_choice': {'type': 'tool', 'name': 'x'}}, 'none of the tools'),
                             ({'messages': [{'role': 'user', 'content': 'w300 ' * 3000}]}, 'prompt is too long: ')):
             status, d = ask('/v1/messages', **body)
@@ -915,7 +917,7 @@ def apis():
               == chat(talk, tools=tools, tool_choice='none', **brief)['message']['content'])
         for body, words in (({}, "'input' is required"), ({'input': 5}, "'input' is required"), ({'input': [{'type': 'x'}]}, 'cannot use an item'),
                             ({'input': 'a', 'previous_response_id': 'resp_1'}, 'previous_response_id'), ({'input': 'a', 'tools': 5}, "'tools' must be"),
-                            ({'input': [{'role': 'user', 'content': [{'type': 'input_image', 'image_url': 'x'}]}]}, 'reads only text'),
+                            ({'input': [{'role': 'user', 'content': [{'type': 'input_image', 'image_url': 'x'}]}]}, 'reads no pictures'),
                             ({'input': [{'role': 'user', 'content': [{'type': 'input_file'}]}]}, 'input_file'), ({'input': 'a', 'text': 'b'}, "'text' must be"),
                             ({'input': 'a', 'text': {'format': {'type': 'xml'}}}, 'text.format.type'), ({'input': 'w300 ' * 3000}, 'more than the context')):
             status, d = ask('/v1/responses', **body)
