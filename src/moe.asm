@@ -34,7 +34,8 @@ heads_mats      resd 1                  ; matrices of one multiplication if ever
 section .text
 
 ; The scores a (n of them) become choices.  m = experts per token, p = numbers added
-; for the choice only, i = GATE_*, j = 1: the weights add up to 1 (2: tiny ones too), f = scale of them,
+; for the choice only (q = 1: before the scores become weights), i = GATE_*, j = 1: the weights add up
+; to 1 (2: tiny ones too), f = scale of them,
 ; g = groups of experts, step = how many of them stay
 c_route:
         AT      r12, to
@@ -44,6 +45,10 @@ c_route:
         mov     rbp, r13
         add     r13, [moe_sel]
         add     rbp, [moe_w]
+        cmp     qword [r15+OP.q], 0
+        je      .weigh
+        call    .decide
+.weigh:
         mov     eax, [r15+OP.i]
         cmp     eax, GATE_SOFTMAX
         jne     .not_softmax
@@ -71,19 +76,10 @@ c_route:
         dec     ecx
         jnz     .root
 .scored:
-        ; what decides: the scores and a bias
-        mov     rsi, [r15+OP.p]
-        xor     ecx, ecx
-.copy:
-        movss   xmm0, [r12+rcx*4]
-        test    rsi, rsi
-        jz      .no_bias
-        addss   xmm0, [rsi+rcx*4]
-.no_bias:
-        movss   [r14+rcx*4], xmm0
-        inc     ecx
-        cmp     ecx, [r15+OP.n]
-        jb      .copy
+        cmp     qword [r15+OP.q], 0
+        jne     .decided
+        call    .decide
+.decided:
         cmp     dword [r15+OP.g], 1
         jbe     .one_group
         call    route_groups
@@ -148,6 +144,20 @@ c_route:
 .tiny:
         addss   xmm0, [f_1e_20]
         jmp     .divide
+.decide:                                ; what decides: the numbers at r12 and a bias
+        mov     rsi, [r15+OP.p]
+        xor     ecx, ecx
+.copy:
+        movss   xmm0, [r12+rcx*4]
+        test    rsi, rsi
+        jz      .no_bias
+        addss   xmm0, [rsi+rcx*4]
+.no_bias:
+        movss   [r14+rcx*4], xmm0
+        inc     ecx
+        cmp     ecx, [r15+OP.n]
+        jb      .copy
+        ret
 
 ; Only the experts of the best groups may be chosen.  A group is as good as its two best experts
 ; together.  r14 = what decides, a float per expert
@@ -623,34 +633,33 @@ job_moe_sum:                            ; one chunk per column
         add     rsi, S_DOWN_EXPS
         mov     ecx, [r15+OP.n]
         call    moe_more
+        mov     rcx, [moe_exp]
+        mov     ecx, [rcx+rbx*4]        ; which expert it is
+        pop     rbx
         movss   xmm0, [f_one]
         mov     rax, [r15+OP.p]
         mov     rax, [rax+S_EXP_NORM+SL.w]
         test    rax, rax
         jz      .no_norm
-        ; times weights, and then all have the same length
-        mov     rdi, [rsp]
         mov     rsi, [rax+TN.data]
-        mov     ecx, [r15+OP.n]
-        call    [k_mulv]
-        mov     ecx, [r15+OP.n]
-        mov     rdi, [rsp]
-        lea     rdi, [rdi+rcx*4]
-        neg     ecx
-        and     ecx, 15
-        xor     eax, eax
-        rep     stosd
-        mov     rdi, [rsp]
-        mov     ecx, [r15+OP.n]
-        call    [k_sumsq]
-        cvtsi2ss xmm1, dword [r15+OP.n]
-        divss   xmm0, xmm1
-        addss   xmm0, [r15+OP.f]
-        sqrtss  xmm1, xmm0
-        movss   xmm0, [f_one]
-        divss   xmm0, xmm1
-.no_norm:
+        cmp     qword [rax+TN.ne1], 1
+        ja      .own_weights
+        call    .weights                ; times weights, and then all have the same length
+        call    .length
+        jmp     .no_norm
+.own_weights:                           ; every expert has weights of its own, and they come last
+        imul    rcx, [rax+TN.rowb]
+        add     rsi, rcx
+        push    rsi
+        call    .length
         pop     rsi
+        push    rax
+        movss   [rsp], xmm0
+        call    .weights
+        movss   xmm0, [rsp]
+        pop     rax
+.no_norm:
+        mov     rsi, rbx
         pop     rbx
         test    dword [r15+OP.j], MOE_FIRST << 16
         jnz     .weighted
@@ -666,6 +675,27 @@ job_moe_sum:                            ; one chunk per column
         jmp     .next
 .done:
         RESTORE rbx, rbp, r12, r13, r14, r15
+        ret
+.weights:                               ; the vector at rbx, times the numbers at rsi
+        mov     rdi, rbx
+        mov     ecx, [r15+OP.n]
+        jmp     [k_mulv]
+.length:                                ; -> xmm0 = the factor that makes its mean square 1
+        mov     ecx, [r15+OP.n]
+        lea     rdi, [rbx+rcx*4]
+        neg     ecx
+        and     ecx, 15
+        xor     eax, eax
+        rep     stosd
+        mov     rdi, rbx
+        mov     ecx, [r15+OP.n]
+        call    [k_sumsq]
+        cvtsi2ss xmm1, dword [r15+OP.n]
+        divss   xmm0, xmm1
+        addss   xmm0, [r15+OP.f]
+        sqrtss  xmm1, xmm0
+        movss   xmm0, [f_one]
+        divss   xmm0, xmm1
         ret
 .floats:                                ; -> ecx = floats of the result
         mov     ecx, [r15+OP.step]

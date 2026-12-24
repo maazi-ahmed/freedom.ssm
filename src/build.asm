@@ -427,6 +427,17 @@ e_add:                                  ; esi = a, edx = b, ecx = n:  a += b
         xor     r9d, r9d
         jmp     col_op
 
+e_addf:                                 ; the same with a factor in xmm0:  a += b * f
+        sub     rsp, 8
+        movss   [rsp], xmm0
+        lea     rdi, [c_addf]
+        xor     r8d, r8d
+        xor     r9d, r9d
+        call    col_op
+        pop     rcx
+        mov     [rax+OP.f], ecx
+        ret
+
 e_scale:                                ; esi = a, ecx = n, xmm0 = factor
         ucomiss xmm0, [f_one]
         je      .ret
@@ -457,6 +468,33 @@ e_vector:                               ; rdi = c_mulp or c_addp, esi = a, rdx =
         call    vec_data
         mov     [r12+OP.p], rax
         RESTORE rbx, r12, r13
+        ret
+
+; esi = a, ecx = n:  a *= the weights in the slot rdi, n of them or one for all
+e_weights:
+        mov     rdx, [rdi+SL.w]
+        test    rdx, rdx
+        jz      slot_missing
+        cmp     qword [rdx+TN.ne0], 1
+        je      .one
+        lea     rdi, [c_mulp]
+        jmp     e_vector
+.one:
+        push    rsi
+        push    rcx
+        call    slot_number
+        pop     rcx
+        pop     rsi
+        jmp     e_scale
+
+slot_number:                            ; rdi = slot -> xmm0 = the only number of its tensor
+        mov     rax, [rdi+SL.w]
+        test    rax, rax
+        jz      slot_missing
+        mov     rdi, rax
+        mov     esi, 1
+        call    vec_data
+        movss   xmm0, [rax]
         ret
 
 e_act:                                  ; esi = a, ecx = n, edi = activation
@@ -825,6 +863,7 @@ at_kp           resd 1                  ;   and where keys
 at_vp           resd 1                  ;   and values begin, with heads rounded up
 at_qraw         resd 1                  ; floats that the matrix of the queries gives
 at_gate         resd 1                  ; floats of the gate in B_E, 0 = there is none
+at_vin          resd 1                  ; what the values are made from, 0 = the same input
 at_rel          resd 1                  ; what queries say about distances, then their sinks; 0 = nothing
 moe_n           resd 1                  ; floats that the experts get and give
 moe_out         resd 1
@@ -998,19 +1037,25 @@ head_norms:                             ; every query and key by itself; those w
         lea     rdi, [r15+S_Q_NORM]
         jmp     e_norm
 .no_q:
+        test    dword [rc_flags], F_BAREQ
+        jnz     .bare_q
         test    dword [rc_flags], F_BAREQK
         jz      .ret
         cmp     qword [r15+LY.rope], 0
         je      .ret
+.bare_q:
         QHEADS
         mov     edx, esi
         xor     edi, edi
         jmp     e_norm
 .no_k:
+        test    dword [rc_flags], F_BAREK
+        jnz     .bare_k
         test    dword [rc_flags], F_BAREQK
         jz      .ret
         cmp     qword [r15+LY.rope], 0
         je      .ret
+.bare_k:
         KHEADS
         mov     edx, esi
         xor     edi, edi
@@ -1186,12 +1231,26 @@ attn_std:
         call    values_in
         jmp     .multiply
 .one_matrix:
+        cmp     dword [at_vin], 0
+        jne     .multiply
         GSLOT   S_V, ebx, [at_vw]
 .multiply:
+        cmp     qword [rc_more], 0
+        je      .no_more
+        call    [rc_more]
+.no_more:
         call    attn_gate_in
         call    blocks_in
         call    g_run
         call    values_routed
+        mov     esi, [at_vin]
+        test    esi, esi
+        jz      .same_input
+        mov     edx, [hp_embd]
+        call    g_begin
+        GSLOT   S_V, ebx, [at_vw]
+        call    g_run
+.same_input:
         mov     rax, [r15+S_QKV+SL.w]
         or      rax, [r15+S_V+SL.w]
         or      rax, [r15+S_V_EXPS+SL.w]
@@ -1237,6 +1296,10 @@ attn_std:
         NORM    S_K_NORM, ebx, ebx, [at_kw]
 .not_whole:
         call    attn_spread
+        cmp     qword [rc_values], 0
+        je      .same_values
+        call    [rc_values]
+.same_values:
         test    dword [rc_flags], F_QKWHOLE | F_QKAFTER
         jnz     .no_norms
         call    head_norms
@@ -1247,6 +1310,9 @@ attn_std:
         call    head_norms
 .ready:
         call    attn_core
+        cmp     qword [rc_heads], 0
+        je      attn_finish
+        call    [rc_heads]
         jmp     attn_finish
 
 ; In some models experts make the values, and a router chooses some of them for every token
@@ -1341,8 +1407,85 @@ attn_gate_in:
         mov     rax, [r15+S_ATTN_GATE+SL.w]
         mov     edx, [rax+TN.ne1]
         mov     [at_gate], edx
-        GSLOT   S_ATTN_GATE, REF(B_E, 0), edx
+        mov     rcx, [r15+S_ATTN_GATE+SL.b]
+        test    rcx, rcx
+        jz      .no_bias
+        cmp     [rcx+TN.ne0], rdx
+        je      .no_bias
+        lea     rdi, [r15+S_ATTN_GATE+SL.b]     ; a number for all gates of a head
+        mov     esi, [r15+LY.heads]
+        mov     edx, [r15+LY.hv]
+        call    heads_spread
+.no_bias:
+        GSLOT   S_ATTN_GATE, REF(B_E, 0), [at_gate]
 .ret:
+        ret
+
+; rdi -> a tensor with a number for every head, esi = heads, edx = floats of a head.  Another one takes its place,
+; that has the number of a head for each of its floats
+heads_spread:
+        SAVE    rbx, rbp, r12, r13
+        mov     rbp, rdi
+        mov     r12d, esi
+        mov     r13d, edx
+        mov     rdi, [rbp]
+        call    heads_numbers
+        push    rax
+        mov     edi, TN_size
+        call    mem_alloc
+        pop     rcx
+        mov     rdx, [rbp]
+        mov     [rbp], rax
+        mov     [rax+TN.data], rcx
+        mov     rcx, [rdx+TN.name]
+        mov     [rax+TN.name], rcx
+        mov     ecx, [rdx+TN.nlen]
+        mov     [rax+TN.nlen], ecx
+        imul    r12d, r13d
+        mov     [rax+TN.ne0], r12
+        shl     r12, 2
+        mov     [rax+TN.rowb], r12
+        mov     [rax+TN.bytes], r12
+        mov     dword [rax+TN.type], T_F32
+        mov     dword [rax+TN.class], CL_F
+        mov     dword [rax+TN.blkb], 4
+        mov     ecx, 1
+        mov     [rax+TN.blkn], ecx
+        mov     [rax+TN.ne1], rcx
+        mov     [rax+TN.ne2], rcx
+        mov     [rax+TN.ne3], rcx
+        RESTORE rbx, rbp, r12, r13
+        ret
+
+; rdi = TN with a number for every head, esi = heads, edx = floats of a head -> rax = each of them so many times
+heads_numbers:
+        SAVE    rbx, r12, r13, r14
+        mov     r12d, esi
+        mov     r13d, edx
+        mov     rcx, [rdi+TN.ne0]       ; {1, heads} or {heads}
+        mov     rsi, rcx
+        imul    rcx, [rdi+TN.ne1]
+        cmp     rcx, r12
+        jne     tn_check.size
+        call    vec_data
+        mov     rbx, rax
+        mov     edi, r12d
+        imul    edi, r13d
+        add     edi, 16
+        shl     rdi, 2
+        call    mem_alloc
+        mov     r14, rax
+        mov     rdi, rax
+        xor     edx, edx
+.head:
+        mov     eax, [rbx+rdx*4]
+        mov     ecx, r13d
+        rep     stosd
+        inc     edx
+        cmp     edx, r12d
+        jb      .head
+        mov     rax, r14
+        RESTORE rbx, r12, r13, r14
         ret
 
 attn_finish:                            ; (goes on from attn_std)
@@ -1493,6 +1636,112 @@ ffn_dense:
 .odd:
         DIE     "the width of the feed forward layers of this model is not supported"
 
+; The operation of the experts in the layer r15.  ebx = the vector they get, r13d = where the result goes,
+; ebp = how many of them a token asks, [moe_n] = floats
+moe_op:
+        SAVE    rbx, r12
+        lea     rdi, [b_moe]
+        call    wait_op
+        push    rax
+        mov     [rax+OP.to], r13d
+        mov     [rax+OP.from], ebx
+        mov     ecx, [moe_n]
+        mov     [rax+OP.n], ecx
+        mov     [rax+OP.m], ebp
+        mov     [rax+OP.p], r15
+        mov     ecx, [rc_moe_act]
+        lea     rdx, [rc_limit_exp]
+        call    e_limits
+        mov     esi, r13d
+        mov     ecx, [moe_n]
+        call    buf_use
+        lea     rdi, [r15+S_DOWN_EXPS]
+        mov     r12, [rdi+SL.w]
+        test    r12, r12
+        jz      slot_missing
+        mov     esi, [r12+TN.ne0]
+        mov     edx, [moe_n]
+        mov     rdi, r12
+        call    tn_check
+        mov     eax, [r12+TN.turned]
+        and     eax, TURN_IN
+        shl     eax, 2                  ; TURN_DONE: job_moe_act does so
+        or      [r12+TN.turned], eax
+        mov     ecx, [r12+TN.ne0]
+        cmp     ecx, [wide_x]
+        jbe     .wide
+        mov     [wide_x], ecx
+.wide:
+        add     ecx, 15
+        and     ecx, -16
+        add     ecx, ecx
+        mov     esi, REF(B_MG, 0)
+        call    buf_use
+        mov     esi, REF(B_MD, 0)
+        mov     ecx, [moe_n]
+        call    buf_use
+        xor     ebx, ebx                ; kinds of what goes in
+        mov     edx, [r12+TN.ne0]
+        mov     rdi, [r15+S_GU_EXPS+SL.w]
+        test    rdi, rdi
+        jz      .apart
+        test    edx, 15
+        jnz     ffn_dense.odd
+        add     edx, edx
+        call    .matrix
+        jmp     .in_known
+.apart:
+        mov     rdi, [r15+S_GATE_EXPS+SL.w]
+        test    rdi, rdi
+        jz      .no_gate
+        call    .matrix
+.no_gate:
+        mov     rdi, [r15+S_UP_EXPS+SL.w]
+        test    rdi, rdi
+        jz      moe_std.bad
+        call    .matrix
+.in_known:
+        mov     ecx, [r12+TN.class]
+        bts     ebx, ecx
+        mov     eax, 1
+        shl     eax, cl
+        shl     eax, 8
+        or      eax, ebx
+        or      eax, [rc_moe_first]
+        pop     rcx
+        mov     [rcx+OP.j], eax
+        mov     eax, [rc_post_eps]
+        mov     [rcx+OP.f], eax
+        lea     rdi, [r15+S_GATE_EXPS]
+        call    moe_std.expert_more
+        lea     rdi, [r15+S_UP_EXPS]
+        call    moe_std.expert_more
+        lea     rdi, [r15+S_GU_EXPS]
+        call    moe_std.expert_more
+        lea     rdi, [r15+S_DOWN_EXPS]
+        call    moe_std.expert_more
+        mov     rdi, [r15+S_EXP_NORM+SL.w]
+        test    rdi, rdi
+        jz      .done
+        mov     esi, [moe_n]            ; the same weights for all, or a row for each
+        mov     edx, 1
+        cmp     [rdi+TN.ne1], rdx
+        cmova   rdx, [r12+TN.ne2]
+        call    tn_check
+        cmp     dword [rdi+TN.type], T_F32
+        jne     tn_check.type
+.done:
+        RESTORE rbx, r12
+        ret
+.matrix:                                ; rdi = TN, edx = rows; ebx collects the kinds
+        push    rdx
+        mov     esi, [moe_n]
+        call    tn_check
+        mov     ecx, [rdi+TN.class]
+        bts     ebx, ecx
+        pop     rdx
+        ret
+
 ; A mixture of experts, and the network that all tokens share.  [rc_router] = what the
 ; router looks at, 0 = the same input
 moe_std:
@@ -1565,96 +1814,7 @@ moe_std:
         jne     .vector_known
         mov     ebx, REF(B_H, 0)
 .vector_known:
-        lea     rdi, [b_moe]
-        call    wait_op
-        push    rax
-        mov     [rax+OP.to], r13d
-        mov     [rax+OP.from], ebx
-        mov     ecx, [moe_n]
-        mov     [rax+OP.n], ecx
-        mov     [rax+OP.m], ebp
-        mov     [rax+OP.p], r15
-        mov     ecx, [rc_moe_act]
-        lea     rdx, [rc_limit_exp]
-        call    e_limits
-        mov     esi, r13d
-        mov     ecx, [moe_n]
-        call    buf_use
-        ; the matrices of the experts
-        lea     rdi, [r15+S_DOWN_EXPS]
-        mov     r12, [rdi+SL.w]
-        test    r12, r12
-        jz      slot_missing
-        mov     esi, [r12+TN.ne0]
-        mov     edx, [moe_n]
-        mov     rdi, r12
-        call    tn_check
-        mov     eax, [r12+TN.turned]
-        and     eax, TURN_IN
-        shl     eax, 2                  ; TURN_DONE: job_moe_act does so
-        or      [r12+TN.turned], eax
-        mov     ecx, [r12+TN.ne0]
-        cmp     ecx, [wide_x]
-        jbe     .wide
-        mov     [wide_x], ecx
-.wide:
-        add     ecx, 15
-        and     ecx, -16
-        add     ecx, ecx
-        mov     esi, REF(B_MG, 0)
-        call    buf_use
-        mov     esi, REF(B_MD, 0)
-        mov     ecx, [moe_n]
-        call    buf_use
-        xor     ebx, ebx                ; kinds of what goes in
-        mov     edx, [r12+TN.ne0]
-        mov     rdi, [r15+S_GU_EXPS+SL.w]
-        test    rdi, rdi
-        jz      .apart
-        test    edx, 15
-        jnz     ffn_dense.odd
-        add     edx, edx
-        call    .expert_tensor
-        jmp     .in_known
-.apart:
-        mov     rdi, [r15+S_GATE_EXPS+SL.w]
-        test    rdi, rdi
-        jz      .no_gate
-        call    .expert_tensor
-.no_gate:
-        mov     rdi, [r15+S_UP_EXPS+SL.w]
-        test    rdi, rdi
-        jz      .bad
-        call    .expert_tensor
-.in_known:
-        mov     ecx, [r12+TN.class]
-        bts     ebx, ecx
-        mov     eax, 1
-        shl     eax, cl
-        shl     eax, 8
-        or      eax, ebx
-        or      eax, [rc_moe_first]
-        pop     rcx
-        mov     [rcx+OP.j], eax
-        mov     eax, [rc_post_eps]
-        mov     [rcx+OP.f], eax
-        lea     rdi, [r15+S_GATE_EXPS]
-        call    .expert_more
-        lea     rdi, [r15+S_UP_EXPS]
-        call    .expert_more
-        lea     rdi, [r15+S_GU_EXPS]
-        call    .expert_more
-        lea     rdi, [r15+S_DOWN_EXPS]
-        call    .expert_more
-        mov     rdi, [r15+S_EXP_NORM+SL.w]
-        test    rdi, rdi
-        jz      .no_out_norm
-        mov     esi, [moe_n]
-        xor     edx, edx
-        call    tn_check
-        cmp     dword [rdi+TN.type], T_F32
-        jne     tn_check.type
-.no_out_norm:
+        call    moe_op
         cmp     qword [r15+S_LAT_DOWN+SL.w], 0
         je      .full
         mov     esi, r13d
@@ -1694,6 +1854,9 @@ moe_std:
         call    g_begin
         GSLOT   S_DOWN_SH, REF(B_E, 0), [hp_embd]
         call    g_run
+        HAS     S_SH_NORM, .no_shared_norm
+        NORM    S_SH_NORM, REF(B_E, 0), REF(B_E, 0), [hp_embd]
+.no_shared_norm:
         HAS     S_ROUTER_SH, .add
         mov     edi, ACT_SIGMOID        ; it has a gate of its own
         mov     esi, REF(B_R, 1024)
@@ -1753,6 +1916,10 @@ moe_std:
 .kinds:                                 ; the experts take the same vector
         mov     rdi, [r15+S_GU_EXPS+SL.w]
         call    .kind
+        mov     rdi, [r15+S_GATE_CH+SL.w]
+        call    .kind
+        mov     rdi, [r15+S_UP_CH+SL.w]
+        call    .kind
         mov     rdi, [r15+S_GATE_EXPS+SL.w]
         call    .kind
         mov     rdi, [r15+S_UP_EXPS+SL.w]
@@ -1766,14 +1933,6 @@ moe_std:
         jne     turn_unknown
 .first_kind:
         mov     [g_rest], eax
-        ret
-.expert_tensor:                         ; rdi = TN, edx = rows; ebx collects the kinds
-        push    rdx
-        mov     esi, [moe_n]
-        call    tn_check
-        mov     ecx, [rdi+TN.class]
-        bts     ebx, ecx
-        pop     rdx
         ret
 .expert_more:                           ; rdi = slot: is what stands beside the matrices as it should be?
         mov     rax, [rdi+SL.b]
@@ -1880,6 +2039,8 @@ e_route:
         call    vec_data
         mov     [rbx+OP.p], rax
         mov     rax, rbx
+        mov     ecx, [rc_route_scores]
+        mov     [rax+OP.q], rcx
 .routed:
         RESTORE rbx, rbp, r12
         ret
@@ -1924,8 +2085,21 @@ layer_std:
         test    dword [rc_flags], F_PAR
         jnz     .feed_forward
         mov     esi, r13d
-        call    .residual
+        xor     edi, edi
+        call    [rc_add]
 .feed_forward:
+        RESTORE rbx, r12, r13
+        jmp     layer_ffn
+.post_eps:                              ; rax = norm
+        mov     ecx, [rc_post_eps]
+        test    ecx, ecx
+        jz      .eps_set
+        mov     [rax+OP.f], ecx
+.eps_set:
+        ret
+
+layer_ffn:
+        SAVE    rbx, r12
         mov     rdi, [r15+S_ROUTER+SL.w]
         or      rdi, [r15+S_DOWN+SL.w]
         jz      .done                   ; a layer without it
@@ -1953,10 +2127,10 @@ layer_std:
 .ffn_ready:
         mov     esi, r12d
         mov     edx, REF(B_T, 0)
-        call    ffn_std
+        call    [rc_ffn]
         HAS     S_POST_FFN, .no_post_ffn
         NORM    S_POST_FFN, REF(B_T, 0), REF(B_T, 0), [hp_embd]
-        call    .post_eps
+        call    layer_std.post_eps
 .no_post_ffn:
         test    dword [rc_flags], F_PAR
         jz      .add_ffn
@@ -1966,18 +2140,13 @@ layer_std:
         call    e_add
 .add_ffn:
         mov     esi, REF(B_T, 0)
-        call    .residual
+        mov     edi, 1
+        call    [rc_add]
 .done:
-        RESTORE rbx, r12, r13
+        RESTORE rbx, r12
         ret
-.post_eps:                              ; rax = norm
-        mov     ecx, [rc_post_eps]
-        test    ecx, ecx
-        jz      .eps_set
-        mov     [rax+OP.f], ecx
-.eps_set:
-        ret
-.residual:                              ; x += the vector esi, scaled
+
+add_std:                                ; x += the vector esi, scaled.  edi = 0: attention, 1: feed forward
         push    rsi
         mov     ecx, [hp_embd]
         movss   xmm0, [rc_residual]
@@ -2117,6 +2286,10 @@ plan_build:                             ; after bind_tensors; n_ctx and n_batch 
         divss   xmm1, xmm0
         movss   [rax+OP.g], xmm1
 .no_cap:
+        cmp     qword [rc_scores], 0
+        je      .scored
+        call    [rc_scores]
+.scored:
         RESTORE rbx, r12, r13, r14, r15
         jmp     check_used
 .norm_x:

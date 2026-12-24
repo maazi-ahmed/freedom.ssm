@@ -75,35 +75,13 @@ kda_state:                              ; -> rax = bytes of the matrices of all 
         ret
 
 kda_spread:                             ; rdi = slot with a number for every head -> rax = each of them for all
-        SAVE    rbx, r12, r13           ;   floats of its head
-        mov     rax, [rdi+SL.w]
+        mov     rax, [rdi+SL.w]         ;   floats of its head
         test    rax, rax
         jz      slot_missing
         mov     rdi, rax
-        mov     rcx, [rdi+TN.ne0]       ; {1, heads} or {heads}
-        mov     rsi, rcx
-        imul    rcx, [rdi+TN.ne1]
-        cmp     ecx, [kda_heads]
-        jne     tn_check.size
-        call    vec_data
-        mov     rbx, rax
-        mov     edi, [kda_size]
-        imul    edi, [kda_heads]
-        shl     rdi, 2
-        call    mem_alloc
-        mov     r13, rax
-        mov     rdi, rax
-        xor     r12d, r12d
-.head:
-        mov     eax, [rbx+r12*4]
-        mov     ecx, [kda_size]
-        rep     stosd
-        inc     r12d
-        cmp     r12d, [kda_heads]
-        jb      .head
-        mov     rax, r13
-        RESTORE rbx, r12, r13
-        ret
+        mov     esi, [kda_heads]
+        mov     edx, [kda_size]
+        jmp     heads_numbers
 
 attn_kda:                               ; esi = input, edx = result
         cmp     dword [r15+LY.caches], 0

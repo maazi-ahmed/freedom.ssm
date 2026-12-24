@@ -1,5 +1,5 @@
 /* Reference for the tests: the raw scores of llama.cpp for given tokens.
- *   ref_logits MODEL IDS_FILE OUT_FILE [batch] [threads] [f16|f32 cache] [repack 0|1]
+ *   ref_logits MODEL IDS_FILE OUT_FILE [batch] [threads] [f16|bf16|f32 cache] [repack 0|1]
  * Writes one row of floats (the whole vocabulary) per token, like freedom --ids --dump.
  */
 #include <stdio.h>
@@ -14,7 +14,7 @@ static void quiet(enum ggml_log_level level, const char *text, void *data) {
 int main(int argc, char **argv) {
     if (argc < 4) return 2;
     int batch = argc > 4 ? atoi(argv[4]) : 64, threads = argc > 5 ? atoi(argv[5]) : 4;
-    int f32 = argc > 6 && !strcmp(argv[6], "f32"), repack = argc > 7 && atoi(argv[7]);
+    int f32 = argc > 6 && !strcmp(argv[6], "f32"), bf16 = argc > 6 && !strcmp(argv[6], "bf16"), repack = argc > 7 && atoi(argv[7]);
     llama_log_set(quiet, NULL);
     llama_backend_init();
     struct llama_model_params mp = llama_model_default_params();
@@ -31,8 +31,8 @@ int main(int argc, char **argv) {
     struct llama_context_params cp = llama_context_default_params();
     cp.n_ctx = n + 8 > 256 ? n + 8 : 256; cp.n_batch = cp.n_ubatch = batch;
     cp.n_threads = cp.n_threads_batch = threads; cp.no_perf = true;
-    if (f32) {      /* the fast attention would convert the cache to F16 anyway */
-        cp.type_k = cp.type_v = GGML_TYPE_F32;
+    if (f32 || bf16) {      /* the fast attention would convert the cache to F16 anyway */
+        cp.type_k = cp.type_v = f32 ? GGML_TYPE_F32 : GGML_TYPE_BF16;
         cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
     }
     struct llama_context *ctx = llama_init_from_model(model, cp);

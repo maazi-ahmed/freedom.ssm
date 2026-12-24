@@ -30,6 +30,8 @@ F_EMBDRMS       equ 0x80000             ; a norm without weights right after the
 F_QGATE         equ 0x100000            ; the matrix of the queries gives gates for the result too
 F_BAREV         equ 0x200000            ; a norm without weights for every value
 F_BAREOUT       equ 0x400000            ;   and for the result of every head
+F_BAREQ         equ 0x800000            ; F_BAREQK is for layers that rotate only: these are for the queries of all layers
+F_BAREK         equ 0x1000000           ;   and for the keys
 
 LAYERS_MAX      equ 512
 
@@ -47,6 +49,8 @@ rc_moe_norm     resd 1
 rc_moe_scale    resd 1
 rc_moe_first    resd 1                  ; MOE_FIRST in bits 16-23, or 0
 rc_moe_half     resd 1                  ; 1 = the mean of experts and shared network
+rc_route_scores resd 1                  ; 1 = the numbers for the choice are added to the scores, 0 = to the weights
+rc_temp_pow     resd 1                  ; 1 = the queries grow with a power of the position, not with its logarithm
 rc_router       resd 1                  ; what the router looks at, if it is something else
 rc_eps          resd 1
 rc_post_eps     resd 1                  ;   of the norms after the parts of a layer, 0 = the same
@@ -85,7 +89,13 @@ rc_layer        resq 1                  ; writes its part of the plan,
 rc_attn         resq 1                  ;   and that of its attention,
 rc_begin        resq 1                  ;   and what comes before and after all layers
 rc_finish       resq 1
-rc_head         resq 1                  ; and the vector that the scores are made from
+rc_head         resq 1                  ; and the vector that the scores are made from,
+rc_add          resq 1                  ; how the parts of a layer are added to its input,
+rc_ffn          resq 1                  ;   and its feed forward
+rc_more         resq 1                  ; or 0: more matrices with the input of attention,
+rc_values       resq 1                  ;   what else is done to the values,
+rc_heads        resq 1                  ;   to the results of the heads,
+rc_scores       resq 1                  ;   and to the scores of the tokens
 
 ROPE_ALWAYS     equ 0
 ROPE_SWA        equ 1                   ; only sliding window layers
@@ -232,6 +242,20 @@ arch_table:
   ARCH "flint",         F_SWA | F_KEXPERT,              ACT_SILU,  GATE_SIGMOID, su_flint
   ARCH "aion",          F_SWA,                          ACT_SILU,  GATE_SOFTMAX, su_aion
   ARCH "laguna",        F_SWA | F_DENSE1 | F_KEXPERT,   ACT_SILU,  GATE_SIGMOID, su_laguna
+  ARCH "maion-coder",   F_SWA | F_MNORM,                ACT_SILU,  GATE_SOFTMAX, su_window_rope
+  ARCH "maple",         F_SWA | F_MNORM,                ACT_SILU,  GATE_SOFTMAX, su_maple
+  ARCH "bienenelfe1",   F_SWA | F_KGATE | F_KNORM,      ACT_SILU,  GATE_SIGMOID, su_bienenelfe
+  ARCH "kolibri1",      F_SWA | F_KGATE | F_KNORM,      ACT_SILU,  GATE_SIGMOID, su_bienenelfe
+  ARCH "step35",        F_SWA | F_KEXPERT,              ACT_SILU,  GATE_SIGMOID, su_step35
+  ARCH "domynedge",     F_SWA | F_BAREQ,                ACT_SILU,  GATE_SOFTMAX, su_flint
+  ARCH "ergo",          F_ADJ | F_SWA | F_KEXPERT,      ACT_RELU2, GATE_SIGMOID, su_ergo
+  ARCH "beam",          F_SWA | F_KEXPERT,              ACT_SILU,  GATE_SIGMOID, su_beam
+  ARCH "grok",          F_MNORM,                        ACT_GELU,  GATE_SOFTMAX, su_grok
+  ARCH "ricursive",     F_SWA,                          ACT_SILU,  GATE_SOFTMAX, su_ricursive
+  ARCH "talkie",        F_EMBDRMS | F_BARE | F_BAREQK | F_QKAFTER, ACT_SILU, GATE_SOFTMAX, su_talkie
+  ARCH "grovemoe",      F_MNORM,                        ACT_SILU,  GATE_SOFTMAX, su_grovemoe
+  ARCH "quark",         F_SWA,                          ACT_RELU2, GATE_SOFTMAX, su_quark
+  ARCH "limite",        F_ADJ | F_SWA | F_EMBDRMS | F_BARE | F_BAREQ | F_BAREK, ACT_SILU, GATE_SOFTMAX, su_limite
   ARCH "muse-spark",    F_ADJ | F_SWA | F_EMBDRMS | F_BAREOUT | F_KEXPERT, ACT_SILU, GATE_SIGMOID, su_muse_spark
   ARCH "mamba",         0,                              ACT_SILU,  GATE_SOFTMAX, su_mamba
   ARCH "mamba2",        0,                              ACT_SILU,  GATE_SOFTMAX, su_mamba2
@@ -430,6 +454,8 @@ arch_load:                              ; after gguf_open: everything up to the 
         SETFN   rc_layer, layer_std
         SETFN   rc_attn, attn_std
         SETFN   rc_head, head_std
+        SETFN   rc_add, add_std
+        SETFN   rc_ffn, ffn_std
         mov     dword [rc_softcap], 0
         mov     dword [rc_temp_scale], 0
         mov     dword [rc_temp_first], 0

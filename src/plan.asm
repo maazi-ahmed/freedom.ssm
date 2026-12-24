@@ -258,6 +258,13 @@ c_add:                                  ; a += b
         mov     ecx, [r15+OP.n]
         jmp     [k_addto]
 
+c_addf:                                 ; a += b * f
+        AT      rdi, to
+        AT      rsi, from
+        mov     ecx, [r15+OP.n]
+        movss   xmm0, [r15+OP.f]
+        jmp     [k_axpy]
+
 c_mul:                                  ; a *= b
         AT      rdi, to
         AT      rsi, from
@@ -276,6 +283,14 @@ c_scale:                                ; a *= f
         mov     esi, [r15+OP.n]
         movss   xmm0, [r15+OP.f]
         jmp     [k_scale]
+
+c_shift:                                ; a = (a + g) * f
+        AT      rdi, to
+        mov     rsi, rdi
+        mov     ecx, [r15+OP.n]
+        movss   xmm0, [r15+OP.f]
+        movss   xmm1, [r15+OP.g]
+        jmp     [k_shifted]
 
 c_mulp:                                 ; a *= the numbers at p
         TIMES_BEGIN

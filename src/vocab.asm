@@ -46,6 +46,7 @@ tok_bos         resd 1                  ; -1 = none
 tok_eos         resd 1
 add_bos         resd 1
 add_space       resd 1                  ; the tokenizer puts a space before a text
+space_first     resd 1                  ;   1: only before the whole text, and if there is none already
 sp_strip        resd 1                  ; special tokens swallow the white space behind them
 eog_count       resd 1
 eog_ids         resd EOG_MAX            ; tokens that end a reply
@@ -182,6 +183,7 @@ vocab_load:
         rep     stosb
         mov     [eog_count], eax
         mov     [sp_strip], eax
+        mov     [space_first], eax
         mov     [vt_score], rax
         mov     [mg_tab], rax
         mov     [st_len], eax
@@ -311,6 +313,20 @@ vocab_load:
         LSTR    rdi, esi, "tokenizer.ggml.add_space_prefix"
         lea     rbx, [add_space]
         call    .number
+        LSTR    rdi, esi, "tokenizer.ggml.metaspace.prepend_scheme"
+        call    kv_find
+        test    rax, rax
+        jz      .scheme_known
+        mov     rdi, rax
+        call    kv_text
+        mov     rdi, rax
+        mov     esi, edx
+        LSTR    rdx, ecx, "first"
+        call    str_eq
+        sete    al
+        movzx   eax, al
+        mov     [space_first], eax
+.scheme_known:
         cmp     dword [vt_kind], VK_SCORES
         je      .bos_known
         lea     rax, [rule_gemma4]
@@ -1006,7 +1022,9 @@ tok_encode:
         mov     r12d, eax
         mov     edi, eax
         call    tok_emit
-        mov     dword [tk_prev_sp], 1
+        mov     eax, [space_first]
+        xor     eax, 1
+        mov     [tk_prev_sp], eax
         cmp     dword [sp_strip], 0
         je      .run
         mov     edi, r12d
@@ -1225,6 +1243,19 @@ scores_encode:
         je      .escape
         cmp     dword [tk_prev_sp], 0
         je      .escape
+        cmp     dword [space_first], 0
+        je      .prefix
+        test    esi, esi
+        jz      .prefix
+        cmp     byte [rdi], ' '
+        je      .escape
+        cmp     esi, 3
+        jb      .prefix
+        cmp     word [rdi], 0x96E2
+        jne     .prefix
+        cmp     byte [rdi+2], 0x81
+        je      .escape
+.prefix:
         mov     dword [r8], 0x8196E2
         add     ecx, 3
 .escape:

@@ -138,6 +138,20 @@
         SLOT    S_FFN_BETA,     "ffn_resid_beta"
         SLOT    S_LAT_NORM,     "ffn_pre_exp_norm"
         SLOT    S_EXP_NORM,     "ffn_post_exp_norm"
+        SLOT    S_SH_NORM,      "ffn_post_shexp_norm"
+        SLOT    S_ATTN_RESID,   "attn_resid_scale"
+        SLOT    S_FFN_RESID,    "ffn_resid_scale"
+        SLOT    S_VRES,         "attn_vres_lambda"
+        SLOT    S_VRES_Z,       "attn_value_res_z"
+        SLOT    S_VRES_MIX,     "attn_value_res_lambda"
+        SLOT    S_LOCAL_MIX,    "local_mix"
+        SLOT    S_VE_GATE,      "attn_ve_gate"
+        SLOT    S_XSA,          "attn_xsa_alpha"
+        SLOT    S_MUDD_DOWN,    "mudd_down"
+        SLOT    S_MUDD_UP,      "mudd_up"
+        SLOT    S_GATE_CH,      "ffn_gate_chexps"
+        SLOT    S_UP_CH,        "ffn_up_chexps"
+        SLOT    S_DOWN_CH,      "ffn_down_chexps"
         SLOT    S_ALTUP_COR,    "altup_correct_coef"
         SLOT    S_ALTUP_CORS,   "altup_correct_scale"
         SLOT    S_ALTUP_PRE,    "altup_predict_coef"
@@ -168,6 +182,7 @@
         SLOT    G_HC_DOWN,      "output_hc_down"
         SLOT    G_HC_UP,        "output_hc_up"
         SLOT    G_MIX,          "output_res_query"
+        SLOT    G_VALUE,        "value_embd"
 %endmacro
 
 ; the constants: offsets into the table of slots

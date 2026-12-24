@@ -668,6 +668,15 @@ utf8_next:
         jb      .byte
         cmp     eax, 0x10FFFF
         ja      .bad
+        mov     ecx, 0x80               ; written with more bytes than it needs?
+        cmp     r8d, 2
+        jb      .least
+        mov     ecx, 0x800
+        je      .least
+        mov     ecx, 0x10000
+.least:
+        cmp     eax, ecx
+        jb      .bad
         add     rsi, r8
 .ret:
         ret

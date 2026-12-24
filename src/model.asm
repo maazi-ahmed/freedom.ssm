@@ -96,18 +96,8 @@ model_describe:
         mov     edi, [hp_depth]
         call    out_dec
         PRINT   " layers, "
-        ; count the weights
-        mov     rcx, [gg_tens]
-        mov     rdx, [gg_ntens]
-        xor     ebx, ebx
-.count:
-        mov     rax, [rcx+TN.ne0]
-        imul    rax, [rcx+TN.ne1]
-        add     rbx, rax
-        add     rcx, TN_size
-        dec     rdx
-        jnz     .count
-        cvtsi2sd xmm0, rbx
+        call    count_weights
+        cvtsi2sd xmm0, rax
         divsd   xmm0, [d_1e9]
         mov     edi, 2
         call    out_fix
@@ -144,6 +134,24 @@ model_describe:
         call    out_fix
         PRINT   " GB", 10
         RESTORE rbx, r12
+        ret
+
+count_weights:                          ; -> rax = how many numbers the model consists of
+        mov     rcx, [gg_tens]
+        mov     rdx, [gg_ntens]
+        xor     r8d, r8d
+.next:
+        dec     rdx
+        js      .done
+        mov     rax, [rcx+TN.ne0]
+        imul    rax, [rcx+TN.ne1]
+        imul    rax, [rcx+TN.ne2]
+        imul    rax, [rcx+TN.ne3]
+        add     r8, rax
+        add     rcx, TN_size
+        jmp     .next
+.done:
+        mov     rax, r8
         ret
 
 section .rdata

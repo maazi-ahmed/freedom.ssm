@@ -54,6 +54,8 @@ c_temp:                                 ; a *= ln(floor(position / length) + 1) 
         add     eax, [d_first]
         add     eax, ebx
         add     eax, [rc_temp_first]
+        cmp     dword [rc_temp_pow], 0
+        jne     .power
         xor     edx, edx
         div     dword [rc_temp_len]
         inc     eax
@@ -62,14 +64,19 @@ c_temp:                                 ; a *= ln(floor(position / length) + 1) 
         cvtss2sd xmm1, [rc_temp_scale]
         mulsd   xmm0, xmm1
         addsd   xmm0, [m_one]
+.grown:
         cvtsd2ss xmm0, xmm0
-        push    rax
-        movss   [rsp], xmm0
         AT      rdi, to
-        movss   xmm0, [rsp]
-        pop     rax
         mov     esi, [r15+OP.n]
         jmp     [k_scale]
+.power:                                 ; a *= (1 + position / length) ^ scale
+        cvtsi2sd xmm0, eax
+        cvtsi2sd xmm1, dword [rc_temp_len]
+        divsd   xmm0, xmm1
+        addsd   xmm0, [m_one]
+        cvtss2sd xmm1, [rc_temp_scale]
+        call    pow_d
+        jmp     .grown
 
 ; The keys at a and the values at b go into the caches of the layer p.
 c_store:

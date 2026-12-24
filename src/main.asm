@@ -47,6 +47,7 @@
 %include "moe.asm"
 %include "recur.asm"
 %include "sparse.asm"
+%include "variants.asm"
 %include "qwen4.asm"
 %include "inkling.asm"
 %include "gemma.asm"

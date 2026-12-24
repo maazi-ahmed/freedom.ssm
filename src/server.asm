@@ -2771,24 +2771,6 @@ serve:                                  ; rdi = path of a model and rsi = its na
         jmp     .next
 PORT_USUAL      equ 8137
 
-count_weights:                          ; -> rax = how many numbers the model consists of
-        mov     rcx, [gg_tens]
-        mov     rdx, [gg_ntens]
-        xor     r8d, r8d
-.next:
-        dec     rdx
-        js      .done
-        mov     rax, [rcx+TN.ne0]
-        imul    rax, [rcx+TN.ne1]
-        imul    rax, [rcx+TN.ne2]
-        imul    rax, [rcx+TN.ne3]
-        add     r8, rax
-        add     rcx, TN_size
-        jmp     .next
-.done:
-        mov     rax, r8
-        ret
-
 arch_known:                             ; rdi, esi = name of a kind of model -> ecx = 1: this program can run it
         SAVE    rbx, r12, r13
         mov     r12, rdi
