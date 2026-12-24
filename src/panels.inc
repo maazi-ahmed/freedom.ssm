@@ -179,8 +179,10 @@ PANEL_MAX       equ 90 * 32             ; bytes per block at most
         WEAVE4  rdi, r11, r8, r10, i*16
     %if %1 == 8
         LDA     v4, [c_08]
-    %else
+    %elif %1 == 16
         LDA     v4, [c_10]
+    %else
+        LDA     v4, [c_40]
     %endif
         PADDB   v0, v0, v4
         PADDB   v1, v1, v4
@@ -389,29 +391,29 @@ PANEL_MAX       equ 90 * 32             ; bytes per block at most
         PMADDWD v6, v6, v3
         PMADDWD v7, v7, v3
       %endif
-      %if j == 3                                ; the first half waits for the second
+      %if j < %2
         LDA     v8, v4
         %if %1 == 4
         LDA     v9, v5
         LDA     v10, v6
         LDA     v11, v7
         %endif
-      %elif %2 == 4
-        PADDD   v4, v4, v8
+      %else
+        PADDD   v8, v8, v4
         %if %1 == 4
-        PADDD   v5, v5, v9
-        PADDD   v6, v6, v10
-        PADDD   v7, v7, v11
+        PADDD   v9, v9, v5
+        PADDD   v10, v10, v6
+        PADDD   v11, v11, v7
         %endif
       %endif
     %endif
     %assign j j+1
   %endrep
-        PB_END  4, 12, rcx
+        PB_END  8, 12, rcx
   %if %1 == 4
-        PB_END  5, 13, r8
-        PB_END  6, 14, r9
-        PB_END  7, 15, r10
+        PB_END  9, 13, r8
+        PB_END  10, 14, r9
+        PB_END  11, 15, r10
   %endif
         add     rdi, 10*VSZ
         sub     r11, 24
@@ -426,7 +428,7 @@ KN(panel_16):
         PANEL   16
 KN(panel_32):
         PANEL   32
-KN(ptile2_4):                                   ; Q2_K and Q3_K: weights up to 7
+KN(ptile2_4):                                   ; Q2_K, Q3_K, IQ1_S and IQ1_M: weights up to 7, up to 18
         TILE_P  4, 16, 4
 KN(ptile2_1):
         TILE_P  1, 16, 4
@@ -442,15 +444,25 @@ KN(ptile6_4):                                   ; Q6_K: up to 63
         TILE_P  4, 16, 2
 KN(ptile6_1):
         TILE_P  1, 16, 2
-KN(panel_b8):                                   ; Q4_0 and Q4_1
+KN(ptile7_4):                                   ; IQ2_XS and IQ2_S: up to 86
+        TILE_P  4, 16, 1
+KN(ptile7_1):
+        TILE_P  1, 16, 1
+KN(panel_b8):                                   ; Q4_0 and Q4_1, Q1_0, Q2_0, TQ1_0, TQ2_0
         PANEL_B 8
 KN(ptile4b_4):
         TILE_PB 4, 8
 KN(ptile4b_1):
         TILE_PB 1, 8
-KN(panel_b16):                                  ; Q5_0 and Q5_1
+KN(panel_b16):                                  ; Q5_0 and Q5_1, MXFP4, IQ3_S
         PANEL_B 16
 KN(ptile5b_4):
         TILE_PB 4, 4
 KN(ptile5b_1):
         TILE_PB 1, 4
+KN(panel_b64):                                  ; IQ2_XXS, IQ3_XXS
+        PANEL_B 64
+KN(ptile7b_4):
+        TILE_PB 4, 1
+KN(ptile7b_1):
+        TILE_PB 1, 1

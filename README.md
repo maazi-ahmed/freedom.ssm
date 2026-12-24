@@ -63,7 +63,7 @@ A request can name another model that is on the computer; it is loaded for it. W
 
 **Models:** GGUF files of 98 architectures, among them Llama 2 to 4, Mistral, Qwen 2 to 3.5, Gemma 1 to 4, Phi 2 to 4, DeepSeek V2 and V3, GLM 4, Granite 3 and 4, SmolLM, LFM 2, Command R, OLMo, Falcon, Mamba, Jamba, Nemotron, Hunyuan, MiniMax M2 and gpt-oss. The [whole list](#architectures) is below. A model of another kind is refused with a message that says what is missing. Text only: no pictures, no sound.
 
-**Weights:** Q2_K to Q6_K, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, F16, BF16, F32.
+**Weights:** all types that llama.cpp has: Q2_K to Q6_K, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, IQ1_S to IQ4_XS, MXFP4 (gpt-oss), NVFP4, TQ1_0, TQ2_0, Q1_0, Q2_0, F16, BF16, F32. Large models in several files (`...-00001-of-00003.gguf`) are read as they are.
 
 **Computers:** 64-bit Windows 10 or newer (tested on Windows 11), and Linux, on Intel and AMD processors. The program for Linux needs nothing but the kernel, so it runs on every distribution; only downloads need the program `curl`. It chooses between two versions of its inner loops: AVX2 (since about 2013), and SSSE3 for older processors. It calculates on the processor, not on the graphics card. The model has to fit into memory: a model of 4 billion weights needs about 3 GB, one of 8 billion about 5 GB.
 
@@ -109,7 +109,8 @@ Install NASM (`winget install NASM.NASM`, `apt install nasm`), then run `build.b
 | `jinja.asm`, `jfuncs.asm` | an interpreter for chat templates |
 | `arch.asm` | what makes each architecture different: a table and small functions |
 | `build.asm`, `plan.asm` | the calculation as a list of operations, made when a model is loaded, and its execution |
-| `mul.asm`, `kernels.inc`, `panels.inc`, `rows.inc` | matrices of weights; the inner loops are assembled twice, for AVX2 and for SSSE3 |
+| `mul.asm`, `kernels.inc`, `formats.inc`, `panels.inc`, `rows.inc` | matrices of weights; the inner loops are assembled twice, for AVX2 and for SSSE3 |
+| `grids.asm` | the tables of the weight types IQ1, IQ2 and IQ3 |
 | `attn.asm`, `mla.asm`, `moe.asm`, `recur.asm`, `mamba.asm`, `gemma.asm` | attention, experts, short convolutions, state space layers, and what only Gemma 4 has |
 | `threads.asm`, `engine.asm` | the processor cores, the memory |
 | `sample.asm` | the choice of the next token |
@@ -129,7 +130,7 @@ python tests/program.py     options, Ctrl+C, damaged model files
 python tests/lint.py        a mistake that NASM does not find
 ```
 
-They need Python with numpy, and make their own small models. The others compare with llama.cpp and need its libraries; how to use them is written at their beginning: `archs.py` (all architectures), `tokens.py`, `templates.py`, `sampling.py`, `accuracy.py` and `speed.py` (real models), `kernel_check.c` (every inner loop against plain C).
+They need Python with numpy, and make their own small models. The others compare with llama.cpp and need its libraries; how to use them is written at their beginning: `archs.py` (all architectures), `weights.py` (all types of weights), `tokens.py`, `templates.py`, `sampling.py`, `accuracy.py` and `speed.py` (real models), `kernel_check.c` (every inner loop against plain C).
 
 ## What is missing
 
@@ -137,7 +138,6 @@ They need Python with numpy, and make their own small models. The others compare
 - Graphics cards, pictures and sound.
 - Tool calls as an own field of the answer, replies in a given form (JSON schema, grammar), `logprobs`.
 - Several replies at the same time.
-- Weights of the types IQ1 to IQ4, TQ1, TQ2 and MXFP4, and model files in several parts.
 
 ## Architectures
 
@@ -145,7 +145,7 @@ They need Python with numpy, and make their own small models. The others compare
 
 ## Thanks
 
-To the authors of [llama.cpp and ggml](https://github.com/ggml-org/llama.cpp). They made the GGUF format and the quantized weights, and their program is what all tests here compare with. The formats and the behaviour are theirs; the code here was written anew.
+To the authors of [llama.cpp and ggml](https://github.com/ggml-org/llama.cpp). They made the GGUF format and the quantized weights, and their program is what all tests here compare with. The formats and the behaviour are theirs; the code here was written anew, except for the tables in `src/grids.asm`, which belong to the format of the IQ weights: they are ggml's, under the MIT License too.
 
 ## License
 

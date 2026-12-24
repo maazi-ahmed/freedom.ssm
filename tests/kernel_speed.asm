@@ -7,6 +7,8 @@ section .bss
 rms_eps         resd 1
 section .text
 %include "kernels.asm"
+%include "grids.asm"
+        global  gw_2xxs, gw_2xs, gw_2s, gw_1, gw_3xxs, gw_3s
 
 ; The C side passes six arguments; r10 and r11 come from memory.
 section .bss
@@ -34,7 +36,7 @@ use_kernels:                            ; edi = 1 for AVX2, 0 for SSSE3
         lea     rdi, [k_table]
         mov     ecx, K_COUNT
         rep     movsq
-        ret
+        jmp     grids_make
 %macro ADDRESS_AVX2 1
         dq      %1_avx2
 %endmacro

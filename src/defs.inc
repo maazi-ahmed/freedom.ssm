@@ -78,15 +78,30 @@ T_Q3_K          equ 11
 T_Q4_K          equ 12
 T_Q5_K          equ 13
 T_Q6_K          equ 14
+T_IQ2_XXS       equ 16
+T_IQ2_XS        equ 17
+T_IQ3_XXS       equ 18
+T_IQ1_S         equ 19
+T_IQ4_NL        equ 20
+T_IQ3_S         equ 21
+T_IQ2_S         equ 22
+T_IQ4_XS        equ 23
+T_IQ1_M         equ 29
 T_BF16          equ 30
-T_MAX           equ 31
+T_TQ1_0         equ 34
+T_TQ2_0         equ 35
+T_MXFP4         equ 39
+T_NVFP4         equ 40
+T_Q1_0          equ 41
+T_Q2_0          equ 42
+T_MAX           equ 43
 
 ; how a tensor type is multiplied
 CL_NONE         equ 0           ; not supported
-CL_K            equ 1           ; Q2_K..Q6_K: integer scales inside blocks of 256
-CL_B            equ 2           ; Q4_0 Q5_0 Q8_0: one float scale per 32 weights
+CL_K            equ 1           ; Q2_K..Q6_K IQ1 IQ2_XS IQ2_S: integer scales inside blocks of 256
+CL_B            equ 2           ; Q4_0 Q5_0 Q8_0 and many more: one float scale per 32 weights
 CL_O            equ 3           ; Q4_1 Q5_1: and an offset, value = d*w + o
-CL_F            equ 4           ; F32 F16 BF16
+CL_F            equ 4           ; F32 F16 BF16 NVFP4
 
 struc TN                        ; a tensor
   .name         resq 1
@@ -200,7 +215,8 @@ struc MM                        ; one matrix of a multiplication job
   .xbytes       resd 1          ;   activations
   .segmax       resd 1          ; units that are worked on together
   .segpan       resd 1          ;   the same with panels
-  .pbytes       resd 1          ; bytes per unit in the file
+  .pbytes       resd 1          ; bytes per unit in the file; if a block of it has several units,
+  .pshift       resd 1          ;   bytes per block, and how many units as a power of 2
 endstruc
 
 ; ---- unpacked forms the kernels work on ------------------------------

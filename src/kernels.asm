@@ -8,11 +8,13 @@
 
         SIMD    avx2
 %include "kernels.inc"
+%include "formats.inc"
 %include "vectors.inc"
 %include "panels.inc"
 %include "rows.inc"
         SIMD    ssse3
 %include "kernels.inc"
+%include "formats.inc"
 %include "vectors.inc"
 %include "panels.inc"
 %include "rows.inc"
@@ -67,6 +69,21 @@
         %1      unpack_q5_0
         %1      unpack_q5_1
         %1      unpack_q8_0
+        %1      unpack_iq4_nl
+        %1      unpack_iq4_xs
+        %1      unpack_mxfp4
+        %1      unpack_nvfp4
+        %1      unpack_q1_0
+        %1      unpack_q2_0
+        %1      unpack_tq1_0
+        %1      unpack_tq2_0
+        %1      unpack_iq2_xxs
+        %1      unpack_iq2_xs
+        %1      unpack_iq2_s
+        %1      unpack_iq3_xxs
+        %1      unpack_iq3_s
+        %1      unpack_iq1_s
+        %1      unpack_iq1_m
         %1      unpack_f32
         %1      unpack_f16
         %1      unpack_bf16
@@ -94,12 +111,17 @@
         %1      ptile5_1
         %1      ptile6_4
         %1      ptile6_1
+        %1      ptile7_4
+        %1      ptile7_1
         %1      panel_b8
         %1      panel_b16
+        %1      panel_b64
         %1      ptile4b_4
         %1      ptile4b_1
         %1      ptile5b_4
         %1      ptile5b_1
+        %1      ptile7b_4
+        %1      ptile7b_1
 %endmacro
 
 %macro K_POINTER 1

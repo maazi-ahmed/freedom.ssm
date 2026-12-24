@@ -50,11 +50,19 @@ model_open:
         call    sample_alloc
         call    sp_defaults
         call    sp_begin
-        mov     rdi, [gg_data]
-        mov     rsi, [gg_base]
-        add     rsi, [gg_size]
+        SAVE    rbx, rbp
+        lea     rbx, [gg_parts]
+        mov     ebp, [gg_files]
+.read:
+        mov     rdi, [rbx+GP.data]
+        mov     rsi, [rbx+GP.base]
+        add     rsi, [rbx+GP.size]
         sub     rsi, rdi
         call    plat_prefetch
+        add     rbx, GP_size
+        dec     ebp
+        jnz     .read
+        RESTORE rbx, rbp
         cmp     dword [pool_running], 0
         jne     .ret
         inc     dword [pool_running]
@@ -69,12 +77,7 @@ model_close:
         lea     rdi, [tpl_arena]
         call    ar_free
         call    mem_release
-        mov     rdi, [gg_base]
-        test    rdi, rdi
-        jz      .clear
-        mov     rsi, [gg_size]
-        call    plat_unmap
-.clear:
+        call    gguf_close
         lea     rdi, [mbss_begin]
         mov     ecx, (mbss_end - mbss_begin) / 8
         xor     eax, eax

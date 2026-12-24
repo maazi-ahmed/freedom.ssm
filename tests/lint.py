@@ -16,7 +16,7 @@ for path in sorted((pathlib.Path(__file__).parent.parent / 'src').glob('*.*')):
             regs = [p for p in parts if re.fullmatch(REG + r'(\s*\*\s*\d)?', p)]
             names = [p for p in parts if re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', p)
                      and not re.fullmatch(REG, p) and not p.isupper()
-                     and not re.match(r'(XB_|DS_)|.*_size$', p) and p not in ('i', 'j')]
+                     and not re.match(r'(XB_|DS_)|.*_size$', p) and len(p) > 1]      # one letter: a counter of %rep
             if regs and names:
                 print(f'{path.name}:{number}: {line.strip()}')
                 bad += 1

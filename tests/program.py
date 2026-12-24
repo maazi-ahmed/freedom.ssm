@@ -84,6 +84,30 @@ def options():
               and all(r == one for r in rest), (one[0], len(one[1]), [r == one for r in rest]))
 
 
+def parts():                            # a model in several files
+    names = [WORK / f'many-0000{i}-of-00003.gguf' for i in (1, 2, 3)]
+    for path, data in zip(names, models.model(3, parts=3)):
+        path.write_bytes(data)
+
+    def reply(path):
+        code, out, err = run('-m', path, '-p', 'w300 w301', '-n', 12, '--temp', 0)
+        return (code, out) if code == 0 else (code, err)
+    whole, first, last = reply(MODEL), reply(names[0]), reply(names[2])
+    check('a model in three files', whole[0] == 0 and first == whole, (whole, first))
+    check('a file that is not the first', last == whole, last)
+    other = WORK / 'other.gguf'
+    names[0].rename(other)
+    code, err = reply(other)
+    check('parts need their names', code == 1 and 'usual name' in err, (code, err))
+    other.rename(names[0])
+    names[1].write_bytes(names[2].read_bytes())
+    code, err = reply(names[0])
+    check('the wrong part', code == 1 and 'belongs to another model' in err and 'many-00002-of-00003.gguf' in err, (code, err))
+    names[1].unlink()
+    code, err = reply(names[0])
+    check('a part is missing', code == 1 and 'cannot open' in err and 'many-00002-of-00003.gguf' in err, (code, err))
+
+
 def written(err):                       # tokens written, all replies together
     return sum(map(int, re.findall(r'(\d+) written', err)))
 
@@ -180,6 +204,7 @@ def damaged():
 MODEL.write_bytes(models.model(3))
 try:
     options()
+    parts()
     talking()
     if TRIES:
         damaged()

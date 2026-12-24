@@ -35,6 +35,7 @@
 %include "request.asm"
 %include "chat.asm"
 %include "kernels.asm"
+%include "grids.asm"
 %include "threads.asm"
 %include "model.asm"
 %include "build.asm"
@@ -90,6 +91,7 @@ start:
         cmp     qword [opt_render], 0
         jne     render_file
         call    cpu_detect
+        call    grids_make
         cmp     qword [opt_choose], 0
         jne     sample_test
         call    hub_init
@@ -100,7 +102,7 @@ start:
         call    out_str
         jmp     .end
 .version:
-        PRINT   NAME, " ", VERSION, 10
+        PRINT   NAME, " ", VERSION, 10, "MIT License.  The tables of the weight types IQ1 to IQ3 are those of ggml, (c) 2023-2026 The ggml authors, MIT License.", 10
         jmp     .end
 .end:
         xor     edi, edi

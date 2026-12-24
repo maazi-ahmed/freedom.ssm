@@ -52,22 +52,29 @@ tensor_row:                             ; rdi = TN, esi = row, rdx = result, r14
         add     rax, [rbx+TN.data]
         mov     r13, rax
         mov     rdi, rbx
-        call    unpack_kernel
+        xor     r10d, r10d
+        call    kernel_of
         mov     r15, rax
         mov     rdi, r13
+        mov     r13, [rbx+TN.ne0]
+        mov     eax, r13d
+        xor     edx, edx
+        div     dword [rbx+TN.blkn]
+        mov     ecx, eax                ; blocks
         mov     rsi, r14
         mov     rdx, rsi
         add     rdx, [scr_desc]
-        mov     r13, [rbx+TN.ne0]
-        mov     ecx, r13d
         cmp     dword [rbx+TN.class], CL_K
         je      .class_k
         cmp     dword [rbx+TN.class], CL_F
         jne     .class_b
         mov     rsi, r12                ; floats need nothing else
+        cmp     dword [rbx+TN.blkn], 1
+        jne     .whole
         test    ecx, 15
         jnz     .odd
         shr     ecx, 4
+.whole:
         call    r15
         jmp     .ret
 .odd:                                   ; what is beyond the end of the row becomes zeros
@@ -87,7 +94,6 @@ tensor_row:                             ; rdi = TN, esi = row, rdx = result, r14
         jmp     .ret
 
 .class_b:
-        shr     ecx, 5
         call    r15
         mov     rsi, r14
         mov     rdx, rsi
@@ -107,7 +113,6 @@ tensor_row:                             ; rdi = TN, esi = row, rdx = result, r14
         jmp     .ret
 
 .class_k:
-        shr     ecx, 8
         call    r15
         mov     rsi, r14
         mov     rdx, rsi
@@ -138,61 +143,81 @@ tensor_row:                             ; rdi = TN, esi = row, rdx = result, r14
         RESTORE rbx, r12, r13, r15
         ret
 
-%macro UNPACKER 2-3                     ; a third argument: there is a kernel for whole rows
-        mov     rax, [k_unpack_%2]
-  %if %0 == 3
-        mov     r9, [k_dot_%2]
+section .rdata
+; For every type: the kernel that unpacks it, the one for whole rows as they are, the one that
+; makes panels, and the pair that multiplies those.  0 = there is none
+%macro KERNEL_AT 2
+  %ifidn %2, 0
+        dd      0
   %else
-        xor     r9d, r9d
+        dd      k_%1%2
   %endif
-        cmp     ecx, %1
-        je      .ret
 %endmacro
-unpack_kernel:                          ; rdi = TN -> rax = the kernel for its type, r9 = for whole rows, or 0
-        mov     ecx, [rdi+TN.type]
-        UNPACKER T_Q4_K, q4k, 1
-        UNPACKER T_Q5_K, q5k
-        UNPACKER T_Q6_K, q6k
-        UNPACKER T_Q3_K, q3k
-        UNPACKER T_Q2_K, q2k
-        UNPACKER T_Q4_0, q4_0, 1
-        UNPACKER T_Q4_1, q4_1, 1
-        UNPACKER T_Q5_0, q5_0, 1
-        UNPACKER T_Q5_1, q5_1, 1
-        UNPACKER T_Q8_0, q8_0, 1
-        UNPACKER T_F16,  f16
-        UNPACKER T_BF16, bf16
-        mov     rax, [k_unpack_f32]
-        xor     r9d, r9d
-.ret:
-        ret
+%macro KERNELS 5
+        times   (%1)*16 - ($-kernel_tab) db 0
+        KERNEL_AT unpack_, %2
+        KERNEL_AT dot_, %3
+        KERNEL_AT panel_, %4
+  %ifidn %5, 0
+        dd      0
+  %else
+        dd      k_ptile%5_4
+  %endif
+%endmacro
+        align   16, db 0
+kernel_tab:
+        KERNELS T_F32,     f32,     0,    0,   0
+        KERNELS T_F16,     f16,     0,    0,   0
+        KERNELS T_Q4_0,    q4_0,    q4_0, b8,  4b
+        KERNELS T_Q4_1,    q4_1,    q4_1, b8,  4b
+        KERNELS T_Q5_0,    q5_0,    q5_0, b16, 5b
+        KERNELS T_Q5_1,    q5_1,    q5_1, b16, 5b
+        KERNELS T_Q8_0,    q8_0,    q8_0, 0,   0
+        KERNELS T_Q2_K,    q2k,     0,    16,  2
+        KERNELS T_Q3_K,    q3k,     0,    16,  2
+        KERNELS T_Q4_K,    q4k,     q4k,  32,  4
+        KERNELS T_Q5_K,    q5k,     0,    32,  5
+        KERNELS T_Q6_K,    q6k,     0,    16,  6
+        KERNELS T_IQ2_XXS, iq2_xxs, 0,    b64, 7b
+        KERNELS T_IQ2_XS,  iq2_xs,  0,    16,  7
+        KERNELS T_IQ3_XXS, iq3_xxs, 0,    b64, 7b
+        KERNELS T_IQ1_S,   iq1_s,   0,    16,  2
+        KERNELS T_IQ4_NL,  iq4_nl,  0,    0,   0
+        KERNELS T_IQ3_S,   iq3_s,   0,    b16, 5b
+        KERNELS T_IQ2_S,   iq2_s,   0,    16,  7
+        KERNELS T_IQ4_XS,  iq4_xs,  0,    0,   0
+        KERNELS T_IQ1_M,   iq1_m,   0,    16,  2
+        KERNELS T_BF16,    bf16,    0,    0,   0
+        KERNELS T_TQ1_0,   tq1_0,   0,    b8,  4b
+        KERNELS T_TQ2_0,   tq2_0,   0,    b8,  4b
+        KERNELS T_MXFP4,   mxfp4,   0,    b16, 5b
+        KERNELS T_NVFP4,   nvfp4,   0,    0,   0
+        KERNELS T_Q1_0,    q1_0,    0,    b8,  4b
+        KERNELS T_Q2_0,    q2_0,    0,    b8,  4b
+section .text
 
-%macro PANELS 3
-        lea     r9, [k_ptile%3_4]
-        mov     r10, [k_panel_%2]
-        cmp     ecx, %1
-        je      .ret
-%endmacro
-panel_kernels:                          ; rdi = TN -> r9 = its pair of kernels, r10 = the one that makes panels, or 0
-        mov     ecx, [rdi+TN.type]
-        PANELS  T_Q2_K, 16, 2
-        PANELS  T_Q3_K, 16, 2
-        PANELS  T_Q4_K, 32, 4
-        PANELS  T_Q5_K, 32, 5
-        PANELS  T_Q6_K, 16, 6
-        PANELS  T_Q4_0, b8, 4b
-        PANELS  T_Q4_1, b8, 4b
-        PANELS  T_Q5_0, b16, 5b
-        PANELS  T_Q5_1, b16, 5b
-        xor     r10d, r10d
-.ret:
+; rdi = TN, r10 = 0 the kernel that unpacks it, 1 for whole rows, 2 for panels, 3 = the pair for them
+; -> rax = it, 0 if there is none (3: where the pair stands).  Changes only r10
+kernel_of:
+        mov     eax, [rdi+TN.type]
+        lea     r10, [r10+rax*4]
+        lea     rax, [kernel_tab]
+        mov     r10d, [rax+r10*4]
+        lea     rax, [image_base]
+        test    r10d, r10d
+        jz      .none
+        add     r10, rax
+        mov     rax, [r10]
+        ret
+.none:
+        xor     eax, eax
         ret
 
 section .rdata
 ; For every class: weights per unit (power of 2); bytes per unit of the unpacked
 ; weights, of their scales and of the activations; and how many units of
 ; ROW_GROUP rows and four columns stay in the first-level cache together, or
-; of a panel and four columns.
+; of a panel and four columns: multiples of 8, for blocks of 256 weights are 8 units of 32.
         align   4, db 0
 class_tab:
         dd      0, 0, 0, 0, 0, 0
@@ -238,12 +263,15 @@ mm_add:                                 ; rdi = matrix, rsi = results, edx = byt
         mov     [r8+MM.data], rax
         mov     r11d, [jb_cols]
         mov     [r8+MM.cols], r11d
-        call    unpack_kernel
+        xor     r10d, r10d
+        call    kernel_of
         mov     [r8+MM.unpack], rax
+        mov     r10d, 1
+        call    kernel_of
   %ifdef NO_ROWS                        ; to compare
-        xor     r9d, r9d
+        xor     eax, eax
   %endif
-        mov     [r8+MM.dot], r9
+        mov     [r8+MM.dot], rax
         mov     ebx, [rdi+TN.class]
         lea     r9, [k_tile_k4]
         lea     eax, [rbx-1]
@@ -253,16 +281,21 @@ mm_add:                                 ; rdi = matrix, rsi = results, edx = byt
         mov     [r8+MM.tile4], rax
         mov     rax, [r9+8]
         mov     [r8+MM.tile1], rax
-        call    panel_kernels
-        mov     rax, [r9]
+        mov     r10d, 3
+        call    kernel_of
+        test    rax, rax
+        jz      .no_panel
         mov     [r8+MM.ptile4], rax
-        mov     rax, [r9+8]
+        mov     rax, [r10+8]
         mov     [r8+MM.ptile1], rax
         xor     eax, eax
   %ifndef NO_PANELS                     ; to compare
-        cmp     r11d, 4
-        cmovae  rax, r10                ; panels are not worth it for a few columns
+        cmp     r11d, 4                 ; panels are not worth it for a few columns
+        jb      .no_panel
+        mov     r10d, 2
+        call    kernel_of
   %endif
+.no_panel:
         mov     [r8+MM.panel], rax
         ; the sizes of a unit
         imul    eax, ebx, 24
@@ -279,10 +312,22 @@ mm_add:                                 ; rdi = matrix, rsi = results, edx = byt
         add     r9, [rdi+TN.ne0]
         shr     r9, cl                  ; rounded up: the activations are zero there
         mov     [r8+MM.units], r9d
+        ; blocks of the file that make a unit, or units that are in a block
+        xor     r9d, r9d
         xor     edx, edx
-        div     dword [rdi+TN.blkn]     ; blocks of the file per unit
+        cmp     eax, [rdi+TN.blkn]
+        jb      .large
+        div     dword [rdi+TN.blkn]
+        jmp     .blocks
+.large:
+        mov     eax, [rdi+TN.blkn]
+        shr     eax, cl
+        bsf     r9d, eax
+        mov     eax, 1
+.blocks:
         imul    eax, [rdi+TN.blkb]
         mov     [r8+MM.pbytes], eax
+        mov     [r8+MM.pshift], r9d
         ; the activations
         mov     rax, [jb_xk]
         mov     rcx, [xk_stride]
@@ -460,7 +505,9 @@ job_matmul:
         mov     r8, [rbx+MM.tensor]
         lea     edi, [r12+r14]
         imul    rdi, [r8+TN.rowb]
+        mov     ecx, [rbx+MM.pshift]
         mov     eax, [rsp+F.seg]
+        shr     eax, cl                 ; segments begin where a block does
         imul    eax, [rbx+MM.pbytes]
         add     rdi, rax
         add     rdi, [rbx+MM.data]
@@ -472,7 +519,9 @@ job_matmul:
         imul    eax, [rbx+MM.wbytes]
         mov     rsi, [rsp+F.weights]
         add     rsi, rax
-        mov     ecx, [rsp+F.nseg]
+        mov     eax, [rsp+F.nseg]
+        shr     eax, cl
+        mov     ecx, eax
         call    [rbx+MM.unpack]
         inc     r14d
         cmp     r14d, [rsp+F.nrows]

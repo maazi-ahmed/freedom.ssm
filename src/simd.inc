@@ -136,6 +136,9 @@
 %macro PCMPEQB 3
         OP3     pcmpeqb, 1, %1, %2, %3
 %endmacro
+%macro PMAXUB 3
+        OP3     pmaxub, 1, %1, %2, %3
+%endmacro
 %macro PSHUFB 3                         ; bytes of a, chosen by b
         OP3     pshufb, 0, %1, %2, %3
 %endmacro
@@ -379,6 +382,10 @@ vconst_start:
         VCONST  c_80,      0x80808080
         VCONST  c_f0,      0xF0F0F0F0
         VCONST  c_08,      0x08080808
+        VCONST  c_40,      0x40404040
+        VCONST  c_43,      0x2B2B2B2B           ; 43 four times
+        VCONST  c_86,      0x56565656           ; above 256 / 3,
+        VCONST  c_171,     0xABABABAB           ;   and above twice that
         VCONST  c_8000,    0x00008000
         VCONST  c_h_abs,   0x00007FFF           ; parts of a half-precision number
         VCONST  c_h_exp,   0x00007C00
@@ -387,6 +394,7 @@ vconst_start:
         VCONST  c_w1,      0x00010001
         VCONST  c_8f,      8.0
         VCONST  c_16f,     16.0
+        VCONST  c_64f,     64.0
         VCONST  c_4v,      4.0
         VCONST  c_two_f,   2.0
         VCONST  c_at1,     0.66666666666        ; 2/3, 2/5, 2/7, 2/9: the series of atanh
@@ -407,7 +415,16 @@ c_scale32:                                      ; one of eight 16-bit numbers in
         times 16 db 2*i, 2*i + 1
     %assign i i+1
   %endrep
+c_iq4:                                          ; what the 16 nibbles stand for in IQ4 weights,
+        times 2 db -127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113
+c_fp4:                                          ;   and twice the floats that four bits can hold
+        times 2 db 0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12
 c_127:          dd      127.0
+c_8th:          dd      0.125
+c_4th:          dd      0.25
+c_9f:           dd      9.0
+c_43f:          dd      43.0
+c_2m10:         dd      0.0009765625
 c_two:          dd      2
 c_2m24:         dd      5.9604644775390625e-8
 c_4f:           dd      4.0

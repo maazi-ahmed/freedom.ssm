@@ -7,24 +7,43 @@
 ;   metadata:  key, type, value
 ;   tensors:   name, dimensions, type, offset
 ;   padding up to the alignment, then the tensor data
+;
+; A large model may be split into several files: name-00001-of-00003.gguf ...
+; All of them have this form.  The metadata of the first one is that of the
+; model, the others only say which part they are.
 ; ======================================================================
 
 KV_MAX          equ 2048
+PARTS_MAX       equ 512
+PART_PATH       equ 4096
+PART_END        equ 20                  ; letters of -00001-of-00003.gguf
+
+struc GP                                ; a file of the model
+  .base         resq 1
+  .size         resq 1
+  .list         resq 1                  ; its list of tensors
+  .ntens        resq 1
+  .data         resq 1                  ; the tensor data
+  .align        resq 1
+endstruc
 
 section .mbss
         alignb  8
-gg_base         resq 1
-gg_size         resq 1
-gg_data         resq 1                  ; address of the tensor data
+gg_size         resq 1                  ; bytes of all files together
 gg_ntens        resq 1
 gg_nkv          resq 1
 gg_tens         resq 1                  ; table of TN
 gg_path         resq 1
-gg_align        resd 1
+gg_files        resq 1
+gg_parts        resb PARTS_MAX * GP_size
+kv_new          resq 1                  ; the metadata of the file that was opened last
+kv_new_n        resq 1
 key_len         resd 1
 key_buf         resb 256
+        alignb  8
 kv_tab          resb KV_MAX * KV_size
 type_count      resd T_MAX
+part_path       resb PART_PATH
 
 section .rdata
 ; bytes of a metadata value of each type (0 = text or array)
@@ -39,19 +58,34 @@ gv_size:        db 1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8
 %endmacro
         align   16, db 0
 type_tab:
-        TYPEROW T_F32,  CL_F,   4,   1,   "F32"
-        TYPEROW T_F16,  CL_F,   2,   1,   "F16"
-        TYPEROW T_Q4_0, CL_B,   18,  32,  "Q4_0"
-        TYPEROW T_Q4_1, CL_O,   20,  32,  "Q4_1"
-        TYPEROW T_Q5_0, CL_B,   22,  32,  "Q5_0"
-        TYPEROW T_Q5_1, CL_O,   24,  32,  "Q5_1"
-        TYPEROW T_Q8_0, CL_B,   34,  32,  "Q8_0"
-        TYPEROW T_Q2_K, CL_K,   84,  256, "Q2_K"
-        TYPEROW T_Q3_K, CL_K,   110, 256, "Q3_K"
-        TYPEROW T_Q4_K, CL_K,   144, 256, "Q4_K"
-        TYPEROW T_Q5_K, CL_K,   176, 256, "Q5_K"
-        TYPEROW T_Q6_K, CL_K,   210, 256, "Q6_K"
-        TYPEROW T_BF16, CL_F,   2,   1,   "BF16"
+        TYPEROW T_F32,     CL_F,   4,   1,   "F32"
+        TYPEROW T_F16,     CL_F,   2,   1,   "F16"
+        TYPEROW T_Q4_0,    CL_B,   18,  32,  "Q4_0"
+        TYPEROW T_Q4_1,    CL_O,   20,  32,  "Q4_1"
+        TYPEROW T_Q5_0,    CL_B,   22,  32,  "Q5_0"
+        TYPEROW T_Q5_1,    CL_O,   24,  32,  "Q5_1"
+        TYPEROW T_Q8_0,    CL_B,   34,  32,  "Q8_0"
+        TYPEROW T_Q2_K,    CL_K,   84,  256, "Q2_K"
+        TYPEROW T_Q3_K,    CL_K,   110, 256, "Q3_K"
+        TYPEROW T_Q4_K,    CL_K,   144, 256, "Q4_K"
+        TYPEROW T_Q5_K,    CL_K,   176, 256, "Q5_K"
+        TYPEROW T_Q6_K,    CL_K,   210, 256, "Q6_K"
+        TYPEROW T_IQ2_XXS, CL_B,   66,  256, "IQ2_XXS"
+        TYPEROW T_IQ2_XS,  CL_K,   74,  256, "IQ2_XS"
+        TYPEROW T_IQ3_XXS, CL_B,   98,  256, "IQ3_XXS"
+        TYPEROW T_IQ1_S,   CL_K,   50,  256, "IQ1_S"
+        TYPEROW T_IQ4_NL,  CL_B,   18,  32,  "IQ4_NL"
+        TYPEROW T_IQ3_S,   CL_B,   110, 256, "IQ3_S"
+        TYPEROW T_IQ2_S,   CL_K,   82,  256, "IQ2_S"
+        TYPEROW T_IQ4_XS,  CL_B,   136, 256, "IQ4_XS"
+        TYPEROW T_IQ1_M,   CL_K,   56,  256, "IQ1_M"
+        TYPEROW T_BF16,    CL_F,   2,   1,   "BF16"
+        TYPEROW T_TQ1_0,   CL_B,   54,  256, "TQ1_0"
+        TYPEROW T_TQ2_0,   CL_B,   66,  256, "TQ2_0"
+        TYPEROW T_MXFP4,   CL_B,   17,  32,  "MXFP4"
+        TYPEROW T_NVFP4,   CL_F,   36,  64,  "NVFP4"
+        TYPEROW T_Q1_0,    CL_B,   18,  128, "Q1_0"
+        TYPEROW T_Q2_0,    CL_B,   18,  64,  "Q2_0"
         times   T_MAX*16 - ($-type_tab) db 0
 
 section .text
@@ -78,6 +112,142 @@ gg_text:
         ret
 
 gguf_open:                              ; rdi = path
+        SAVE    rbx, rbp, r12, r13, r14
+        mov     r12, rdi
+        call    part_open
+        LSTR    rdi, esi, "split.count"
+        call    part_number
+        mov     r14, rax                ; how many files
+        cmp     rax, 1
+        jle     .all
+        cmp     rax, PARTS_MAX
+        ja      gg_short
+
+        ; the names of the others differ from this one only in their number
+        mov     rdi, r12
+        call    str_len
+        mov     r13d, eax
+        cmp     eax, PART_PATH
+        jae     .bad_name
+        cmp     eax, PART_END
+        jb      .bad_name
+        lea     rdi, [part_path]
+        mov     rsi, r12
+        lea     ecx, [rax+1]
+        rep     movsb
+        lea     r13, [rdi-PART_END]     ; the number begins here
+        cmp     byte [r13-1], '-'
+        jne     .bad_name
+        cmp     dword [r13+5], '-of-'
+        jne     .bad_name
+        LSTR    rdi, esi, "split.no"
+        call    part_number
+        test    rax, rax
+        jz      .first
+        call    gguf_close              ; this is another part
+        lea     rdi, [part_path]
+        mov     r12, rdi
+        mov     eax, 1
+        call    part_name
+        call    part_open
+        LSTR    rdi, esi, "split.no"
+        call    part_number
+        test    rax, rax
+        jnz     .bad_part
+.first:
+        mov     rax, [kv_new_n]         ; the metadata of the others is not kept
+        mov     [gg_nkv], rax
+        mov     ebx, 1
+.part:
+        lea     eax, [rbx+1]
+        call    part_name
+        lea     rdi, [part_path]
+        call    part_open
+        LSTR    rdi, esi, "split.no"
+        call    part_number
+        cmp     rax, rbx
+        jne     .bad_part
+        inc     ebx
+        cmp     ebx, r14d
+        jb      .part
+.all:
+        cmp     qword [gg_nkv], 0
+        jne     .tensors
+        mov     rax, [kv_new_n]
+        mov     [gg_nkv], rax
+.tensors:
+        mov     rdi, [gg_ntens]
+        inc     rdi
+        imul    rdi, rdi, TN_size
+        call    mem_alloc
+        mov     [gg_tens], rax
+        mov     rdi, rax
+        lea     rbx, [gg_parts]
+        mov     ebp, [gg_files]
+.list:
+        mov     rsi, rbx
+        call    part_tensors
+        mov     rdi, rax
+        add     rbx, GP_size
+        dec     ebp
+        jnz     .list
+        RESTORE rbx, rbp, r12, r13, r14
+        ret
+.bad_name:
+        DIE     "this model is split into several files, and this one does not have the usual name (...-00001-of-00003.gguf)"
+.bad_part:
+        call    fail_begin
+        PRINT   "this file belongs to another model: "
+        mov     rdi, [gg_path]
+        call    out_z
+        jmp     fail_end
+
+part_name:                              ; writes the number eax at r13
+        mov     ecx, 5
+        mov     r8d, 10
+.digit:
+        xor     edx, edx
+        div     r8d
+        add     dl, '0'
+        mov     [r13+rcx-1], dl
+        dec     ecx
+        jnz     .digit
+        ret
+
+part_number:                            ; rdi, esi = key -> rax = its value in the last file, 0 without it
+        mov     rdx, [kv_new]
+        mov     rcx, [kv_new_n]
+        call    kv_in
+        test    rax, rax
+        jz      .ret
+        mov     rdi, rax
+        jmp     kv_int
+.ret:
+        ret
+
+gguf_close:                             ; lets go of all files
+        SAVE    rbx, rbp
+        lea     rbx, [gg_parts]
+        mov     ebp, [gg_files]
+.next:
+        dec     ebp
+        js      .done
+        mov     rdi, [rbx+GP.base]
+        mov     rsi, [rbx+GP.size]
+        call    plat_unmap
+        add     rbx, GP_size
+        jmp     .next
+.done:
+        xor     eax, eax
+        mov     [gg_files], rax
+        mov     [gg_size], rax
+        mov     [gg_ntens], rax
+        mov     [gg_nkv], rax
+        RESTORE rbx, rbp
+        ret
+
+; Opens a file and reads its metadata, up to the list of its tensors.  rdi = path
+part_open:
         SAVE    rbx, rbp, r12, r13, r14, r15
         mov     [gg_path], rdi
         call    plat_map_file
@@ -89,8 +259,14 @@ gguf_open:                              ; rdi = path
         call    out_z
         jmp     fail_end
 .mapped:
-        mov     [gg_base], rax
-        mov     [gg_size], rdx
+        imul    ebp, [gg_files], GP_size
+        inc     dword [gg_files]
+        lea     rcx, [gg_parts]
+        add     rbp, rcx
+        push    rbp
+        mov     [rbp+GP.base], rax
+        mov     [rbp+GP.size], rdx
+        add     [gg_size], rdx
         mov     r12, rax
         lea     r13, [rax+rdx]
         NEED    24
@@ -107,18 +283,23 @@ gguf_open:                              ; rdi = path
         DIE     "this version of the GGUF format is not supported"
 .version_ok:
         mov     rax, [r12+8]
-        mov     [gg_ntens], rax
-        mov     rax, [r12+16]
-        mov     [gg_nkv], rax
+        mov     r14, [r12+16]
         add     r12, 24
-        cmp     qword [gg_ntens], 1000000
+        cmp     rax, 1000000
         ja      gg_short
-        cmp     qword [gg_nkv], KV_MAX
+        mov     [rbp+GP.ntens], rax
+        add     [gg_ntens], rax
+        mov     rax, [gg_nkv]           ; behind what is there
+        cmp     r14, KV_MAX
         ja      gg_short
-
-        ; ---- metadata
+        lea     rcx, [rax+r14]
+        cmp     rcx, KV_MAX
+        ja      gg_short
+        imul    rax, rax, KV_size
         lea     rbx, [kv_tab]
-        mov     r14, [gg_nkv]
+        add     rbx, rax
+        mov     [kv_new], rbx
+        mov     [kv_new_n], r14
 .kv:
         test    r14, r14
         jz      .kv_done
@@ -176,15 +357,39 @@ gguf_open:                              ; rdi = path
         dec     r14
         jmp     .kv
 .kv_done:
+        pop     rbp
+        mov     [rbp+GP.list], r12
+        mov     qword [rbp+GP.align], 32
+        LSTR    rdi, esi, "general.alignment"
+        mov     rdx, [kv_new]
+        mov     rcx, [kv_new_n]
+        call    kv_in
+        test    rax, rax
+        jz      .aligned
+        mov     rdi, rax
+        call    kv_int
+        mov     eax, eax
+        mov     [rbp+GP.align], rax
+        test    eax, 15                 ; vector instructions want 16 at least
+        jnz     .bad_align
+        test    eax, eax
+        jnz     .aligned
+.bad_align:
+        DIE     "the alignment of the model file is not supported"
+.aligned:
+        RESTORE rbx, rbp, r12, r13, r14, r15
+        ret
 
-        ; ---- tensors
-        mov     rdi, [gg_ntens]
-        inc     rdi
-        imul    rdi, rdi, TN_size
-        call    mem_alloc
-        mov     [gg_tens], rax
-        mov     rbx, rax
-        mov     r14, [gg_ntens]
+; The list of tensors of a file.  rsi = GP, rdi = first TN for it -> rax = the next one
+part_tensors:
+        SAVE    rbx, rbp, r12, r13, r14, r15
+        mov     r15, rsi
+        mov     rbx, rdi
+        mov     r12, [r15+GP.list]
+        mov     r13, [r15+GP.base]
+        add     r13, [r15+GP.size]
+        mov     r14, [r15+GP.ntens]
+        push    rdi
 .tn:
         test    r14, r14
         jz      .tn_done
@@ -227,43 +432,27 @@ gguf_open:                              ; rdi = path
 .tn_done:
 
         ; ---- where the data begins
-        mov     ecx, 32
-        LSTR    rdi, esi, "general.alignment"
-        call    kv_find
-        test    rax, rax
-        jz      .aligned
-        mov     rdi, rax
-        call    kv_int
-        mov     ecx, eax
-.aligned:
-        test    ecx, 15                 ; vector instructions want 16 at least
-        jnz     .bad_align
-        test    ecx, ecx
-        jnz     .align_ok
-.bad_align:
-        DIE     "the alignment of the model file is not supported"
-.align_ok:
-        mov     [gg_align], ecx
+        mov     rcx, [r15+GP.align]
         mov     rax, r12
-        sub     rax, [gg_base]
+        sub     rax, [r15+GP.base]
         add     rax, rcx
         dec     rax
         xor     edx, edx
         div     rcx
         mul     rcx
-        mov     rdx, [gg_size]
+        mov     rdx, [r15+GP.size]
         cmp     rax, rdx
         jbe     .data_ok
-        cmp     qword [gg_ntens], 0     ; nothing follows in a file without tensors
+        cmp     qword [r15+GP.ntens], 0 ; nothing follows in a file without tensors
         jne     gg_short
         mov     rax, rdx
 .data_ok:
-        add     rax, [gg_base]
-        mov     [gg_data], rax
+        add     rax, [r15+GP.base]
+        mov     [r15+GP.data], rax
 
         ; ---- sizes and addresses of the tensors
-        mov     rbx, [gg_tens]
-        mov     r14, [gg_ntens]
+        pop     rbx
+        mov     r14, [r15+GP.ntens]
 .size:
         test    r14, r14
         jz      .done
@@ -298,20 +487,20 @@ gguf_open:                              ; rdi = path
         mul     qword [rbx+TN.ne3]
         jo      gg_short
         mov     [rbx+TN.bytes], rax
-        mov     rcx, [gg_base]
-        add     rcx, [gg_size]
-        sub     rcx, [gg_data]          ; bytes of data in the file
+        mov     rcx, [r15+GP.base]
+        add     rcx, [r15+GP.size]
+        sub     rcx, [r15+GP.data]      ; bytes of data in the file
         mov     rdx, [rbx+TN.data]
         cmp     rdx, rcx
         ja      gg_short
         sub     rcx, rdx
         cmp     rax, rcx
         ja      gg_short
-        mov     ecx, [gg_align]
-        dec     ecx
+        mov     rcx, [r15+GP.align]
+        dec     rcx
         test    rdx, rcx
         jnz     gg_short
-        add     rdx, [gg_data]
+        add     rdx, [r15+GP.data]
         mov     [rbx+TN.data], rdx
         jmp     .size_next
 .no_type:
@@ -321,17 +510,26 @@ gguf_open:                              ; rdi = path
         dec     r14
         jmp     .size
 .done:
+        mov     rax, rbx
         RESTORE rbx, rbp, r12, r13, r14, r15
         ret
 
 ; ---- metadata by name ------------------------------------------------
 
 kv_find:                                ; rdi, esi = key -> rax = entry or 0; rcx kept
-        SAVE    rbx, rcx, r12, r13, r14
+        push    rcx
+        lea     rdx, [kv_tab]
+        mov     rcx, [gg_nkv]
+        call    kv_in
+        pop     rcx
+        ret
+
+kv_in:                                  ; the same, only among the rcx entries from rdx on
+        SAVE    rbx, r12, r13, r14
         mov     r12, rdi
         mov     r13d, esi
-        lea     rbx, [kv_tab]
-        mov     r14, [gg_nkv]
+        mov     rbx, rdx
+        mov     r14, rcx
 .next:
         test    r14, r14
         jz      .none
@@ -348,7 +546,7 @@ kv_find:                                ; rdi, esi = key -> rax = entry or 0; rc
         xor     ebx, ebx
 .found:
         mov     rax, rbx
-        RESTORE rbx, rcx, r12, r13, r14
+        RESTORE rbx, r12, r13, r14
         ret
 
 ; The same for a key that begins with the architecture: ".block_count"
