@@ -380,6 +380,7 @@ engine_layout:                          ; rdi = address of the memory (0 to meas
         mov     [r15+LY.vcache], rax
         mov     eax, [rcx+LY.ring]
         mov     [r15+LY.ring], eax
+        jmp     .pool                   ; (its index can be its own nevertheless)
 .cached:
         add     r15, LY_size
         dec     r14d

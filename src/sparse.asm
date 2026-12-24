@@ -159,7 +159,7 @@ blocks_in:                              ; two more matrices for the input of att
 .ret:
         ret
 .all:
-        UNUSED S_IDX_Q, S_IDX_K, S_IDX_Q_NORM, S_IDX_K_NORM, S_IDX_KA, S_IDX_QB, S_IDX_PROJ, S_IDXC_GATE, S_IDXC_APE
+        UNUSED S_IDX_Q, S_IDX_K, S_IDX_Q_NORM, S_IDX_K_NORM, S_IDX_KA, S_IDX_QB, S_IDX_SSMAX, S_IDX_PROJ, S_IDXC_GATE, S_IDXC_APE
         ret
 
 idx_weights:                            ; -> esi = where the weights of the token for its block are

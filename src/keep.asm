@@ -180,7 +180,7 @@ keep_walk:
         mov     ebp, [hp_layers]
 .layer:
         cmp     dword [rbx+LY.caches], 0
-        je      .next
+        je      .index
         mov     r12d, [kw_past]         ; a ring that has not gone round has the tokens in order,
         mov     eax, [kw_high]
         cmp     eax, [rbx+LY.ring]
@@ -212,6 +212,10 @@ keep_walk:
         shl     rdx, 2
         mov     rsi, [rbx+LY.pool]
         call    keep_part
+        jmp     .next
+.index:                                 ; keys of another layer, but perhaps an index of its own
+        cmp     qword [rbx+LY.source], 0
+        jne     .pool
         jmp     .next
 .same:                                  ; keys that are values, too: cells made of several tokens stand behind them
         cmp     [rbx+LY.maker], rbx

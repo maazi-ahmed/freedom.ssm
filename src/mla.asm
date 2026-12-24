@@ -243,7 +243,10 @@ attn_mla:                               ; esi = input, edx = result
         call    g_begin
         mov     r13d, [rc_kv_rank]
         add     r13d, ebx
+        cmp     dword [r15+LY.caches], 0        ; (a layer may use the vectors of another one)
+        je      .no_vector
         GSLOT   S_KV_A, [rsp+4], r13d
+.no_vector:
         call    attn_gate_in
         call    blocks_in
         HAS     S_Q_A, .direct
@@ -270,11 +273,20 @@ attn_mla:                               ; esi = input, edx = result
 .queries:
         call    g_run
         mov     r13d, [rc_kv_rank]
+        cmp     dword [r15+LY.caches], 0
+        je      .no_norm
         NORM    S_KV_A_NORM, [rsp+4], [rsp+4], r13d
         call    .latent
+        HAS     S_K_NORM, .no_norm
+        mov     esi, [rsp+4]
+        add     esi, r13d
+        NORM    S_K_NORM, esi, esi, ebx
+.no_norm:
         ; the last floats of queries and keys rotate
         cmp     qword [r15+LY.rope], 0
         je      .no_rope
+        cmp     dword [r15+LY.caches], 0
+        je      .key_turned
         lea     rdi, [c_rope]
         mov     esi, [rsp+4]
         add     esi, r13d
@@ -285,6 +297,7 @@ attn_mla:                               ; esi = input, edx = result
         call    col_op
         mov     rcx, [r15+LY.rope]
         mov     [rax+OP.p], rcx
+.key_turned:
         lea     rdi, [c_rope]
         mov     esi, [rsp]
         add     esi, ebp
@@ -300,6 +313,8 @@ attn_mla:                               ; esi = input, edx = result
         sub     ebp, ebx                ; floats that do not rotate
         HAS     S_K_B, .old
 
+        test    ebx, ebx
+        jz      .no_part
         lea     rdi, [c_parts]
         lea     esi, [r13+REF(B_Q, 0)]
         lea     edx, [rbp+REF(B_W, 0)]
@@ -309,6 +324,7 @@ attn_mla:                               ; esi = input, edx = result
         call    col_op
         lea     ecx, [rbp+rbx]
         mov     [rax+OP.i], ecx
+.no_part:
         lea     rdi, [r15+S_K_B]
         mov     esi, REF(B_Q, 0)
         mov     edx, REF(B_W, 0)
@@ -317,6 +333,15 @@ attn_mla:                               ; esi = input, edx = result
         mov     r9d, [r15+LY.hk]
         mov     r10d, r13d
         call    e_heads_mul
+        HAS     S_ATTN_SSMAX, .as_they_are
+        lea     rdi, [r15+S_ATTN_SSMAX]
+        mov     esi, REF(B_Q, 0)
+        mov     ecx, [rc_kv_rank]
+        add     ecx, ebx
+        mov     r8d, [r15+LY.heads]
+        mov     r9d, [r15+LY.hk]
+        call    e_ssmax
+.as_they_are:
         call    attn_core
         lea     rdi, [r15+S_V_B]
         mov     esi, REF(B_W, 0)
