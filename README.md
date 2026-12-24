@@ -132,7 +132,7 @@ Install NASM (`winget install NASM.NASM`, `apt install nasm`, `brew install nasm
 | `unix.asm` | what these two have in common |
 | `parts.inc` | gives the code of each file a section of its own, so that NASM needs seconds and not minutes |
 | `gguf.asm`, `load.asm` | opens a model file and checks it |
-| `vocab.asm`, `split.asm` | text to tokens and back; the rules for where words begin |
+| `vocab.asm`, `split.asm`, `pieces.asm` | text to tokens and back; the rules for where words begin; WordPiece, Unigram, RWKV and PLaMo |
 | `jinja.asm`, `jfuncs.asm` | an interpreter for chat templates |
 | `arch.asm` | what makes each architecture different: a table and small functions |
 | `build.asm`, `plan.asm` | the calculation as a list of operations, made when a model is loaded, and its execution |

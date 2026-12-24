@@ -57,6 +57,7 @@ add_eos         resd 1                  ; the end token stands behind a text,
 add_sep         resd 1                  ;   and the other one between two texts
 add_space       resd 1                  ; the tokenizer puts a space before a text
 space_first     resd 1                  ;   1: only before the whole text, and if there is none already
+space_always    resd 1                  ;   1: metaspace prepend_scheme = "always" (mmbert)
 extra_ws        resd 1                  ; remove_extra_whitespaces (UGM)
 ws_suffix       resd 1                  ; treat_whitespace_as_suffix (UGM)
 esc_ws          resd 1                  ; escape_whitespaces
@@ -204,6 +205,7 @@ vocab_load:
         mov     [sp_strip], eax
         mov     dword [sp_lstrip_id], -1
         mov     [space_first], eax
+        mov     [space_always], eax
         mov     [extra_ws], eax
         mov     [ws_suffix], eax
         mov     [esc_ws], eax
@@ -409,13 +411,24 @@ vocab_load:
         jz      .scheme_known
         mov     rdi, rax
         call    kv_text
-        mov     rdi, rax
-        mov     esi, edx
+        mov     r12, rax
+        mov     r13d, edx
+        mov     dword [space_first], 0
+        mov     dword [space_always], 0
+        mov     rdi, r12
+        mov     esi, r13d
         LSTR    rdx, ecx, "first"
         call    str_eq
-        sete    al
-        movzx   eax, al
-        mov     [space_first], eax
+        jne     .chk_always
+        mov     dword [space_first], 1
+        jmp     .scheme_known
+.chk_always:
+        mov     rdi, r12
+        mov     esi, r13d
+        LSTR    rdx, ecx, "always"
+        call    str_eq
+        jne     .scheme_known
+        mov     dword [space_always], 1
 .scheme_known:
         cmp     dword [vt_kind], VK_SCORES
         je      .bos_known
@@ -546,6 +559,11 @@ vocab_kind:
         LSTR    rdx, ecx, "gpt2"
         call    str_eq
         je      .pairs
+        mov     rdi, r12
+        mov     esi, r13d
+        LSTR    rdx, ecx, "whitespace"
+        call    str_eq
+        je      .pairs_ws
         call    fail_begin
         PRINT   "this model has a vocabulary of the kind '"
         mov     rdi, r12
@@ -608,6 +626,9 @@ vocab_kind:
         mov     dword [norm_lower], 1
         mov     dword [norm_strip], 1
         jmp     .ret
+.pairs_ws:
+        LSTR    rdi, esi, "whitespace"
+        jmp     .choose
 .pairs:
         LSTR    rdi, esi, "tokenizer.ggml.pre"
         call    kv_find
@@ -639,6 +660,21 @@ vocab_kind:
         jz      .kind
         mov     dword [vt_kind], VK_PLAIN
 .kind:
+        test    ebx, RF_RAW
+        jz      .raw_ok
+        mov     dword [esc_ws], 1
+        test    ebx, RF_SOPRANO|RF_WS
+        jz      .raw_ok
+        mov     dword [esc_ws], 0
+.raw_ok:
+        test    ebx, RF_MMBERT
+        jz      .mm_ok
+        mov     dword [space_always], 1
+.mm_ok:
+        test    ebx, RF_WS
+        jz      .ws_ok
+        mov     dword [norm_lower], 0
+.ws_ok:
         mov     eax, ebx
         shr     eax, 1                  ; RF_BOS
         and     eax, 1
@@ -1480,25 +1516,184 @@ tok_emit:                               ; edi = token
 ; Byte pairs: every word by itself.  rdi = text (valid UTF-8), esi = bytes
 pairs_encode:
         SAVE    rbx, rbp, r12, r13, r14, r15
+        mov     rax, [split_rule]
+        mov     eax, [rax+RU.flags]
+        test    eax, RF_WS
+        jnz     .pre_ws
+        test    eax, RF_SOPRANO
+        jnz     .pre_soprano
+        jmp     .go
+.pre_ws:
+        ; Drop whitespace and optionally lowercase; encode each non-ws segment
+        test    esi, esi
+        jz      .done
+        mov     r12, rdi
+        mov     r13d, esi
+        lea     rdi, [r13*3+64]
+        call    plat_alloc
+        mov     rbp, rax                ; segment buffer
+        mov     r14, rax                ; write cursor
+        lea     r15, [r12+r13]          ; end of input
+        mov     rsi, r12
+.ws_loop:
+        cmp     rsi, r15
+        jae     .ws_eof
+        mov     rdx, r15
+        call    utf8_next
+        mov     ebx, eax
+        mov     edi, ebx
+        call    char_class
+        test    eax, UC_Z << 24
+        jz      .ws_char
+        call    .ws_flush
+        jmp     .ws_loop
+.ws_char:
+        mov     eax, ebx
+        cmp     dword [norm_lower], 0
+        je      .ws_put
+        push    rsi
+        mov     edi, ebx
+        call    uni_tolower
+        pop     rsi
+.ws_put:
+        mov     rdi, r14
+        call    utf8_put
+        mov     r14, rdi
+        jmp     .ws_loop
+.ws_eof:
+        call    .ws_flush
+        mov     rdi, rbp
+        call    plat_free
+        jmp     .done
+.ws_flush:
+        cmp     r14, rbp
+        je      .ws_f_ret
+        SAVE    rsi, r15
+        mov     rdi, rbp
+        mov     rsi, r14
+        sub     rsi, rbp
+        call    .core_one
+        RESTORE rsi, r15
+        mov     r14, rbp
+.ws_f_ret:
+        ret
+.pre_soprano:
+        ; Collapse whitespace to single ' ' and lowercase (U+0130 -> i + U+0307)
+        test    esi, esi
+        jz      .done
+        mov     r12, rdi
+        mov     r13d, esi
+        lea     rdi, [r13*3+64]
+        call    plat_alloc
+        mov     rbp, rax
+        mov     r14, rax
+        lea     r15, [r12+r13]
+        mov     rsi, r12
+        xor     ebx, ebx                ; prev was whitespace
+.sop_loop:
+        cmp     rsi, r15
+        jae     .sop_eof
+        mov     rdx, r15
+        call    utf8_next
+        mov     r12d, eax
+        mov     edi, r12d
+        call    char_class
+        test    eax, UC_Z << 24
+        jz      .sop_char
+        test    ebx, ebx
+        jnz     .sop_loop
+        mov     byte [r14], ' '
+        inc     r14
+        mov     ebx, 1
+        jmp     .sop_loop
+.sop_char:
+        xor     ebx, ebx
+        cmp     r12d, 0x0130
+        jne     .sop_lo
+        mov     word [r14], 0xCC69      ; "i\xCC\x87"
+        mov     byte [r14+2], 0x87
+        add     r14, 3
+        jmp     .sop_loop
+.sop_lo:
+        push    rsi
+        mov     edi, r12d
+        call    uni_tolower
+        pop     rsi
+        mov     rdi, r14
+        call    utf8_put
+        mov     r14, rdi
+        jmp     .sop_loop
+.sop_eof:
+        mov     rdi, rbp
+        mov     rsi, r14
+        sub     rsi, rbp
+        push    rbp
+        call    .split_words_go
+        pop     rdi
+        call    plat_free
+        jmp     .done
+.core_one:
+        ; Encode one pre-split word directly without re-splitting
+        SAVE    rbx, rbp, r12, r13, r14, r15
+        mov     r12, rdi                ; src
+        mov     r13d, esi               ; len
+        mov     rdi, [tk_esc]
+        mov     r14, [tk_sym]
+        xor     ebx, ebx
+        lea     r15, [r12+r13]
+        mov     rsi, r12
+.co_char:
+        cmp     rsi, r15
+        jae     .co_join
+        mov     rdx, r15
+        call    utf8_next
+        mov     r13, rdi
+        call    utf8_put
+        call    .symbol
+        jmp     .co_char
+.co_join:
+        mov     edi, ebx
+        call    join_symbols
+        RESTORE rbx, rbp, r12, r13, r14, r15
+        ret
+.go:
+        call    .split_words_go
+        jmp     .done
+.split_words_go:
+        SAVE    rbx, rbp, r12, r13, r14, r15
         call    split_words
         mov     r15d, eax               ; characters
         xor     r12d, r12d
 .word:
         cmp     r12d, r15d
-        jae     .done
+        jae     .sw_done
         mov     rdi, [tk_esc]           ; the word as the vocabulary writes it
         mov     r14, [tk_sym]           ; and its first symbols
         xor     ebx, ebx
         mov     rax, [split_text]
         mov     ebp, [rax+r12*4]
         and     ebp, 0xFFFFFF           ; its first character
+        cmp     dword [space_always], 0
+        je      .char
+        cmp     ebp, 10                 ; newline chunks stay untouched
+        je      .char
+        ; metaspace prepend_scheme=always: prepend U+2581 if first char is not space
+        cmp     ebp, ' '
+        je      .char
+        cmp     ebp, 0x2581
+        je      .char
+        mov     r13, rdi
+        mov     word [rdi], 0x96E2
+        mov     byte [rdi+2], 0x81
+        add     rdi, 3
+        call    .symbol
 .char:
         mov     rax, [split_text]
         mov     eax, [rax+r12*4]
         and     eax, 0xFFFFFF
-        inc     r12d
         cmp     dword [vt_kind], VK_PLAIN
-        je      .plain
+        je      .plain_chk
+        inc     r12d
         cmp     eax, 128
         jb      .byte
         push    rdi                     ; every byte of a character is a symbol
@@ -1520,10 +1715,34 @@ pairs_encode:
 .byte:
         call    .put_byte
         jmp     .char_done
+.plain_chk:
+        cmp     dword [space_always], 0
+        je      .plain_inc
+        cmp     ebp, 10
+        je      .plain_inc
+        test    ebx, ebx
+        jz      .plain_inc
+        cmp     eax, ' '
+        je      .mm_split
+        cmp     eax, 0x2581
+        jne     .plain_inc
+.mm_split:
+        ; finish the sub-word before this escaped space and start a new one
+        push    rax
+        mov     edi, ebx
+        call    join_symbols
+        pop     rax
+        mov     rdi, [tk_esc]
+        xor     ebx, ebx
+.plain_inc:
+        inc     r12d
 .plain:
+        cmp     dword [esc_ws], 0
+        je      .plain_raw
         mov     ecx, 0x2581
         cmp     eax, ' '
         cmove   eax, ecx
+.plain_raw:
         mov     r13, rdi
         call    utf8_put
         call    .symbol
@@ -1555,6 +1774,9 @@ pairs_encode:
         mov     edi, ebx
         call    join_symbols
         jmp     .word
+.sw_done:
+        RESTORE rbx, rbp, r12, r13, r14, r15
+        ret
 .done:
         RESTORE rbx, rbp, r12, r13, r14, r15
         ret
@@ -1743,6 +1965,15 @@ join_symbols:
         call    tok_emit
         jmp     .out_next
 .as_bytes:
+        mov     rax, [split_rule]
+        test    dword [rax+RU.flags], RF_SOPRANO
+        jz      .as_bytes_fb
+        mov     edi, [tok_unk]
+        test    edi, edi
+        js      .out_next
+        call    tok_emit
+        jmp     .out_next
+.as_bytes_fb:
         mov     r15d, [r12+SY.n]
         mov     ebp, [r12+SY.off]
         add     rbp, [tk_esc]
@@ -1984,6 +2215,11 @@ piece_at:                               ; the same with other room for the text:
         je      .verbatim
         cmp     ecx, VK_PLAMO3
         je      .verbatim
+        cmp     ecx, VK_PLAIN
+        jne     .char
+        mov     rcx, [split_rule]
+        test    dword [rcx+RU.flags], RF_SOPRANO
+        jnz     .verbatim
         jmp     .char
 .verbatim:
         mov     rax, rsi

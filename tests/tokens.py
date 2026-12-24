@@ -83,7 +83,7 @@ def vocabulary(args, path):
         blobs += [bytes(rng.choice(b'ab \n\x80\xbf\xc3\xe2\x82\xf0\x9f') for _ in range(rng.randint(1, 20))) for _ in range(300)]
     count, wrong = compare(args, path, work, 'texts', [b for b in blobs if b])
     info = run(OURS, '-m', path, '--info').decode('utf-8', 'replace').splitlines()[-1]      # N tokens; a reply ends at 1 x 2 y
-    ends = info.split(' ends at ')[1].split()[::2]
+    ends = info.split(' ends at')[1].strip().split()[::2]
     want = run(args.ref, path, '-', 'ends').decode().split()
     if sorted(ends) != sorted(want):
         wrong.append(f'tokens that end a reply: ours {ends}, llama.cpp {want}')
@@ -370,6 +370,69 @@ def kind_plamo(args, model_name):
     return [(model_name, count, wrong)]
 
 
+def kind_pre_extra(args):
+    """Artificial vocabularies for mmbert, soprano, whitespace and zonos3."""
+    work = args.work / 'kinds'
+    work.mkdir(parents=True, exist_ok=True)
+    rng = random.Random('pre-extra')
+    base_chars = list('abcdefghijklmnopqrstuvwxyz0123456789.,!?\n') + ['\u2581', '\u00e9', '\u0307', '\u4e2d', '\ufffd']
+    out = []
+
+    # 1. mmbert (VK_PLAIN, prepend_scheme=always, newline whole-word)
+    toks = ['<unk>', '<s>', '</s>', '<mask>'] + base_chars + ['\u2581a', '\u2581ab', '\u2581hello', 'ab', 'bc', '\n\n', '\u2581\u2581']
+    ttypes = [2, 3, 3, 3] + [1] * (len(toks) - 4)
+    merges = ['\u2581 a', '\u2581a b', 'a b', 'b c', '\n \n', '\u2581 \u2581']
+    path = work / 'mmbert.gguf'
+    write_gguf(path, {'general.architecture': 'bert', 'tokenizer.ggml.model': 'gpt2', 'tokenizer.ggml.pre': 'mmbert',
+                      'tokenizer.ggml.tokens': toks, 'tokenizer.ggml.merges': merges,
+                      'tokenizer.ggml.token_type': (5, ttypes),
+                      'tokenizer.ggml.bos_token_id': 1, 'tokenizer.ggml.eos_token_id': 2,
+                      'tokenizer.ggml.unknown_token_id': 0}, {})
+    blobs = [t.encode('utf-8') for t in ['hello world', '  ab  bc\n\nabc', '\n\n\n', 'a <mask> b'] + texts(rng, min(args.count, 300))]
+    blobs = [b for b in blobs if b]
+    count, wrong = compare(args, path, work, 'mmbert', blobs)
+    wrong += check_pieces_and_ends(args, path, work)
+    path.unlink()
+    out.append(('mmbert', count, wrong))
+
+    # 2. soprano (collapse ws, lowercase + U+0130->i+0307, unk fallback, verbatim piece)
+    toks = ['<unk>', '<s>', '</s>', ' '] + base_chars + ['ab', 'bc', 'i\u0307', 'hello', 'world', '\u2581a']
+    ttypes = [2, 3, 3, 1] + [1] * (len(toks) - 4)
+    merges = ['a b', 'b c', 'i \u0307']
+    path = work / 'soprano.gguf'
+    write_gguf(path, {'general.architecture': 'llama', 'tokenizer.ggml.model': 'gpt2', 'tokenizer.ggml.pre': 'soprano',
+                      'tokenizer.ggml.tokens': toks, 'tokenizer.ggml.merges': merges,
+                      'tokenizer.ggml.token_type': (5, ttypes),
+                      'tokenizer.ggml.bos_token_id': 1, 'tokenizer.ggml.eos_token_id': 2,
+                      'tokenizer.ggml.unknown_token_id': 0}, {})
+    blobs = [t.encode('utf-8') for t in ['Hello   WORLD\n\t\u0130stanbul', 'a_b_c 123', 'e\u0301', 'XYZ \u2581a'] + texts(rng, min(args.count, 300))]
+    blobs = [b for b in blobs if b]
+    count, wrong = compare(args, path, work, 'soprano', blobs)
+    wrong += check_pieces_and_ends(args, path, work)
+    path.unlink()
+    out.append(('soprano', count, wrong))
+
+    # 3. whitespace (model=whitespace, lowercase 0 and 1)
+    for tag, model, lo in [('whitespace-lo0', 'whitespace', False), ('whitespace-lo1', 'whitespace', True)]:
+        toks = ['<unk>', '<s>', '</s>'] + base_chars + ['A', 'B', 'C', 'ab', 'bc', 'AB']
+        ttypes = [2, 3, 3] + [1] * (len(toks) - 3)
+        merges = ['a b', 'b c', 'A B']
+        meta = {'general.architecture': 'bert', 'tokenizer.ggml.model': model, 'tokenizer.ggml.pre': 'whitespace',
+                'tokenizer.ggml.tokens': toks, 'tokenizer.ggml.merges': merges,
+                'tokenizer.ggml.token_type': (5, ttypes),
+                'tokenizer.ggml.bos_token_id': 1, 'tokenizer.ggml.eos_token_id': 2,
+                'tokenizer.ggml.unknown_token_id': 0, 'tokenizer.ggml.normalizer.lowercase': lo}
+        path = work / f'{tag}.gguf'
+        write_gguf(path, meta, {})
+        blobs = [t.encode('utf-8') for t in ['  AB  bc\t\nabc  ', 'Hello WORLD', '\u0130stanbul'] + texts(rng, min(args.count, 250))]
+        blobs = [b for b in blobs if b]
+        count, wrong = compare(args, path, work, tag, blobs)
+        path.unlink()
+        out.append((tag, count, wrong))
+
+    return out
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('--tools', type=Path, required=True)
@@ -392,10 +455,12 @@ def main():
     if names is None:
         source = (HERE.parent / 'src' / 'split.asm').read_text(encoding='utf-8')
         names = [n for part in re.findall(r'^ +NAMES +((?:.*\\\n)*.*)', source, re.M) for n in re.findall(r'"([^"]+)"', part)]
-        names = [n for n in names if n not in ('gemma4', 'granite-embed-multi-311m', 'sarvam-moe', 'domyn-small')]     # not in bytes
+        names = [n for n in names if n not in ('gemma4', 'granite-embed-multi-311m', 'sarvam-moe', 'domyn-small',
+                                              'mmbert', 'soprano', 'whitespace')]     # not in bytes
     kind_fns = {'bert': kind_bert, 't5': kind_t5, 'rwkv': kind_rwkv,
                 'plamo2': lambda a: kind_plamo(a, 'plamo2'),
-                'plamo3': lambda a: kind_plamo(a, 'plamo3')}
+                'plamo3': lambda a: kind_plamo(a, 'plamo3'),
+                'pre': kind_pre_extra}
     kind_names = args.kinds or []
     bad = 0
     results = []

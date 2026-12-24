@@ -139,6 +139,8 @@ cs_table:
         SET cs_upper,      UC_NOT_SMALL|UC_M,   0, 0,             0     ; every letter but small ones
         SET cs_lower,      UC_NOT_CAPITAL|UC_M, 0, 0,             0     ; every letter but capitals
         SET cs_word,       UC_L|UC_M|UC_N,      0, r_low_line,    0
+        SET cs_word_nom,   UC_L|UC_N,           0, r_low_line,    0
+        SET cs_not_word_nom, UC_L|UC_N|UC_Z,    1, r_low_line,    0
         SET cs_decimal,    0,                   0, r_decimal,     0
         SET cs_han,        0,                   0, r_han,         0
         SET cs_upper_k2,   UC_NOT_SMALL|UC_M,   0, 0,             r_han
@@ -454,6 +456,19 @@ p_ds_east:      ALT     {some,cs_ds_east}
                 STOP
 p_blank_end:    ALT     {some,cs_space}, {last}
                 STOP
+p_soprano:
+        ALT     {some,cs_space}
+        ALT     {some,cs_word_nom}
+        ALT     {some,cs_not_word_nom}
+        STOP
+p_zonos3:
+        ALT     {times,cs_number,1,3}
+        ALT     {opt,cs_blank}, {times,cs_other,2,-1}, {any,cs_lines2}
+        ALT     {some,cs_blank}, {not,cs_black}
+        STOP
+p_whitespace:
+        ALT     {some,cs_black}
+        STOP
 
 ; ---- rules: the names are those of tokenizer.ggml.pre ----------------
 
@@ -463,6 +478,9 @@ RF_RAW          equ 4                   ; tokens are plain UTF-8, a space is wri
 RF_LINES        equ 8                   ; the same as RF_WHOLE for words of nothing but newlines
 RF_NO_BOS       equ 16                  ; there is no begin token
 RF_SEP          equ 32                  ; two texts have a separator between them
+RF_MMBERT       equ 64                  ; escape spaces to U+2581, prepend_scheme=always
+RF_SOPRANO      equ 128                 ; collapse ws to ' ', lowercase (0130->i+0307), unk fallback, verbatim piece
+RF_WS           equ 256                 ; split on ws (drop ws), optional lowercase, plain UTF-8
 
 struc RU
   .flags        resd 1
@@ -571,6 +589,14 @@ split_rules:
 rule_gemma4:
         RULE    RF_BOS|RF_RAW|RF_LINES, p_newlines
         NAMES   "gemma4", "granite-embed-multi-311m"
+        RULE    RF_RAW|RF_LINES|RF_MMBERT, p_newlines
+        NAMES   "mmbert"
+        RULE    RF_RAW|RF_SOPRANO, p_number, p_soprano
+        NAMES   "soprano"
+        RULE    RF_RAW|RF_WS, p_whitespace
+        NAMES   "whitespace"
+        RULE    0, p_zonos3
+        NAMES   "zonos3"
         RULE    RF_RAW, p_newlines
         NAMES   "sarvam-moe", "domyn-small"
         dd      -1
