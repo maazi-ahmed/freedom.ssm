@@ -77,6 +77,7 @@ batch_shared:   dd      b_mul, b_moe, b_heads_mul, c_norm, c_add, c_addf, c_mul,
                 dd      c_small_mul, c_sparse, c_hyper, c_turn, c_turn_back, c_addw, c_heads_addw, c_streams_read
                 dd      c_lora, c_lora_experts
                 dd      c_streams_write, c_streams_mean, c_streams_add, c_hrm_load, c_cham_qkbias, c_cham_mask
+                dd      b_net, b_take
   %ifdef VULKAN
                 dd      b_gpu                   ; (it knows the runs)
   %endif

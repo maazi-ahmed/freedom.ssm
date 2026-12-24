@@ -52,6 +52,7 @@ engine_init:                            ; after model_load; n_ctx, n_batch, n_th
         call    plan_build
         call    lora_used
         jne     .plan
+        call    net_cut                 ; layers of other computers
         call    gpu_choose
 .size:
         xor     edi, edi
@@ -102,7 +103,8 @@ engine_init:                            ; after model_load; n_ctx, n_batch, n_th
         mov     [logits], rax
         call    seq_batch
         call    rope_init
-        jmp     gpu_ready
+        call    gpu_ready
+        jmp     net_setup
 .kv_unsaid:                             ; what is forgotten after every text needs little room
         cmp     dword [rc_whole], 0
         jne     .kv_exact
@@ -294,6 +296,8 @@ engine_layout:                          ; rdi = address of the memory (0 to meas
         cmova   eax, ecx
 .ring:
         mov     [r15+LY.ring], eax
+        cmp     dword [r15+LY.away], 0  ; its memory is elsewhere
+        jne     .cached
         cmp     dword [r15+LY.same], 0
         jne     .same
         cmp     dword [r15+LY.sees], SEES_TEXT
@@ -412,12 +416,18 @@ engine_layout:                          ; rdi = address of the memory (0 to meas
         dec     r14d
         jnz     .layer
         mov     [state_base], r12
+        mov     qword [state_all], 0
         lea     r15, [layers]
         mov     r14d, [hp_layers]
 .state:
         mov     rdi, [r15+LY.state_bytes]
         test    rdi, rdi
         jz      .no_state
+        lea     rax, [rdi+63]
+        and     rax, -64
+        add     [state_all], rax
+        cmp     dword [r15+LY.away], 0
+        jne     .no_state
         CARVE   r15+LY.state
 .no_state:
         add     r15, LY_size
@@ -426,6 +436,8 @@ engine_layout:                          ; rdi = address of the memory (0 to meas
         mov     rdi, r12
         sub     rdi, [state_base]
         mov     [state_total], rdi
+        mov     rdi, [state_all]        ; (all computers count the same copies)
+        test    rdi, rdi
         jz      .no_states
         xor     edx, edx                ; and copies of them
         mov     eax, SNAP_BYTES

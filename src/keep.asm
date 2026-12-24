@@ -67,6 +67,10 @@ keep_can:                               ; ZF set: this model forgets every text 
         xor     eax, eax
         cmp     dword [rc_whole], 0
         sete    al
+        cmp     dword [peers_n], 0      ; nor when workers have a part of it (not yet)
+        je      .said
+        xor     eax, eax
+.said:
         test    eax, eax
         ret
 

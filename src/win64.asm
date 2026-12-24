@@ -30,7 +30,7 @@ DLLIMPORT kernel32, "KERNEL32.dll", \
 DLLIMPORT synch, "api-ms-win-core-synch-l1-2-0.dll", \
         WaitOnAddress, WakeByAddressAll
 DLLIMPORT ws2_32, "WS2_32.dll", \
-        WSAStartup, socket, bind, listen, accept, recv, send, closesocket, setsockopt, shutdown, WSAPoll
+        WSAStartup, socket, bind, listen, accept, recv, send, closesocket, setsockopt, shutdown, WSAPoll, connect
 DLLIMPORT winhttp, "WINHTTP.dll", \
         WinHttpOpen, WinHttpConnect, WinHttpOpenRequest, WinHttpSetOption, WinHttpAddRequestHeaders, \
         WinHttpSendRequest, WinHttpReceiveResponse, WinHttpQueryHeaders, WinHttpReadData, WinHttpCloseHandle, \
@@ -966,6 +966,113 @@ plat_hangup:                            ; rdi = socket
         WCALL   closesocket
         RESTORE rbx
         ret
+
+plat_connect:                           ; edi = IPv4 address, its first byte lowest, esi = port -> rax = socket, -1 = none
+        SAVE    rbx, r12, r13
+        mov     r12d, edi
+        mov     r13d, esi
+        mov     ecx, 0x0202
+        lea     rdx, [wsa_data]
+        WCALL   WSAStartup
+        mov     ecx, 2                  ; IPv4
+        mov     edx, 1                  ; stream
+        mov     r8d, 6                  ; TCP
+        WCALL   socket
+        cmp     rax, -1
+        je      .ret
+        mov     rbx, rax
+        mov     eax, r13d
+        xchg    al, ah
+        shl     eax, 16
+        or      eax, 2
+        mov     [sock_to], eax
+        mov     [sock_to+4], r12d
+        mov     qword [sock_to+8], 0
+        mov     rcx, rbx
+        lea     rdx, [sock_to]
+        mov     r8d, 16
+        WCALL   connect
+        test    eax, eax
+        jnz     .fail
+        mov     dword [sock_opt], 1     ; send every piece at once
+        mov     rcx, rbx
+        mov     edx, 6
+        mov     r8d, 1
+        lea     r9, [sock_opt]
+        WCALL   setsockopt, 4
+        mov     rax, rbx
+        jmp     .ret
+.fail:
+        mov     rcx, rbx
+        WCALL   closesocket
+        mov     rax, -1
+.ret:
+        RESTORE rbx, r12, r13
+        ret
+
+plat_sock_time:                         ; rdi = socket, esi = seconds that a transfer may stand still, 0 = for ever;
+        SAVE    rbx                     ;   a side that is silently gone is noticed, too
+        mov     rbx, rdi
+        imul    eax, esi, 1000
+        mov     [sock_opt], eax
+        mov     rcx, rbx
+        mov     edx, 0xFFFF
+        mov     r8d, 0x1006
+        lea     r9, [sock_opt]
+        WCALL   setsockopt, 4
+        mov     rcx, rbx
+        mov     edx, 0xFFFF
+        mov     r8d, 0x1005
+        lea     r9, [sock_opt]
+        WCALL   setsockopt, 4
+        mov     dword [sock_opt], 1
+        mov     rcx, rbx
+        mov     edx, 0xFFFF
+        mov     r8d, 8                  ; SO_KEEPALIVE
+        lea     r9, [sock_opt]
+        WCALL   setsockopt, 4
+        RESTORE rbx
+        ret
+
+plat_reserve:                           ; rdi = bytes -> rax = addresses for them without memory yet, 0 = none
+        xor     ecx, ecx
+        mov     rdx, rdi
+        mov     r8d, 0x2000             ; reserve
+        mov     r9d, 4
+        WCALL   VirtualAlloc
+        ret
+
+plat_commit:                            ; rdi = address in them, rsi = bytes -> eax = 1: there is memory now, zeroed
+        mov     rcx, rdi
+        mov     rdx, rsi
+        mov     r8d, 0x1000             ; commit
+        mov     r9d, 4
+        WCALL   VirtualAlloc
+        test    rax, rax
+        setne   al
+        movzx   eax, al
+        ret
+
+plat_release:                           ; rdi = what plat_reserve gave, rsi = bytes
+        mov     rcx, rdi
+        xor     edx, edx
+        mov     r8d, 0x8000
+        WCALL   VirtualFree
+        ret
+
+plat_free_memory:                       ; -> rax = bytes of memory that are free
+        sub     rsp, 64
+        mov     dword [rsp], 64
+        mov     rcx, rsp
+        WCALL   GlobalMemoryStatusEx
+        mov     rax, [rsp+16]
+        add     rsp, 64
+        ret
+
+section .bss
+        alignb  8
+sock_to         resb 16
+section CODE
 
 section .rdata
         align   2, db 0

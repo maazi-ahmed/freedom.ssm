@@ -112,6 +112,8 @@
         SOURCE  "keep.asm"
         SOURCE  "batch.asm"
         SOURCE  "seats.asm"
+        SOURCE  "net.asm"
+        SOURCE  "worker.asm"
         SOURCE  "many.asm"
         SOURCE  "tape.asm"
         SOURCE  "draft.asm"

@@ -151,6 +151,9 @@ option_table:
         OPT     OK_TEXT,  opt_host,        "--host"
         OPT     OK_INT,   opt_port,        "--port"
         OPT     OK_TEXT,  opt_api_key,     "--api-key"
+        ; several computers
+        OPT     OK_TEXT,  opt_workers,     "--workers", "--rpc"
+        OPT     OK_TEXT,  opt_key,         "--key"
         OPT     OK_TEXT,  opt_alias,       "-a", "--alias"
         OPT     OK_FLAG,  opt_open,        "--open"
         OPT     OK_FLAG,  opt_no_open,     "--no-open", "--no-browser"
@@ -256,6 +259,7 @@ word_table:
         COMMAND word_remove, "rm", "remove"
         COMMAND word_embed,  "embed", "embedding"
         COMMAND word_bench,  "bench"
+        COMMAND word_worker, "worker"
         COMMAND word_help,   "help"
         dd      0
 
@@ -323,6 +327,12 @@ help_text:
         db "       --prompt-share N       tokens of new prompts in a batch while others write (a quarter of -b)", 10
         db "  -cram, --cache-ram N        MB for conversations that are put aside (an eighth of the memory; 0 = none)", 10
         db "       --slot-save-path DIR   lets programs save conversations there", 10, 10
+        db "Several computers: the layers of one model, spread over a network (IPv4 addresses; nothing is encrypted)", 10
+        db "  freedom worker [--host A] [--port N] [--key K] [-m FILE|DIR] [-ngl N] [-t N]", 10
+        db "                              runs layers for a main program (127.0.0.1:50052); -m: a copy of the model", 10
+        db "       --workers HOST:PORT,...     the main program: these run the first layers, it runs the last ones", 10
+        db "  -ts, --tensor-split A,B,...      parts for the workers and then for this computer (free memory)", 10
+        db "       --key K                the same word for both", 10, 10
         db "Guesses: several tokens are checked at once, the reply stays the same", 10
         db "  -md, --model-draft FILE     a small model with the same vocabulary guesses (or -hfd REPO[:QUANT])", 10
         db "       --draft-max N  --draft-min N  --draft-p-min X   how many tokens (3, 0), and how sure (0)", 10
@@ -352,6 +362,9 @@ word_list:
         ret
 word_bench:
         mov     dword [opt_bench], 1
+        jmp     word_model
+word_worker:
+        mov     dword [net_worker], 1
         jmp     word_model
 word_embed:
         mov     dword [opt_embed], 1

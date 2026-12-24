@@ -370,5 +370,6 @@ struc LY                        ; a layer
   .picks        resd 1          ; numbers of the list of positions for each head of keys, 0 = they have one together
   .sees         resd 1          ; 0 = what is usual for the model, else SEES_*, see t5.asm
   .phys         resd 1          ; its number in the model file, where layers run several times
+  .away         resd 1          ; 1 = another computer has it, see net.asm
                 alignb 8        ; (whole layers are copied)
 endstruc
