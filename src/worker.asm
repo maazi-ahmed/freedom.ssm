@@ -746,6 +746,7 @@ wk_cut:
         mov     rdi, r14
         call    net_mask
         mov     [wk_out], eax
+        mov     [plan_after], eax       ; (they have to come back from a graphics processor)
         mov     rdi, r12
         mov     rsi, r14
         mov     edx, [wk_first]

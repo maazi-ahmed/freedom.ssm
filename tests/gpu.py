@@ -70,6 +70,25 @@ def serve(program, model, options):
         return texts, log.read().decode("utf-8", "replace")
 
 
+def with_worker(program, there, model, ids):
+    """The scores when a worker, on the device, has the first layers"""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    with tempfile.TemporaryFile() as log:
+        worker = subprocess.Popen([program, "worker", "--port", str(port), *there], stdout=log, stderr=log, stdin=subprocess.DEVNULL)
+        try:
+            for _ in range(100):        # (it listens at once, or not at all)
+                log.seek(0)
+                if b"waiting" in log.read() or worker.poll() is not None:
+                    break
+                time.sleep(0.1)
+            return scores(program, ["-dev", "none", "--workers", f"127.0.0.1:{port}"], model, ids)
+        finally:
+            worker.terminate()
+            worker.wait(30)
+
+
 def scores(program, options, model, ids):
     """The scores after every token -> a list of them, one after the other; or what the program complains about"""
     with tempfile.TemporaryDirectory() as folder:
@@ -134,7 +153,10 @@ def real(program, model, there, none):
         with open(ids, "w") as f:
             f.write(" ".join(some))
         check("tokens", code == 0 and len(some) == 48, err)
-        compare("scores", scores(program, ["-dev", "none"], model, ids), scores(program, there, model, ids), 48, 0.1)
+        here = scores(program, ["-dev", "none"], model, ids)
+        compare("scores", here, scores(program, there, model, ids), 48, 0.1)
+        if not none:
+            compare("scores with a worker on the device", here, with_worker(program, there, model, ids), 48, 0.1)
     texts, log = serve(program, model, there)
     check("server, several requests at the same time", len(texts) == len(PROMPTS) and all(w in t for w, t in zip(PROMPTS.values(), texts)), f"{texts}\n{log}")
 
