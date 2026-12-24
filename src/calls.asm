@@ -3278,6 +3278,10 @@ replies_file:
         DICT_SET r15, "add_generation_prompt"
         mov     rdi, r15
         call    think_setting
+        mov     esi, V_DICT
+        mov     rdx, r14
+        FIELD   "continue"
+        mov     [go_want], edx          ; 1 = the last message goes on
         mov     rdi, r15
         call    prompt_text
         mov     [seen_prompt], rax

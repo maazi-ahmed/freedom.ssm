@@ -2,7 +2,7 @@
 //
 //   ref_chat JOBS.json > ANSWERS.json
 //
-// JOBS is a list of {template, bos, eos, cases: [{messages, tools, answer, reply, parallel, thinking, choice}]}.  "reply" is the
+// JOBS is a list of {template, bos, eos, cases: [{messages, tools, answer, reply, parallel, thinking, choice, continue}]}.  "reply" is the
 // text of a model; where there is none, it is what the template writes for the message "answer".
 #include <cstdio>
 #include <fstream>
@@ -43,6 +43,10 @@ int main(int argc, char ** argv) {
                 in.parallel_tool_calls = !c.contains("parallel") || c.at("parallel").get<bool>();
                 in.enable_thinking = !c.contains("thinking") || c.at("thinking").get<bool>();
                 in.reasoning_format = COMMON_REASONING_FORMAT_AUTO;
+                if (c.contains("continue")) {
+                    in.continue_final_message = COMMON_CHAT_CONTINUATION_AUTO;
+                    in.add_generation_prompt = false;
+                }
                 if (c.contains("choice")) in.tool_choice = common_chat_tool_choice_parse_oaicompat(c.at("choice"), in.tools);
                 auto params = common_chat_templates_apply(tmpls.get(), in);
                 out["prompt"] = params.prompt.str();

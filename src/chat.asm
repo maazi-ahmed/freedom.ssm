@@ -861,7 +861,10 @@ fit_content:                            ; r14 = LS of a message: its content bec
         cmp     eax, V_STR
         je      .text_known
         cmp     eax, V_LIST
-        je      .parts
+        jne     .no_list
+        call    parts_text
+        jmp     .text_known
+.no_list:
         mov     eax, V_STR              ; none is ""
 .text_known:
         mov     ecx, ebp                ; (the number of the next message)
@@ -880,7 +883,8 @@ fit_content:                            ; r14 = LS of a message: its content bec
         call    put_val
         SB_END
         jmp     set_content
-.parts:
+
+parts_text:                             ; rdx = LS of texts and of objects with a "text" -> rax, rdx = one text, a line for each
         SAVE    rbx, r12, r13
         mov     rbx, [rdx+LS.at]
         mov     r12d, [rdx+LS.n]
@@ -913,7 +917,7 @@ fit_content:                            ; r14 = LS of a message: its content bec
 .parts_done:
         SB_END
         RESTORE rbx, r12, r13
-        jmp     .text_known
+        ret
 .no_text:
         DIE     "this program reads only text, no pictures and no sound"
 
@@ -1185,6 +1189,9 @@ fit_thoughts:                           ; r14 = LS of a message: the thoughts of
 ; The conversation as one text.  rdi = LS of the variables for the template
 ; -> rax, rdx = the text; V_BAD: an error, see err_text
 prompt_text:
+        mov     dword [go_on], GO_NONE
+        cmp     dword [go_want], 0
+        jne     prefill_text
         SAVE    rbx, r12, r13
         mov     rbx, rdi
         mov     esi, V_DICT
@@ -1538,6 +1545,7 @@ turn_run:
         cmp     dword [stop_flag], 0
         jne     .over
         call    reply_grammar
+        call    prefill_reply
         call    generate
 .over:
         mov     ebx, eax
@@ -1861,6 +1869,8 @@ reply_begin:                            ; rax, rdx = the text of the prompt, V_U
         mov     dword [rp_state], RP_BEGIN
         jmp     .ret
 .chat:
+        cmp     dword [go_on], GO_NONE
+        jne     .goes_on
         mov     dword [rp_state], RP_BEGIN
         mov     dword [rp_trim], 1
         mov     rsi, r12
@@ -1876,12 +1886,20 @@ reply_begin:                            ; rax, rdx = the text of the prompt, V_U
         mov     rdx, r13
         call    thoughts_open
         jz      .ret
+.thinks:
         mov     [rp_close], rcx
         mov     [rp_close+8], r8
         mov     dword [rp_state], RP_THINK
 .ret:
         RESTORE rbx, r12, r13
         ret
+.goes_on:                               ; inside of a message
+        mov     dword [rp_state], RP_ANSWER
+        mov     rcx, [go_close]
+        mov     r8, [go_close+8]
+        cmp     dword [go_on], GO_THOUGHTS
+        je      .thinks
+        jmp     .ret
 
 ; Does the text rsi, rdx end where thoughts have just begun?  -> ZF clear: yes, rcx, r8 = the mark that ends them
 thoughts_open:

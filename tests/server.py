@@ -509,6 +509,30 @@ def interface():
             check(f'no form: {more}', status == 400 and d['error']['type'] == 'invalid_request_error', (status, d))
         check('a plain form', s.chat(user, max_tokens=2, response_format={'type': 'text'}, grammar='', logprobs=False)[0] == 200)
 
+        # the reply goes on with the last message
+        q = [{'role': 'user', 'content': 'w300'}]
+        say = lambda messages, **more: s.chat(messages, temperature=0, **{**brief, **more})[1]['choices'][0]['message']
+        begun = lambda t, **more: q + [{'role': 'assistant', 'content': t, **more}]
+        prompt = lambda m, **more: s.post('/apply-template', messages=m, **{**brief, **more})[1]['prompt']
+        first = say(q, max_tokens=5)['content']
+        rest = say(begun(first), max_tokens=7)['content']
+        text = s.post('/completion', prompt=prompt(begun(first)), n_predict=7, temperature=0)[1]['content']
+        check('a message goes on', rest and rest == text, (first, rest, text))
+        check('with its beginning', say(begun(first), max_tokens=7, echo=True)['content'] == first + rest)
+        e, done = s.events('/v1/chat/completions', messages=begun(first), max_tokens=7, temperature=0, **brief)
+        check('and as a stream', done and ''.join(x['choices'][0]['delta'].get('content') or '' for x in e) == rest, e)
+        check('its prompt', prompt(begun(first)) == prompt(q) + first and prompt(begun('It <|im_end|> is')).endswith('It <|im_end|> is') and prompt(begun('a', reasoning_content='b')).endswith('a')
+              and prompt(q, add_generation_prompt=False) == prompt(q)[:len(prompt(q, add_generation_prompt=False))] != prompt(q), prompt(begun('a')))
+        m = say(begun('', reasoning_content='w301'), max_tokens=4, chat_template_kwargs={'enable_thinking': True})
+        check('thoughts go on', m['reasoning_content'] and not m['content'], m)
+        m = say(begun('{"a": 3, "b"'), max_tokens=300, json_schema=form)
+        check('a form that has begun', fits('{"a": 3, "b"' + m['content']) and json.loads('{"a": 3, "b"' + m['content'])['a'] == 3, m)
+        for messages, more in ((begun('a') + begun('b')[1:], {}), (q, {'continue_final_message': True}), (begun('a'), {'continue_final_message': 'b'}),
+                               (begun('a'), {'continue_final_message': True, 'add_generation_prompt': True}), (begun('a'), {'json_schema': form}),
+                               (begun('a', tool_calls=[{'id': '1', 'type': 'function', 'function': {'name': 'now', 'arguments': '{}'}}]), {})):
+            status, d = s.chat(messages, max_tokens=2, **more)
+            check(f'does not go on: {messages} {more}', status == 400 and d['error']['type'] == 'invalid_request_error', (status, d))
+
         # calls of tools; the template of this model knows nothing of them
         tools = [{'type': 'function', 'function': {'name': 'now'}}, {'type': 'function', 'function': {'name': 'set', 'parameters': form}}]
         for more in ({'tool_choice': 'required'}, {'tool_choice': 'required', 'parallel_tool_calls': False},

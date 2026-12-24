@@ -466,10 +466,17 @@ put_mark:                               ; [rcx] = a text: as a literal and with 
 ; What a model can write before its answer.  rbx = LS of the variables, r12, r13 = the prompt
 put_front:
         SAVE    rbx, rbp, r12, r13, r14, r15
+        cmp     dword [go_on], GO_ANSWER
+        je      .ret                    ; the answer has begun
+        mov     rcx, [go_close]
+        mov     r8, [go_close+8]
+        cmp     dword [go_on], GO_THOUGHTS
+        je      .begun
         mov     rsi, r12
         mov     rdx, r13
         call    thoughts_open
         jz      .maybe
+.begun:
         mov     r12, rcx                ; they have begun already
         mov     r13, r8
         call    .until

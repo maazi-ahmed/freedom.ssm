@@ -1921,6 +1921,102 @@ hints_wanted:                           ; r12 = LS of the request -> eax = 1: th
         LSTR    rdi, ecx, "prompt_hints"
         jmp     flag_of
 
+; Does the reply go on with the last message?  r12 = LS of the request, r13 = LS of the variables for the template
+prefill_fields:
+        SAVE    rbx, r14
+        FLAG    r12, "echo", 0
+        mov     [go_echo], eax
+        mov     dword [go_want], 0
+        FLAG    r12, "add_generation_prompt", 1
+        mov     r8d, eax
+        mov     ecx, V_BOOL
+        DICT_SET r13, "add_generation_prompt"
+        mov     esi, V_DICT
+        mov     rdx, r12
+        FIELD   "messages"
+        mov     ebx, [rdx+LS.n]
+        mov     r14, [rdx+LS.at]
+        shl     rbx, 4
+        lea     r14, [r14+rbx-16]       ; the last one
+        mov     esi, V_DICT
+        mov     rdx, r12
+        FIELD   "continue_final_message"
+        cmp     eax, V_NONE
+        jbe     .usual
+        mov     ebx, 1
+        cmp     eax, V_BOOL
+        je      .switch
+        cmp     eax, V_STR
+        jne     .wrong
+        mov     rsi, rax
+        inc     ebx
+        VTEXT_IN rcx, r8, "content"
+        call    same_text
+        je      .wanted
+        inc     ebx
+        VTEXT_IN rcx, r8, "reasoning_content"
+        call    same_text
+        jne     .wrong
+        jmp     .wanted
+.switch:
+        test    edx, edx
+        jnz     .wanted
+.usual:                                 ; when it is one of the assistant
+        cmp     dword [opt_no_prefill], 0
+        jne     .ret
+        mov     rax, r14
+        call    .is_reply
+        jne     .ret
+        cmp     ebx, 16
+        je      .auto
+        lea     rax, [r14-16]
+        call    .is_reply
+        je      .two
+.auto:
+        mov     ebx, 1
+        jmp     .go_on
+.wanted:                                ; it was asked for
+        mov     rax, r14
+        call    .is_reply
+        jne     .no_reply
+        FLAG    r12, "add_generation_prompt", 0
+        test    eax, eax
+        jnz     .not_both
+.go_on:
+        mov     rsi, [r14]
+        mov     rdx, [r14+8]
+        FIELD   "tool_calls"
+        cmp     eax, V_LIST
+        jne     .set
+        cmp     dword [rdx+LS.n], 0
+        jne     .calls
+.set:
+        mov     [go_want], ebx
+.ret:
+        RESTORE rbx, r14
+        ret
+.is_reply:                              ; rax = place of a message -> ZF set: it is one of the assistant
+        mov     rsi, [rax]
+        mov     rdx, [rax+8]
+        cmp     esi, V_DICT
+        jne     .is_ret
+        FIELD   "role"
+        mov     rsi, rax
+        VTEXT_IN rcx, r8, "assistant"
+        jmp     same_text
+.is_ret:
+        ret
+.two:
+        DIE     "Cannot have 2 or more assistant messages at the end of the list."
+.calls:
+        DIE     "Cannot continue an assistant message that contains tool calls."
+.not_both:
+        DIE     "Cannot set both add_generation_prompt and continue_final_message to true."
+.no_reply:
+        DIE     "continue_final_message needs a message of the assistant at the end"
+.wrong:
+        DIE     'Invalid continue_final_message: expected a boolean, "content" or "reasoning_content"'
+
 ; The variables for the template of a conversation.  rdi = LS of the request -> rax = LS
 chat_vars:
         SAVE    r12, r13
@@ -1959,9 +2055,7 @@ chat_vars:
         mov     r8, rdx
         DICT_SET r13, "messages"
         call    tools_vars
-        mov     ecx, V_BOOL
-        mov     r8d, 1
-        DICT_SET r13, "add_generation_prompt"
+        call    prefill_fields
         mov     esi, V_DICT
         mov     rdx, r12
         FIELD   "enable_thinking"
@@ -2039,6 +2133,7 @@ rq_common:
         mov     [rq_usage], eax
 .no_usage:
         mov     dword [rq_begun], 0
+        mov     dword [go_on], GO_NONE
         mov     qword [rp_stops], 0
         mov     esi, V_DICT             ; texts that end the reply
         mov     rdx, r12
@@ -2202,6 +2297,7 @@ chat_prepare:
         mov     rdi, r12
         mov     rsi, rax
         call    chat_form
+        call    prefill_check
         mov     rax, r13
         mov     rdx, r14
         cmp     dword [rq_plain], 0

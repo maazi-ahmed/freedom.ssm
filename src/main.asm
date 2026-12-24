@@ -41,6 +41,7 @@
         SOURCE  "shapes.asm"
         SOURCE  "forms.asm"
         SOURCE  "probs.asm"
+        SOURCE  "prefill.asm"
         SOURCE  "kernels.asm"
         SOURCE  "grids.asm"
         SOURCE  "threads.asm"

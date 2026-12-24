@@ -129,6 +129,8 @@ option_table:
         OPT     OK_TEXT,  opt_template,    "--chat-template-file"
         OPT     OK_TEXT,  opt_kwargs,      "--chat-template-kwargs"
         OPT     OK_TEXT,  opt_hints,       "--prompt-hints"
+        OPT     OK_FLAG,  opt_no_prefill,  "--no-prefill-assistant"
+        OPT     OK_ZERO,  opt_no_prefill,  "--prefill-assistant"
         OPT     OK_TEXT,  opt_think,       "-rea", "--reasoning"
         OPT     OK_TEXT,  opt_effort,      "--reasoning-effort"
         OPT     OK_TEXT,  opt_think_form,  "--reasoning-format"

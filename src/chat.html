@@ -449,8 +449,10 @@ function fill(words, chat, n) {                 // the inside of a turn
   if (live) return;
   const copy = button('Copy', () => copyText(t.content, copy), 'plain');
   const tools = make('div', { className: 'tools' }, copy);
-  if (n === chat.turns.length - 1)
+  if (n === chat.turns.length - 1) {
+    if (t.more) tools.append(button('Continue', () => { if (!running) reply(chat, true); }, 'plain'));
     tools.append(button('Try again', () => { if (!running) { chat.turns.length = n; reply(chat); } }, 'plain'));
+  }
   if (t.speed) tools.append(make('span', { className: 'number', textContent: `${t.speed.toFixed(1)} tokens/s`, title: t.model || '' }));
   if (t.cut) tools.append(make('span', { className: 'bad', textContent: t.cut }));
   words.append(tools);
@@ -510,14 +512,17 @@ const fields = {
   seed: ['Seed', 'the same number gives the same reply', 1],
 };
 
-async function reply(chat) {
-  const turn = { role: 'assistant', content: '', thoughts: '' };
+async function reply(chat, on = false) {          // on: the last reply was cut off and goes on
+  const turn = on ? chat.turns.at(-1) : { role: 'assistant', content: '', thoughts: '' };
   const messages = chat.turns.map(({ role, content }) => ({ role, content }));
+  if (on && turn.thoughts) messages.at(-1).reasoning_content = turn.thoughts;
+  delete turn.cut;
+  delete turn.more;
   if (set.system?.trim()) messages.unshift({ role: 'system', content: set.system.trim() });
   const body = { messages, stream: true, stream_options: { include_usage: true }, return_progress: true };
   for (const k of Object.keys(fields)) if (typeof set[k] === 'number') body[k] = set[k];
   if (program?.model?.thinking) body.chat_template_kwargs = { enable_thinking: set.think !== false };
-  chat.turns.push(turn);
+  if (!on) chat.turns.push(turn);
   chat.at = Date.now();
   kept.chats.splice(kept.chats.indexOf(chat), 1);
   kept.chats.unshift(chat);
@@ -566,7 +571,7 @@ async function reply(chat) {
         if (!c) continue;
         if (c.delta.reasoning_content) turn.thoughts += c.delta.reasoning_content;
         if (c.delta.content) {
-          if (!turn.content && turn.thoughts) turn.seconds = (performance.now() - began) / 1000;
+          if (!turn.content && turn.thoughts) turn.seconds = (turn.seconds || 0) + (performance.now() - began) / 1000;
           turn.content += c.delta.content;
         }
         if (c.delta.content || c.delta.reasoning_content) {
@@ -582,17 +587,20 @@ async function reply(chat) {
   } catch (e) { failure = e; }
 
   if (usage) {
-    turn.from = usage.prompt_tokens;
+    if (!on) turn.from = usage.prompt_tokens;
     turn.to = usage.total_tokens;
     const before = chat.turns.at(-3)?.to;
     chat.turns.at(-2).from = before ?? 0;
     turn.speed = timings?.predicted_per_second;
     turn.model = program?.model?.id;
   }
-  if (end === 'length') turn.cut = set.max_tokens && usage?.completion_tokens >= set.max_tokens ? 'The reply reached its longest length.' : 'The memory of the model is full.';
+  if (end === 'length') {
+    turn.more = set.max_tokens && usage?.completion_tokens >= set.max_tokens;
+    turn.cut = turn.more ? 'The reply reached its longest length.' : 'The memory of the model is full.';
+  }
   running = null;
   $('send').textContent = 'Send';
-  if (failure?.name === 'AbortError') { turn.cut = 'Stopped'; say(''); }
+  if (failure?.name === 'AbortError') { turn.cut = 'Stopped'; turn.more = true; say(''); }
   else if (failure) say(failure.message, true);
   else say('');
   if (!turn.content && !turn.thoughts && !end) {        // nothing came: the question goes back to be sent again

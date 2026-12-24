@@ -83,6 +83,15 @@ HISTORIES = {
     'content is none': [ASK, dict(answer(calls=[WEATHER]), content=None), RESULTS[0]],
 }
 CASES.update({name: answer('It is sunny in Paris.') for name in HISTORIES})
+# conversations that end with a message of the assistant: the reply goes on with it
+GO_ON = {
+    'go on': [ASK, answer('It is')],
+    'go on after thoughts': [ASK, answer('It is', 'The user asks.')],
+    'go on thinking': [ASK, answer('', 'The user')],
+}
+HISTORIES.update(GO_ON)
+CASES.update({name: answer(' sunny in Paris.') for name in GO_ON})
+CASES['go on thinking'] = answer('', ' sunny in Paris.')
 
 
 def find(paths, only):
@@ -158,12 +167,12 @@ def reference(args, jobs, folder, number):
 def group(args, paths, number, folder):
     names = [n for n in CASES if not args.case or n == args.case]
     jobs = [{'template': p.replace('\\', '/'), 'bos': '<s>', 'eos': '</s>',
-             'cases': [dict({'messages': HISTORIES.get(n, [ASK]), 'tools': [] if n in FORMS else TOOLS, 'answer': CASES[n]}, **FORMS.get(n, ({}, 0))[0])
-                       for n in names]} for p in paths]
+             'cases': [dict({'messages': HISTORIES.get(n, [ASK]), 'tools': [] if n in FORMS else TOOLS, 'answer': CASES[n]}, **FORMS.get(n, ({}, 0))[0],
+                            **({'continue': True} if n in GO_ON else {})) for n in names]} for p in paths]
     first = reference(args, jobs, folder, number)
     for job, answers in zip(jobs, first):
         for n, c, a in zip(names, job['cases'], answers):
-            if n in HISTORIES: c['reply'] = CASES[n]['content']
+            if n in HISTORIES: c['reply'] = CASES[n]['content'] or CASES[n]['reasoning_content']
             elif 'reply' in a:
                 c['reply'] = without_end(a['reply'])
                 c['whole'] = a['reply'].rstrip()
@@ -229,6 +238,9 @@ def judge(name, case, ref, own):
     if whole != parts: return 'pieces differ'
     truth = seen(CASES[name])
     theirs = None if 'error' in ref else seen(ref['message'])
+    if theirs and name in GO_ON:        # its message has the beginning too
+        for k, begin in (('text', GO_ON[name][-1]['content']), ('thoughts', GO_ON[name][-1].get('reasoning_content', ''))):
+            if theirs[k].startswith(begin): theirs[k] = theirs[k][len(begin):].strip()
     if theirs == whole: return 'same' if same_ids(ref['message'], own['message']) else 'other id'
     if whole == truth: return 'only ours'
     if theirs == truth: return 'only theirs'
