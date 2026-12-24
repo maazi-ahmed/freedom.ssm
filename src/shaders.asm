@@ -1995,26 +1995,26 @@ section CODE
 
 ; Every chosen expert gets the column times its weight
         GPROG   sh_spread, 3, 6         ; PTR: for the experts, columns, choice
-%define sd_n        PAR(0)
-%define sd_m        PAR(1)
-%define sd_slot     PAR(2)
-%define sd_a        PAR(3)
-%define sd_b        PAR(4)
-%define sd_weights  PAR(5)
+%define spr_n        PAR(0)
+%define spr_m        PAR(1)
+%define spr_slot     PAR(2)
+%define spr_a        PAR(3)
+%define spr_b        PAR(4)
+%define spr_weights  PAR(5)
         GREG    %$ok
         GREG    %$t
         GREG    %$x
         GREG    %$y
-        gcmp    LT, %$ok, SELF_X, sd_n
+        gcmp    LT, %$ok, SELF_X, spr_n
         gif     %$ok
-        gmad    %$t, SELF_Y, sd_b, SELF_X
+        gmad    %$t, SELF_Y, spr_b, SELF_X
         gldf    %$x, PTR(1), %$t
-        gmad    %$t, SELF_Y, sd_m, SELF_Z
-        gadd    %$t, %$t, sd_weights
+        gmad    %$t, SELF_Y, spr_m, SELF_Z
+        gadd    %$t, %$t, spr_weights
         gldf    %$y, PTR(2), %$t
         gmul    %$x, %$x, %$y
-        gmad    %$t, SELF_Y, sd_a, SELF_X
-        gmad    %$t, SELF_Z, sd_slot, %$t
+        gmad    %$t, SELF_Y, spr_a, SELF_X
+        gmad    %$t, SELF_Z, spr_slot, %$t
         gst     PTR(0), %$t, %$x
         gendif
         GEND
