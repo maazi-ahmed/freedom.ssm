@@ -1,5 +1,6 @@
 /* The choices llama.cpp makes, for tests/sampling.py:  ref_sample CASES.txt
- * A case is a line of numbers, a line of scores and a line with the tokens before. */
+ * A case is a line of numbers, a line of scores and a line with the tokens before.  The last of the numbers is the
+ * order of the samplers as for --sampling-seq, - = the usual one. */
 #include "llama.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,13 +13,27 @@ int main(int argc, char ** argv) {
         float temp, top_p, min_p, typ, sigma, xp, xt, dr, de, rep, pres, freq, dry, dbase, tau, eta;
         int top_k, last_n, dlen, dlast, miro, keep;
         unsigned seed;
+        char seq[32];
         if (fscanf(f, "%f %d %f %f %f %f %f %f %f %f %d %f %f %f %f %f %d %d %d %f %f %d %u", &temp, &top_k, &top_p, &min_p, &typ, &sigma,
-                   &xp, &xt, &dr, &de, &last_n, &rep, &pres, &freq, &dry, &dbase, &dlen, &dlast, &miro, &tau, &eta, &keep, &seed) != 23) return 2;
+                   &xp, &xt, &dr, &de, &last_n, &rep, &pres, &freq, &dry, &dbase, &dlen, &dlast, &miro, &tau, &eta, &keep, &seed) != 23 || fscanf(f, "%31s", seq) != 1) return 2;
         float * scores = malloc(n * sizeof(float));
         llama_token_data * data = malloc(n * sizeof(*data));
         for (int i = 0; i < n; i++) if (fscanf(f, "%f", &scores[i]) != 1) return 3;
         struct llama_sampler * c = llama_sampler_chain_init(llama_sampler_chain_default_params());
-        if (miro == 0) {
+        if (miro == 0 && seq[0] != '-') {
+            int warm = 0;
+            for (const char * s = seq; *s; s++) {
+                struct llama_sampler * one = *s == 'e' ? llama_sampler_init_penalties(n, last_n, rep, freq, pres)
+                    : *s == 'd' ? llama_sampler_init_dry(NULL, dry, dbase, dlen, dlast, NULL, 0)
+                    : *s == 's' ? llama_sampler_init_top_n_sigma(sigma) : *s == 'k' ? llama_sampler_init_top_k(top_k)
+                    : *s == 'y' ? llama_sampler_init_typical(typ, keep) : *s == 'p' ? llama_sampler_init_top_p(top_p, keep)
+                    : *s == 'm' ? llama_sampler_init_min_p(min_p, keep) : *s == 'x' ? llama_sampler_init_xtc(xp, xt, keep, seed)
+                    : llama_sampler_init_temp_ext(temp, dr, de);
+                warm |= *s == 't';
+                llama_sampler_chain_add(c, one);
+            }
+            llama_sampler_chain_add(c, warm && temp == 0 && dr == 0 ? llama_sampler_init_greedy() : llama_sampler_init_dist(seed));
+        } else if (miro == 0) {
             llama_sampler_chain_add(c, llama_sampler_init_penalties(n, last_n, rep, freq, pres));
             llama_sampler_chain_add(c, llama_sampler_init_dry(NULL, dry, dbase, dlen, dlast, NULL, 0));
             llama_sampler_chain_add(c, llama_sampler_init_top_n_sigma(sigma));

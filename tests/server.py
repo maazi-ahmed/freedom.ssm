@@ -1490,6 +1490,126 @@ def tapes():
         check('the program did not end', s.end(), s.log[-900:])
 
 
+def options():
+    """The options of llama.cpp: what is real does what it says, the rest does no harm."""
+    folder = WORK / 'options'
+    folder.mkdir()
+    (folder / 'a.gguf').write_bytes(models.model(1))
+    base = '-n', 20, '--temp', 0, '--ignore-eos'
+    talk = lambda *more, text='w300 w301': run(folder, 'run', 'a', '-p', text, *base, *more)
+    code, plain, err = talk()
+    check('a reply', code == 0 and len(plain) > 20, (code, plain, err))
+
+    # nothing changes
+    code, out, err = talk('--flash-attn', 'on', '--numa', 'distribute', '--prio', 2, '-tb', 4, '--poll', 0, '--mlock', '--no-mmap',
+                          '--log-colors', 'off', '--log-prefix', '--no-log-timestamps', '--fit', 'off', '-ctk', 'f16', '-ctv', 'bf16', '-v', '--context-shift')
+    check('options that change nothing here', code == 0 and out == plain, (code, out, plain, err))
+    for args, note in ((('-ctk', 'q8_0'), 'the cache has no type q8_0'), (('--grp-attn-n', 4), 'is not there'),
+                       (('--split-mode', 'row'), 'only --split-mode layer')):
+        code, out, err = talk(*args)
+        check(f'one line about {args[0]}', code == 0 and out == plain and err.count(note) == 1, (code, out, err))
+    for wrong, right in (('--tempp', '--temp'), ('--contxt-shift', '--context-shift'), ('--logit-bais', '--logit-bias')):
+        code, out, err = talk(wrong, 1)
+        check(f'{wrong} is not known', code == 1 and f'Did you mean {right}?' in err, (code, out, err))
+    code, out, err = talk('--qqqqqqqqqq')
+    check('nothing is like that', code == 1 and 'Did you mean' not in err, (code, out, err))
+
+    # samplers
+    for args in (('--samplers', 'top_k;top_p;temperature'), ('--sampling-seq', 'kpt')):
+        code, out, err = talk(*args)
+        check(f'greedy with {args[0]}', code == 0 and out == plain, (code, out, plain, err))
+    hot = '--temp', 3, '--seed', 7
+    by = lambda *a: talk(*hot, *a)[1]
+    check('the letters say the same as the names', by('--sampling-seq', 'kmt') == by('--samplers', 'top_k;min_p;temperature'))
+    check('top-k 1 in the chain is greedy', by('--sampling-seq', 'kt', '--top-k', 1) == plain, (by('--sampling-seq', 'kt', '--top-k', 1), plain))
+    check('without top-k in the chain it has no effect', by('--sampling-seq', 't', '--top-k', 1) != plain)
+    code, out, err = talk('--samplers', 'top_k;nothing;temperature')
+    check('a sampler that is not there', code == 0 and out == plain and 'there is no sampler' in err, (code, out, err))
+
+    # --keep and --context-shift: a reply that is longer than the context
+    long = '-n', 300, '--temp', 0, '--ignore-eos', '-c', 128
+    code, out, err = run(folder, 'run', 'a', '-p', 'w300 w301', *long)
+    code2, out2, err2 = run(folder, 'run', 'a', '-p', 'w300 w301', *long, '--context-shift')
+    words = lambda t: len(re.findall('w[0-9]+', t))
+    check('a full context ends the reply', code == 0 and words(out) < 130, (code, words(out), err))
+    check('--context-shift goes on', code2 == 0 and out2.startswith(out[:-1]) and '300 written' in err2, (code2, words(out2), err2))
+    code3, out3, err3 = run(folder, 'run', 'a', '-p', 'w300 w301', *long, '--context-shift', '--keep', -1)
+    check('--keep -1 keeps all', code3 == 0 and out3 == out, (code3, words(out3), err3))
+    code3, out3, err3 = run(folder, 'run', 'a', '-p', 'w300 w301', *long, '--context-shift', '--keep', 40)
+    check('--keep 40', code3 == 0 and '300 written' in err3 and out3 != out2, (code3, words(out3), err3))
+
+    # --override-kv and RoPE
+    code, out, err = talk('--override-kv', 'llama.rope.freq_base=float:500')
+    check('--override-kv changes the model', code == 0 and out != plain, (code, out, err))
+    code2, out2, err2 = talk('--rope-freq-base', 500)
+    check('--rope-freq-base is the same', code2 == 0 and out2 == out, (out2, out, err2))
+    a, b = talk('--rope-scale', 4)[1], talk('--rope-freq-scale', 0.25)[1]
+    check('--rope-scale N is --rope-freq-scale 1/N', a == b != plain, (a, b))
+    check('--rope-scaling linear without a factor', talk('--rope-scaling', 'linear')[1] == plain)
+    code, out, err = talk('--override-kv', 'llama.rope.freq_base')
+    check('--override-kv without a value', code == 1 and '--override-kv needs' in err, (code, out, err))
+
+    # the log
+    log = folder / 'log.txt'
+    code, out, err = talk('--log-file', log)
+    check('--log-file', code == 0 and out == plain and '20 written' in err and '20 written' in log.read_text(), (out, err))
+    code, out, err = talk('--log-disable')
+    check('--log-disable', code == 0 and out == plain and err == '', (out, err))
+    code, out, err = run(folder, 'run', 'nothing-here', '-p', 'x', '--log-disable')
+    check('an error is still said', code == 1 and err != '', (code, out, err))
+
+    # the server
+    (folder / 'keys').write_text('# comment\none\ntwo\n\n')
+    s = Server(folder, 'a', '-c', 128, '-np', 1, '--api-key-file', folder / 'keys', '--context-shift',
+               '--cors-origins', 'http://a.example,http://b.example', '--cors-methods', 'GET,POST', '--cors-headers', 'X-Mine',
+               '--cors-credentials')
+    key = {'Authorization': 'Bearer two'}
+    ask = lambda body, headers=key: s.ask('POST', '/completion', body, headers)
+    try:
+        check('--api-key-file', ask({'prompt': 'w300', 'n_predict': 2}, {})[0] == 401
+              and ask({'prompt': 'w300', 'n_predict': 2}, {'Authorization': 'Bearer # comment'})[0] == 401
+              and ask({'prompt': 'w300', 'n_predict': 2}, {'Authorization': 'Bearer one'})[0] == 200
+              and ask({'prompt': 'w300', 'n_predict': 2})[0] == 200)
+        status, h, d = ask({'prompt': 'w300', 'n_predict': 2}, {**key, 'Origin': 'http://b.example'})
+        check('--cors-origins: listed', status == 200 and h.get('Access-Control-Allow-Origin') == 'http://b.example'
+              and h.get('Access-Control-Allow-Credentials') == 'true', (status, h))
+        check('--cors-origins: not listed', ask({'prompt': 'w300'}, {**key, 'Origin': 'http://c.example'})[0] == 403)
+        o = s.raw(b'OPTIONS /completion HTTP/1.1\r\nHost: localhost\r\nOrigin: http://a.example\r\n'
+                  b'Access-Control-Request-Headers: content-type\r\n\r\n')
+        check('--cors-methods and --cors-headers', b'Access-Control-Allow-Methods: GET,POST\r\n' in o
+              and b'Access-Control-Allow-Headers: X-Mine\r\n' in o, o)
+        body = {'prompt': 'w300 w301', 'n_predict': 300, 'temperature': 0, 'ignore_eos': True}
+        d = json.loads(ask(body)[2])
+        check('a reply longer than the context, from the server', d.get('tokens_predicted') == 300, str(d)[:400])
+
+        short = dict(body, n_predict=20)
+        first = json.loads(ask(short)[2])['content']
+        words = json.loads(s.ask('POST', '/tokenize', {'content': first}, key)[2])['tokens']
+        banned = words[2]
+        piece = json.loads(s.ask('POST', '/detokenize', {'tokens': [banned]}, key)[2])['content'].strip()
+        for form in ([[banned, False]], {str(banned): -1000}):
+            other = json.loads(ask(dict(short, logit_bias=form))[2])['content']
+            check(f'logit_bias of a request as a {type(form).__name__}', other != first and piece not in re.findall('w[0-9]+', other), (first, piece, other))
+        check('... for that request only', json.loads(ask(short)[2])['content'] == first)
+        named = json.loads(ask(dict(short, temperature=3, seed=7, top_k=1, samplers=['top_k', 'temperature']))[2])['content']
+        check('samplers of a request', named == first, (named, first))
+    finally:
+        check('the program did not end', s.end(), s.log[-900:])
+
+    code, out, err = talk('--logit-bias', f'{banned}-inf')
+    check('--logit-bias', code == 0 and piece not in re.findall('w[0-9]+', out), (banned, piece, out, plain))
+    s = Server(folder, 'a', '-c', 512, '--logit-bias', f'{banned}-inf')
+    try:
+        short = {'prompt': 'w300 w301', 'n_predict': 20, 'temperature': 0, 'ignore_eos': True}
+        check('--logit-bias in the server', piece not in re.findall('w[0-9]+', s.post('/completion', **short)[1]['content']))
+        check('a request can take it away', s.post('/completion', **short, logit_bias=[])[1]['content'] == first)
+        status, d = s.post('/completion', **dict(short, temperature=1, seed=3, dynatemp_range=0.5, top_p=1, top_n_sigma=1))
+        check('a dynamic temperature with tokens banned', status == 200 and len(set(re.findall('w[0-9]+', d['content']))) > 1
+              and piece not in re.findall('w[0-9]+', d['content']), d.get('content'))
+    finally:
+        check('the program did not end', s.end(), s.log[-900:])
+
+
 COUNTS = ('timings', 'id_slot', 'tokens_cached', 'created', 'id', 'generation_settings', 'prompt_tokens_details')
 
 
@@ -1952,7 +2072,7 @@ def manager():
 if __name__ == '__main__':
     start = time.time()
     try:
-        steps = {'downloads': downloads, 'terminal': terminal, 'interface': interface, 'apis': apis, 'vectors': vectors, 'extras': extras, 'turns': taking_turns, 'together': together, 'choices': choices, 'tapes': tapes, 'guesses': guesses, 'adapters': adapters, 'stress': stress, 'with_key': with_key, 'manager': manager}
+        steps = {'downloads': downloads, 'terminal': terminal, 'interface': interface, 'apis': apis, 'vectors': vectors, 'extras': extras, 'turns': taking_turns, 'options': options, 'together': together, 'choices': choices, 'tapes': tapes, 'guesses': guesses, 'adapters': adapters, 'stress': stress, 'with_key': with_key, 'manager': manager}
         if {'interface', 'apis', 'with_key'} & set(sys.argv):
             terminal()
         for name, step in steps.items():

@@ -34,6 +34,7 @@ struc SMP                               ; the settings
   .max          resd 1                  ; tokens of a reply
   .no_eos       resd 1                  ; 1 = it never ends by itself
   .seed         resq 1                  ; -1 = different every time
+  .seq          resq 1                  ; the steps of the choice (SQ_*), 0 = the usual ones
 endstruc
 SMP_COUNT        equ 24                  ; dwords in front of the seed
 
@@ -55,6 +56,7 @@ rng             resb MT_size            ; for the choice,
 rng_xtc         resb MT_size            ;   and for XTC
 miro_mu         resq 1
 rx_count        resd 3 * 2048
+sq_rest         resq 1                  ; the steps that are still to come
 bias_n          resd 1                  ; tokens that get something added to their score
                 resd 1
 bias_id         resd BIAS_MAX
@@ -81,6 +83,7 @@ section .data
         align   8, db 0
 opt_sp:         times SMP_COUNT dd UNSET
                 dq      1 << 63
+                dq      0
 
 section .rdata
 ; the settings by name.  In a request, and in the model file behind "general.sampling."
@@ -126,6 +129,7 @@ c_2m32:         dq 2.3283064365386962890625e-10         ; 2^-32
 c_2m64:         dq 5.42101086242752217003726400434970855712890625e-20
 c_2p32:         dq 4294967296.0
 c_max_log:      dq 88.7228391
+c_one_d:        dq 1.0
 
 section CODE
 
@@ -199,6 +203,8 @@ sp_defaults:                            ; when a model has been opened: the comm
         mov     rax, -1
 .seed:
         mov     [def_sp+SMP.seed], rax
+        mov     rax, [opt_sp+SMP.seq]
+        mov     [def_sp+SMP.seq], rax
         RESTORE rbx, r12, r13
         ret
 
@@ -207,8 +213,7 @@ sp_begin:                               ; the settings of the next reply: nothin
         lea     rdi, [choice]
         mov     ecx, SMP_size / 4
         rep     movsd
-        mov     dword [bias_n], 0
-        ret
+        jmp     bias_defaults
 
 ; Memory for the candidates, and the tokens that must not be written
 sample_alloc:
@@ -886,6 +891,8 @@ entropy:                                ; after soft -> xmm0 = the entropy, xmm1
         xorpd   xmm4, xmm4
         ucomisd xmm2, xmm4
         je      .skip
+        cmp     dword [r14+rcx*4], 0xFF800000   ; minus infinity: the vector softmax leaves a trace of it, not 0
+        je      .skip
         cvtss2sd xmm4, [r14+rcx*4]
         subsd   xmm4, xmm3
         mulsd   xmm2, xmm4
@@ -894,6 +901,24 @@ entropy:                                ; after soft -> xmm0 = the entropy, xmm1
         inc     ecx
         cmp     ecx, ebp
         jb      .next
+        ret
+
+sq_has:                                 ; ecx = SQ_* -> ZF set: the sequence does not have it
+        mov     rax, [sq_rest]
+.next:
+        mov     edx, eax
+        and     edx, 15
+        cmp     edx, SQ_END
+        je      .no
+        cmp     edx, ecx
+        je      .yes
+        shr     rax, 4
+        jmp     .next
+.yes:
+        test    ecx, ecx
+        ret
+.no:
+        cmp     eax, eax
         ret
 
 ; -> eax = the next token
@@ -964,11 +989,32 @@ sample:
 .changed:
         cmp     dword [choice+SMP.miro], 0
         jg      .mirostat
+        mov     rax, [choice+SMP.seq]   ; the steps, in the order of --samplers
+        test    rax, rax
+        jnz     .said
+        mov     rax, SQ_USUAL
+.said:
+        mov     [sq_rest], rax
+        mov     ecx, SQ_PENALTIES       ; those that change single scores come first, if they are wanted
+        call    sq_has
+        jz      .no_penalties
         call    penalties
+.no_penalties:
+        mov     ecx, SQ_DRY
+        call    sq_has
+        jz      .no_dry
         call    dry_penalty
+.no_dry:
+        mov     ecx, SQ_SIGMA
+        call    sq_has
+        jz      .no_sigma
         call    top_sigma
+.no_sigma:
 
         ; temperature 0: always the best one
+        mov     ecx, SQ_TEMP
+        call    sq_has
+        jz      .choose
         xorps   xmm0, xmm0
         ucomiss xmm0, [choice+SMP.temp]
         jb      .choose
@@ -979,14 +1025,23 @@ sample:
         call    best_token
         jmp     .ret
 
-.choose:
+.choose:                                ; when the first cut is top-k, only so many have to be sorted
         mov     ebp, [choice+SMP.top_k]
+        mov     rax, [sq_rest]
+.first:
+        mov     ecx, eax
+        and     ecx, 15
+        shr     rax, 4
+        cmp     ecx, SQ_SIGMA
+        jbe     .first
+        cmp     ecx, SQ_TOP_K
+        jne     .all
         test    ebp, ebp
         jle     .all
         cmp     ebp, r13d
         jae     .all
         cmp     ebp, HEAP_MAX
-        ja      .sort
+        ja      .all
         call    heap_best
         jmp     .sorted
 .all:
@@ -996,6 +1051,34 @@ sample:
 .sorted:
         mov     r14, [cd_score]         ; from here on the candidates are ebp scores at r14
         mov     r15, [cd_id]            ;   and numbers at r15
+
+.step:                                  ; the next one
+        mov     rax, [sq_rest]
+        mov     ecx, eax
+        and     ecx, 15
+        shr     rax, 4
+        mov     [sq_rest], rax
+        cmp     ecx, SQ_TOP_K
+        jb      .step                   ; (done already)
+        je      .top_k
+        cmp     ecx, SQ_TOP_P
+        jb      .typical
+        je      .top_p
+        cmp     ecx, SQ_XTC
+        jb      .min_p
+        je      .xtc
+        cmp     ecx, SQ_TEMP
+        je      .temperature
+        movsd   xmm5, [c_one_d]         ; all done; the temperature has had its turn
+        jmp     .warm
+.top_k:
+        mov     eax, [choice+SMP.top_k]
+        test    eax, eax
+        jle     .step
+        cmp     eax, ebp
+        cmovb   ebp, eax
+        jmp     .step
+.typical:
 
         ; typical: those whose surprise is nearest to the entropy.  In this order they stand together
         movss   xmm0, [choice+SMP.typ_p]
@@ -1057,6 +1140,8 @@ sample:
         lea     r14, [r14+rbx*4]
         lea     r15, [r15+rbx*4]
 .typ_done:
+        jmp     .step
+.top_p:
 
         ; top-p: the best ones that together are this likely
         movss   xmm0, [choice+SMP.top_p]
@@ -1079,6 +1164,8 @@ sample:
 .top_cut:
         mov     ebp, ecx
 .top_done:
+        jmp     .step
+.min_p:
 
         ; min-p: those that are at least so many times as likely as the best one
         xorps   xmm0, xmm0
@@ -1103,6 +1190,8 @@ sample:
 .min_cut:
         mov     ebp, ecx
 .min_done:
+        jmp     .step
+.xtc:
 
         ; XTC: sometimes the most likely ones are left out, all but the last that is likely
         xorps   xmm0, xmm0
@@ -1142,6 +1231,8 @@ sample:
         lea     r14, [r14+rcx*4]
         lea     r15, [r15+rcx*4]
 .xtc_done:
+        jmp     .step
+.temperature:
 
         ; temperature, or one that depends on how sure the model is
         cvtss2sd xmm5, [choice+SMP.temp]
@@ -1178,9 +1269,36 @@ sample:
         mulsd   xmm0, xmm4
         addsd   xmm5, xmm0
 .temp:
+        mov     rax, [sq_rest]
+        and     eax, 15
+        cmp     eax, SQ_END
+        je      .last
+        ; more steps follow: they see the scores divided by the temperature
+        xorpd   xmm0, xmm0
+        ucomisd xmm0, xmm5
+        jae     .cold
+        cvtsd2ss xmm5, xmm5
+        xor     ecx, ecx
+.divide:
+        movss   xmm0, [r14+rcx*4]
+        divss   xmm0, xmm5
+        movss   [r14+rcx*4], xmm0
+        inc     ecx
+        cmp     ecx, ebp
+        jb      .divide
+        jmp     .step
+.cold:
+        mov     eax, [r15]
+        jmp     .ret
+.last:
         xorpd   xmm0, xmm0
         ucomisd xmm0, xmm5
         jb      .warm
+        xorps   xmm0, xmm0
+        ucomiss xmm0, [choice+SMP.dyn_range]
+        jae     .best
+        call    random_unit             ; a dynamic temperature that fell to 0: llama.cpp still draws here
+.best:
         mov     eax, [r15]              ; 0: the best of those that are left
         jmp     .ret
 .warm:
@@ -1284,7 +1402,11 @@ sample:
         mov     ebp, eax
 .miro_pick:
         call    soft_ready
+        xor     ecx, ecx                ; one candidate is taken without a draw, as llama.cpp's mirostat does
+        cmp     ebp, 1
+        je      .miro_picked
         call    pick
+.miro_picked:
         mov     [cd_left], ebp
         mov     [cd_left_id], r15
         mov     ebx, ecx

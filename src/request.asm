@@ -121,14 +121,57 @@ sp_request:
         mov     eax, [f_one]
         mov     [rbx+SMP.repeat], eax
 .repeat:
+        call    .samplers
         mov     esi, V_DICT
         mov     rdx, r12
         FIELD   "logit_bias"
+        cmp     eax, V_LIST
+        je      .bias_new
+        cmp     eax, V_DICT
+        jne     .ret
+.bias_new:                              ; a request that says it replaces what the command line says
+        mov     dword [bias_n], 0
         cmp     eax, V_LIST
         je      .bias_list
         cmp     eax, V_DICT
         je      .bias_dict
 .ret:
+        RESTORE rbx, rbp, r12, r13
+        ret
+.samplers:                              ; "samplers": ["top_k", "temperature"], or letters as in --sampling-seq
+        mov     esi, V_DICT
+        mov     rdx, r12
+        FIELD   "samplers"
+        cmp     eax, V_LIST
+        je      .names
+        ret
+.names:
+        SAVE    rbx, rbp, r12, r13
+        mov     rbx, [rdx+LS.at]
+        mov     r13d, [rdx+LS.n]
+        xor     r12, r12
+        xor     ebp, ebp
+.name:
+        dec     r13d
+        js      .named
+        mov     rsi, [rbx]
+        mov     rdi, [rbx+8]
+        add     rbx, 16
+        cmp     esi, V_STR
+        jne     .name
+        shr     rsi, 32
+        call    step_of
+        mov     rdi, r12
+        mov     esi, ebp
+        call    step_add
+        mov     r12, rdi
+        mov     ebp, esi
+        jmp     .name
+.named:
+        mov     rdi, r12
+        mov     esi, ebp
+        call    step_end
+        mov     [choice+SMP.seq], rax
         RESTORE rbx, rbp, r12, r13
         ret
 .most:                                  ; -> again rsi, rdx for the next FIELD

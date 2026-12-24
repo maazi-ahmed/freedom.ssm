@@ -35,6 +35,7 @@
         SOURCE  "math.asm"
         SOURCE  "sample.asm"
         SOURCE  "options.asm"
+        SOURCE  "flags.asm"
         SOURCE  "gguf.asm"
         SOURCE  "split.asm"
         SOURCE  "pieces.asm"
@@ -292,7 +293,11 @@ generate:
         call    reply_feed
         mov     eax, [n_past]
         cmp     eax, [n_ctx]
-        jae     .full
+        jb      .room
+        call    context_shift           ; --context-shift: the oldest tokens are left out
+        test    eax, eax
+        jz      .full
+.room:
         mov     edi, ebx
         call    spec_decode
         mov     rax, [token_tell]

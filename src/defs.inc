@@ -159,6 +159,18 @@ B_H             equ 13          ; a vector that is turned for the matrices that 
 B_MG            equ 14          ; the experts: a column for every token and expert it asks,
 B_MD            equ 15          ;   in these two only
 LORA_MOST       equ 16                  ; adapters at the same time (lora.asm)
+; steps of the chain that chooses a token, 4 bits each, the first one in the lowest bits
+SQ_PENALTIES    equ 1
+SQ_DRY          equ 2
+SQ_SIGMA        equ 3
+SQ_TOP_K        equ 4
+SQ_TYPICAL      equ 5
+SQ_TOP_P        equ 6
+SQ_MIN_P        equ 7
+SQ_XTC          equ 8
+SQ_TEMP         equ 9
+SQ_END          equ 15
+%define SQ_USUAL 0xF987654321
 BUFS            equ 16
 
 struc BF                        ; a buffer

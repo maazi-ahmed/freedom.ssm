@@ -23,6 +23,10 @@ model_read:
         pop     rdi
         mov     dword [model_open_now], 1
         call    gguf_open
+        cmp     dword [draft_inside], 0
+        jne     .as_it_is
+        call    kv_override
+.as_it_is:
         call    net_note
         cmp     qword [gg_ntens], 0
         je      .vocab                  ; nothing but a vocabulary

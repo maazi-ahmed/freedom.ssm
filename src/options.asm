@@ -44,6 +44,15 @@ opt_no_autoload resd 1
 opt_props       resd 1
                 resd 1
 opt_nothing     resq 1                  ; for options that change nothing here
+opt_keep        resd 1                  ; --keep: tokens of the start that --context-shift leaves, -1 = all
+opt_shift       resd 1                  ; --context-shift
+opt_split       resq 1                  ; --split-mode
+opt_main_gpu    resq 1                  ; --main-gpu
+opt_cors_origins resq 1
+opt_cors_methods resq 1
+opt_cors_headers resq 1
+opt_cors_credentials resd 1
+                resd 1
 
 section .data
         align   8, db 0
@@ -153,6 +162,11 @@ option_table:
         OPT     OK_TEXT,  opt_host,        "--host"
         OPT     OK_INT,   opt_port,        "--port"
         OPT     OK_TEXT,  opt_api_key,     "--api-key"
+        OPT     OK_TEXT,  opt_cors_origins, "--cors-origins"
+        OPT     OK_TEXT,  opt_cors_methods, "--cors-methods"
+        OPT     OK_TEXT,  opt_cors_headers, "--cors-headers"
+        OPT     OK_FLAG,  opt_cors_credentials, "--cors-credentials"
+        OPT     OK_ZERO,  opt_cors_credentials, "--no-cors-credentials"
         ; several computers
         OPT     OK_TEXT,  opt_workers,     "--workers", "--rpc"
         OPT     OK_TEXT,  opt_key,         "--key"
@@ -224,21 +238,47 @@ option_table:
         OPT     OK_FLAG,  opt_version,     "--version"
         OPT     OK_FLAG,  opt_help,        "-h", "--help", "--usage"
         ; what llama.cpp needs for graphics cards and the like
-        OPT     OK_SKIP,  opt_nothing,     "--jinja", "-cnv", "--conversation", "-st", "--single-turn", "--mlock", \
-                                           "--no-mmap", "--mmap", "--warmup", "--no-warmup", "-v", "--verbose", \
-                                           "--log-disable", "--no-perf", "--perf", "-e", "--escape", "-kvo", "-nkvo", \
+        OPT     OK_SKIP,  opt_nothing,     "--jinja", "-cnv", "--conversation", "-st", "--single-turn", "--mlock", "-mlock", \
+                                           "--no-mmap", "--mmap", "--warmup", "--no-warmup", "--no-perf", "--perf", "-e", "--escape", "-kvo", "-nkvo", \
                                            "--kv-offload", "--no-kv-offload", "-cb", "--cont-batching", "-nocb", \
                                            "--no-cont-batching", "--metrics", \
                                            "--swa-full", "-nr", "--no-repack", "--repack", "--no-mmproj", "-ag", \
                                            "--no-display-prompt", "-co", "--color", "-i", "--interactive", "--simple-io", \
-                                           "--context-shift", "--no-context-shift", "--models-autoload", \
+                                           "--models-autoload", \
                                            "--embedding", "--embeddings"
         OPT     OK_SKIP_VALUE, opt_nothing, "-fa", "--flash-attn", \
-                                           "-sm", "--split-mode", "-ts", "--tensor-split", "-mg", "--main-gpu", "-ctk", \
-                                           "--cache-type-k", "-ctv", "--cache-type-v", "-tb", \
-                                           "--threads-batch", "--numa", "--prio", "--poll", "-ot", "--override-tensor", \
-                                           "-to", "--timeout", "--threads-http", "--keep", "-lv", "--verbosity", \
-                                           "--models-max", "-ncmoe", "--n-cpu-moe", "-fit", "--fit", "-lm", "--load-mode"
+                                           "-tb", "--threads-batch", "--numa", "--prio", "--poll", "-ot", "--override-tensor", \
+                                           "-to", "--timeout", "--threads-http", "--models-max", "-ncmoe", "--n-cpu-moe", \
+                                           "-fit", "--fit", "-lm", "--load-mode", "--log-colors"
+        OPT     OK_SKIP,  opt_nothing,     "--log-prefix", "--no-log-prefix", "--log-timestamps", "--no-log-timestamps"
+        OPT     OK_FLAG,  opt_shift,       "--context-shift"
+        OPT     OK_ZERO,  opt_shift,       "--no-context-shift"
+        OPT     OK_INT,   opt_keep,        "--keep"
+        OPT     OK_TEXT,  opt_split,       "-sm", "--split-mode"
+        OPT     OK_TEXT,  opt_main_gpu,    "-mg", "--main-gpu"
+        OPT     OK_CALL,  cache_type_option, "-ctk", "--cache-type-k", "-ctv", "--cache-type-v"
+        OPT     OK_CALL,  gan_note,        "-gan", "--grp-attn-n", "-gaw", "--grp-attn-w"
+        ; the choice of words
+        OPT     OK_CALL,  bias_option,     "-l", "--logit-bias"
+        OPT     OK_CALL,  samplers_option, "--samplers"
+        OPT     OK_CALL,  sequence_option, "--sampling-seq", "--sampler-seq"
+        ; positions
+        OPT     OK_CALL,  rope_type_option, "--rope-scaling"
+        OPT     OK_CALL,  rope_scale_option, "--rope-scale"
+        OPT     OK_CALL,  rope_base_option, "--rope-freq-base"
+        OPT     OK_CALL,  rope_freq_option, "--rope-freq-scale"
+        OPT     OK_CALL,  yarn_orig_option, "--yarn-orig-ctx"
+        OPT     OK_CALL,  yarn_ext_option, "--yarn-ext-factor"
+        OPT     OK_CALL,  yarn_attn_option, "--yarn-attn-factor"
+        OPT     OK_CALL,  yarn_slow_option, "--yarn-beta-slow"
+        OPT     OK_CALL,  yarn_fast_option, "--yarn-beta-fast"
+        OPT     OK_CALL,  kv_option,       "--override-kv"
+        ; the log
+        OPT     OK_TEXT,  opt_log_file,    "--log-file"
+        OPT     OK_FLAG,  opt_log_off,     "--log-disable"
+        OPT     OK_FLAG,  opt_verbose,     "-v", "--verbose", "--log-verbose"
+        OPT     OK_CALL,  verbosity_option, "-lv", "--verbosity", "--log-verbosity"
+        OPT     OK_TEXT,  opt_key_file,    "--api-key-file"
         dd      0
 
 ; words that can stand first instead of options
@@ -266,6 +306,7 @@ word_table:
         dd      0
 
 help_text:
+first_device:   db "0", 0
         db NAME, " ", VERSION, " - runs language models from GGUF files on the processor.", 10
         db "Written from scratch in x86-64 assembly.  ", HOME_URL, 10, 10
         db "  freedom                                opens the chat page; choose and download a model there", 10
@@ -308,7 +349,13 @@ help_text:
         db "       --repeat-penalty X  --presence-penalty X  --frequency-penalty X  --repeat-last-n N", 10
         db "       --typical X  --top-nsigma X  --xtc-probability X  --xtc-threshold X", 10
         db "       --dry-multiplier X  --dynatemp-range X  --mirostat N", 10
-        db "  -s,  --seed N               the same number gives the same reply", 10, 10
+        db "  -s,  --seed N               the same number gives the same reply", 10
+        db "  -l,  --logit-bias ID+X      makes a token more (ID+X) or less (ID-X) likely; ID-inf: never", 10
+        db "       --samplers A;B;C       which steps choose a token, in this order, or --sampling-seq edskypmxt", 10, 10
+        db "       --keep N, --context-shift   when the context is full, the older half is forgotten but the first N tokens", 10
+        db "       --override-kv KEY=TYPE:VALUE  another value for the metadata of the model (int, float, bool, str)", 10
+        db "       --rope-scaling none|linear|yarn, --rope-freq-scale X, --yarn-orig-ctx N ...   positions, as llama.cpp", 10
+        db "       --log-file FILE, --log-disable, -v", 10, 10
         db "Models that fill in a whole text at once (Dream, LLaDA, RND1); -c N is the length of the text (512)", 10
         db "       --diffusion-steps N    how often they read it (128)", 10
         db "       --diffusion-eps X      all blanks together, or --diffusion-block-length N: so many after the others", 10
@@ -322,7 +369,7 @@ help_text:
         db "Server", 10
         db "       --host ADDRESS         127.0.0.1 = only this computer; 0.0.0.0 = the network too", 10
         db "       --port N               (8137)", 10
-        db "       --api-key KEY          programs must send this key", 10
+        db "       --api-key KEY          programs must send this key, or --api-key-file FILE: one per line", 10
         db "       --no-open              do not open the browser", 10
         db "  -np, --parallel N           replies at the same time (4 if the memory is enough); each has a part of -c,", 10
         db "       --kv-unified           or each can have all of it", 10
@@ -542,6 +589,22 @@ read_options:
         jmp     .next
 .done:
         RESTORE rbx, rbp, r12, r13, r14, r15
+        cmp     qword [opt_split], 0
+        je      .devices
+        mov     rdi, [opt_split]
+        call    split_option
+        mov     rdi, [opt_split]
+        cmp     dword [rdi], 'none'     ; one device: the one that --main-gpu says
+        jne     .devices
+        cmp     qword [opt_dev], 0
+        jne     .devices
+        mov     rax, [opt_main_gpu]
+        lea     rcx, [first_device]
+        test    rax, rax
+        cmovz   rax, rcx
+        mov     [opt_dev], rax
+.devices:
+        call    flags_end
         ret
 .same:                                  ; r15, ebp = the text at r12 ?
         mov     rdi, r12
@@ -562,5 +625,9 @@ read_options:
         mov     rdi, r12
         call    out_z
         PRINT   10, "freedom --help lists the options.", 10
+        cmp     byte [r12], '-'
+        jne     .lists
+        call    option_guess
+.lists:
         mov     edi, 1
         jmp     plat_exit
