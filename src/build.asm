@@ -2283,7 +2283,12 @@ plan_build:                             ; after bind_tensors; n_ctx and n_batch 
         call    [rc_shape]
         mov     eax, [r15+LY.caches]
         or      rax, [r15+LY.state_bytes]
-        jz      .look_next
+        jnz     .keeper
+        cmp     dword [r15+LY.block], 0 ; or only small keys of its own, see large4.asm
+        je      .look_next
+        cmp     dword [r15+LY.follows], 0
+        jne     .look_next
+.keeper:
         mov     [last_keeper], r14d
 .look_next:
         add     r15, LY_size
