@@ -98,10 +98,15 @@
         SLOT    S_IDXC_GATE,    "indexer_compressor_gate"
         SLOT    S_IDXC_APE,     "indexer_compressor_ape"
         SLOT    S_IDXC_NORM,    "indexer_compressor_norm"
+        SLOT    S_IDXC_VALUE,   "indexer_compressor_value"
         SLOT    S_TID2EID,      "ffn_gate_tid2eid"
         SLOT    S_EXP_BIAS_VL,  "exp_probs_b_vl"
         SLOT    S_ENGRAM_KV,    "engram_kv"
         SLOT    S_ENGRAM_GATE,  "engram_gate"
+        SLOT    S_ENGRAM_KV_B,  "engram_kv_b"
+        SLOT    S_ENGRAM_ROWS,  "engram_lookup_norm"
+        SLOT    S_ENGRAM_GAMMA, "engram_pre_gamma"
+        SLOT    S_ENGRAM_SCALE, "engram_hc_scale"
         SLOT    S_HC_NORM,      "hc_attn_norm"          ; five that belong together,
         SLOT    S_HC_DOWN,      "hc_attn_down"
         SLOT    S_HC_UP,        "hc_attn_up"
@@ -307,6 +312,7 @@ struc LY                        ; a layer
   .state        resq 1          ; what a recurrent layer remembers
   .state_bytes  resq 1
   .pool         resq 1          ; the keys of blocks of tokens, see sparse.asm
+  .pool_norm    resq 1          ;   and weights for them, 0 = they have their length already
   .rel          resq 1          ; what distances are worth: rows of [rc_rel] floats, the farthest first,
   .maker        resq 1          ; the layer in whose cache the cells made of several tokens are, see deepseek4.asm
   .heads        resd 1

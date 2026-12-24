@@ -92,16 +92,16 @@ def read_gguf(path):
 
 MOE = set('''llama4 cohere2moe grok qwen2moe qwen3moe qwen3next qwen3vlmoe qwen35moe qwen4exp phimoe dbrx olmoe
     arctic deepseek deepseek2 deepseek32 dots3note deepseek4 glm4moe glm-dsa exaone-moe bailingmoe bailingmoe2 deepseek41
-    bailingmoe3 dots1 afmoe ernie4_5-moe hunyuan-moe hy_v3 hy_v4 gpt-oss lfm2moe smallthinker llada-moe grovemoe
+    bailingmoe3 dots1 afmoe ernie4_5-moe hunyuan-moe hy_v3 hy_v4 hy_v4_flash gpt-oss lfm2moe smallthinker llada-moe grovemoe
     minimax-01 minimax-m2 minimax-m3 rnd1 mimo2 kimi-linear kimi-k3 kimi-k31 glm5-next step35 mistral4 mistral-large4 mellum laguna
     maple granitemoe inkling2 inkling2_loop minicpm5_moe flint muse-spark maion-coder bienenelfe1 kolibri1 ergo
     beam nemochonk zaya1 raon1 xing4_0'''.split())
-MLA = set('deepseek2 deepseek32 glm-dsa dots3note kimi-linear bailingmoe3 kimi-k3 kimi-k31 glm5-next mistral4 mistral-large4 hy_v4 raon1 xing4_0'.split())
+MLA = set('deepseek2 deepseek32 glm-dsa dots3note kimi-linear bailingmoe3 kimi-k3 kimi-k31 glm5-next mistral4 mistral-large4 hy_v4 hy_v4_flash raon1 xing4_0'.split())
 HYBRID = set('plamo2 jamba nemotron_h nemotron_h_moe granitehybrid lfm2 lfm2moe lfm3 kimi-linear bailingmoe3 kimi-k3 kimi-k31'.split())
 # llama.cpp lets it choose blocks only with the fast attention; that rounds the caches of layers without an index to F16
 FAST = {'minimax-m3'}
 SWA_LIST = set('''cohere2moe mimo2 step35 spark2_5 muse-glimmer muse-spark granite_swa dots3note maple flint
-    bienenelfe1 kolibri1 ergo beam ricursive domynedge'''.split())
+    bienenelfe1 kolibri1 ergo beam ricursive domynedge hy_v4_flash'''.split())
 
 BOTH = set('''bert nomic-bert nomic-bert-moe jina-bert-v2 jina-bert-v3 neo-bert modern-bert eurobert llama-embed gemma-embedding
     gemma-embedding2'''.split())        # every token sees all the others
@@ -118,7 +118,7 @@ def meta(arch, moe):
     if arch in ('qwen3', 'muse-glimmer', 'afmoe', 'minicpm5_moe', 'maion-coder', 'beam', 'ricursive', 'limite'): heads = 4
     if arch == 'aion': heads, layers = 6, 4
     if arch in MLA: embd, heads, ff = 128, 1, 192
-    if arch == 'mistral-large4': layers = 4
+    if arch in ('mistral-large4', 'hy_v4_flash'): layers = 4
     if arch in ('nemotron_h', 'nemotron_h_moe', 'lfm3'): layers = 3
     if arch == 'smollm3' or arch == 'exaone4': layers = 5
     if arch in ('inkling2', 'inkling2_loop'): vocab, embd, heads, ff, layers = 130, 128, 4, 48, 6
@@ -174,6 +174,14 @@ def meta(arch, moe):
         embd, heads, ff = 128, 16, 192
         m.update({'attention.head_count': 16, 'attention.head_count_kv': [1, 0], 'hyper_connection.count': 4, 'hyper_connection.sinkhorn_iterations': 2,
                   'hyper_connection.epsilon': 1e-6, 'expert_weights_scale': 1.0, 'expert_weights_norm': True})
+    if arch == 'hy_v4_flash':
+        m.update({'attention.head_count': [heads * (1 + i % 2) for i in range(layers)], 'attention.head_count_kv': 1, 'rope.freq_base_swa': 10000.0, 'rope.dimension_sections': [12, 10, 10, 0],
+                  'attention.indexer.head_count': 2, 'attention.indexer.key_length': 96, 'ple.layers': [1], 'ple.ngram_size': 3, 'ple.heads_per_ngram': 2, 'embedding_length_per_layer_input': 32,
+                  'ple.layer_multipliers': (U64, [3, 5, 7]), 'ple.head_offsets': (U64, [0, 7, 18, 31]), 'ple.head_vocab_sizes': (U64, [7, 11, 13, 17]),
+                  'engram.pad_token_id': 1, 'engram.token_map': (I32, list(range(vocab))), 'expert_latent_length': 64})
+    if arch in ('hy_v4', 'hy_v4_flash'):
+        m.update({'hyper_connection.count': 4, 'hyper_connection.epsilon': 1e-6, 'hyper_connection.magnitude': 2.0, 'swiglu_clamp_exp': 10.0,
+                  'expert_weights_scale': 1.0, 'expert_weights_norm': True, 'attention.indexer.types': [1 - i % 2 for i in range(layers)]})
     if arch == 'xing4_0': m.update({'hyper_connection.count': 4, 'hyper_connection.sinkhorn_iterations': 20, 'hyper_connection.epsilon': 1e-6})
     if arch in ('deepseek4', 'deepseek41'):
         m.update({'attention.key_length': head, 'attention.value_length': head, 'rope.dimension_count': head // 2,
@@ -390,6 +398,15 @@ TESTS = {
                                        'block_count=6 attention.head_count=4 attention.head_count_kv=[1,0,1,1,0,1] attention.indexer.types=[1,0,0,1,1,0] attention.indexer.top_k=9 attention.indexer.kpool=3 swiglu_clamp_exp=0.2 kda.head_dim=32',
                                        'attention.head_count=3 attention.head_count_kv=[0,1] attention.indexer.kpool=7 attention.indexer.top_k=21 kda.gate_lower_bound=-inf hyper_connection.sinkhorn_iterations=4 expert_weights_norm=false '
                                        'expert_gating_func=2 swiglu_clamp_exp=[0.0,0.3] swiglu_clamp_shexp=[0.2,0.1] kda.head_dim=48 ssm.conv_kernel=3')],
+    'hy_v4': ['', 'attention.indexer.top_k=16', 'attention.indexer.top_k=0', 'block_count=5 attention.indexer.top_k=9 attention.indexer.types=[1,0,0,1,0] attention.indexer.head_count=24 attention.head_count=3 '
+              'expert_count=5 expert_used_count=3 expert_weights_scale=2.5 expert_weights_norm=false swiglu_clamp_exp=0.5 hyper_connection.count=3 hyper_connection.magnitude=1.5 hyper_connection.epsilon=0.01',
+              'attention.indexer.top_k=16 -exp_probs_b leading_dense_block_count=0 rope.scaling.type=yarn rope.scaling.factor=8.0 rope.scaling.original_context_length=64'],
+    'hy_v4_flash': ['', 'attention.indexer.top_k=16 attention.indexer.head_count=24', 'attention.indexer.top_k=12 -ple attention.indexer.head_count=24',   # with few small queries many blocks have the score 0
+                    'attention.indexer.top_k=20 attention.indexer.head_count=16 ple.layers=[0,3] ple.layer_multipliers=[3,5,7,11,13,17] ple.head_offsets=[0,7,18,31,0,5,12,23] ple.head_vocab_sizes=[7,11,13,17,5,7,11,13] '
+                    'engram.token_map=[' + ','.join('-1' if i % 5 == 2 else str(i * 7 % 128) for i in range(128)) + ']',
+                    'block_count=5 attention.sliding_window_pattern=[0,1,1,0,0] attention.indexer.types=[1,0,0,1,1] attention.head_count=[3,2,4,1,2] attention.sliding_window=7 attention.indexer.kpool=3 attention.indexer.top_k=9 attention.indexer.head_count=24 '
+                    'attention.indexer.key_length=80 expert_count=5 expert_used_count=3 expert_weights_scale=2.5 swiglu_clamp_exp=0.5 hyper_connection.count=3 hyper_connection.magnitude=1.5 hyper_connection.epsilon=0.01 '
+                    'rope.freq_base_swa=5000.0 -exp_probs_b expert_latent_length=0'],
     'xing4_0': ['', 'expert_count=5 expert_used_count=3 expert_weights_scale=2.5 expert_weights_norm=true attention.head_count=3 hyper_connection.sinkhorn_iterations=1',
                 'rope.scaling.type=yarn rope.scaling.factor=4.0 rope.scaling.original_context_length=64 rope.scaling.yarn_log_multiplier=0.0707 expert_gating_func=1 -output.weight',
                 'hyper_connection.sinkhorn_iterations=3 hyper_connection.epsilon=0.01 attention.layer_norm_rms_epsilon=0.001 leading_dense_block_count=0 -exp_probs_b'],
@@ -554,7 +571,9 @@ def make(args, arch, variant, path):
         if w.startswith('-'): drops.append(w[1:])
         elif w.startswith('pool='): pass
         elif w.startswith('no:'): del m[f'{arch}.{w[3:]}']
-        elif '=' in w: k, v = w.split('=', 1); m[arch + '.' + k] = value(v)
+        elif '=' in w:
+            k, v = w.split('=', 1); was, new = m.get(arch + '.' + k), value(v)
+            m[arch + '.' + k] = (was[0], new) if isinstance(was, tuple) and isinstance(new, list) else new    # (the type stays)
         elif w in FILES: kind = w
     for k, v in m.items():
         if k.endswith('candidate_source_layer'): m[k] = struct.pack('<Ii', I32, v)

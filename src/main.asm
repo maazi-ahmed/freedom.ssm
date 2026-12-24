@@ -73,6 +73,7 @@
         SOURCE  "mla.asm"
         SOURCE  "deepseek.asm"
         SOURCE  "large4.asm"
+        SOURCE  "hunyuan4.asm"
         SOURCE  "kimi.asm"
         SOURCE  "nemochonk.asm"
         SOURCE  "hyper.asm"

@@ -303,6 +303,8 @@ arch_table:
   ARCH "nemochonk",     F_NOROPE | F_KEXPERT,           ACT_RELU2_SOFT, GATE_SIGMOID, su_nemochonk
   ARCH "dots3note",     F_ADJ | F_SWA | F_KEXPERT,      ACT_SILU,  GATE_SIGMOID, su_dots3note
   ARCH "mistral-large4", F_ADJ | F_KEXPERT,             ACT_SILU,  GATE_SOFTMAX, su_large4
+  ARCH "hy_v4",         F_ADJ | F_KEXPERT,              ACT_SILU,  GATE_SIGMOID, su_hy_v4
+  ARCH "hy_v4_flash",   F_ADJ | F_SWA | F_KEXPERT,      ACT_SILU,  GATE_SIGMOID, su_hy_v4_flash
   ARCH "glm5-next",     F_NOROPE | F_KEXPERT,           ACT_SILU,  GATE_SIGMOID, su_glm5next
   ARCH "kimi-k3",       F_NOROPE | F_KEXPERT,           ACT_SITU,  GATE_SIGMOID, su_kimi_k3
   ARCH "kimi-k31",      F_NOROPE | F_KEXPERT,           ACT_SITU,  GATE_SIGMOID, su_kimi_k31
