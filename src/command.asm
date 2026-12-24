@@ -70,6 +70,11 @@ command:
         je      .scores
         xor     eax, eax
 .scores:
+        cmp     dword [opt_seats_test], 0
+        je      .every
+        xor     eax, eax
+        mov     dword [logit_cols], 16
+.every:
         mov     [all_logits], eax       ; that test wants the scores of every token
         call    model_open
         call    show_model

@@ -50,6 +50,7 @@ model_open:
 .model:
         call    model_sizes
         call    engine_init
+        call    regions_begin
         call    sample_alloc
         call    sp_defaults
         call    sp_begin

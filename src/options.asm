@@ -179,6 +179,7 @@ option_table:
         OPT     OK_TEXT,  opt_dump,        "--dump"
         OPT     OK_TEXT,  opt_choose,      "--sample-test"
         OPT     OK_FLAG,  opt_keep_test,   "--keep-test"
+        OPT     OK_INT,   opt_seats_test,  "--seats-test"
         OPT     OK_FLAG,  opt_rough,       "--rough-gelu"
         OPT     OK_FLAG,  opt_version,     "--version"
         OPT     OK_FLAG,  opt_help,        "-h", "--help", "--usage"
