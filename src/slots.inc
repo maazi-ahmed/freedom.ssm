@@ -94,6 +94,35 @@
         SLOT    S_PLE_NORM_Q,   "ple_norm_query"
         SLOT    S_PLE_NORM_C,   "ple_norm_conv"
         SLOT    S_PLE_CONV,     "ple_conv1d"
+        SLOT    S_REL,          "attn_rel"
+        SLOT    S_REL_BIAS,     "attn_rel_bias"
+        SLOT    S_REL_CLIP,     "attn_rel_clip"
+        SLOT    S_Q_CLIP,       "attn_q_clip"
+        SLOT    S_SINK_PROJ,    "attn_sink_proj"
+        SLOT    S_Q_INP_NORM,   "attn_q_inp_norm"       ; in this order
+        SLOT    S_K_INP_NORM,   "attn_k_inp_norm"
+        SLOT    S_V_INP_NORM,   "attn_v_inp_norm"
+        SLOT    S_K_CONV,       "attn_k_conv"
+        SLOT    S_V_CONV,       "attn_v_conv"
+        SLOT    S_K_TAPS,       "attn_k_conv_proj"
+        SLOT    S_V_TAPS,       "attn_v_conv_proj"
+        SLOT    S_ATTN_CONV,    "attn_post_conv"
+        SLOT    S_FFN_CONV,     "ffn_post_conv"
+        SLOT    S_ATTN_MIX,     "attn_res_query"
+        SLOT    S_FFN_MIX,      "ffn_res_query"
+        SLOT    S_LOOP_MIX,     "loop_msg_query"
+        SLOT    S_LOOP_CTRL,    "loop_q_ctrl_down"      ; three for each of q, k, v and feed forward,
+        SLOT    S_LOOP_QG,      "loop_q_ctrl_gain"      ;   in this order
+        SLOT    S_LOOP_QF,      "loop_q_ctrl_forget"
+        SLOT    S_LOOP_KD,      "loop_k_ctrl_down"
+        SLOT    S_LOOP_KG,      "loop_k_ctrl_gain"
+        SLOT    S_LOOP_KF,      "loop_k_ctrl_forget"
+        SLOT    S_LOOP_VD,      "loop_v_ctrl_down"
+        SLOT    S_LOOP_VG,      "loop_v_ctrl_gain"
+        SLOT    S_LOOP_VF,      "loop_v_ctrl_forget"
+        SLOT    S_LOOP_FD,      "loop_ffn_ctrl_down"
+        SLOT    S_LOOP_FG,      "loop_ffn_ctrl_gain"
+        SLOT    S_LOOP_FF,      "loop_ffn_ctrl_forget"
         SLOT    S_ALTUP_COR,    "altup_correct_coef"
         SLOT    S_ALTUP_CORS,   "altup_correct_scale"
         SLOT    S_ALTUP_PRE,    "altup_predict_coef"
@@ -123,6 +152,7 @@
         SLOT    G_HC_NORM,      "output_hc_norm"
         SLOT    G_HC_DOWN,      "output_hc_down"
         SLOT    G_HC_UP,        "output_hc_up"
+        SLOT    G_MIX,          "output_res_query"
 %endmacro
 
 ; the constants: offsets into the table of slots
@@ -147,6 +177,7 @@ struc LY                        ; a layer
   .state        resq 1          ; what a recurrent layer remembers
   .state_bytes  resq 1
   .pool         resq 1          ; the keys of blocks of tokens, see sparse.asm
+  .rel          resq 1          ; what distances are worth: rows of [rc_rel] floats, the farthest first,
   .heads        resd 1
   .kv_heads     resd 1
   .hk           resd 1          ; size of a head: keys (and queries),
@@ -163,4 +194,6 @@ struc LY                        ; a layer
   .kq           resd 1          ; scale of the scores
   .block        resd 1          ; tokens of a block, 0 = the layer looks at all tokens
   .blocks       resd 1          ; blocks that a token may choose
+  .extent       resd 1          ;   and how many distances these are
+  .phys         resd 1          ; its number in the model file, where layers run several times
 endstruc

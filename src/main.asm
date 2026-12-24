@@ -48,6 +48,7 @@
 %include "recur.asm"
 %include "sparse.asm"
 %include "qwen4.asm"
+%include "inkling.asm"
 %include "gemma.asm"
 %include "mla.asm"
 %include "mamba.asm"

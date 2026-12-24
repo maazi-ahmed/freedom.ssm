@@ -34,7 +34,7 @@ heads_mats      resd 1                  ; matrices of one multiplication if ever
 section .text
 
 ; The scores a (n of them) become choices.  m = experts per token, p = numbers added
-; for the choice only, i = GATE_*, j = 1: the weights add up to 1, f = scale of them
+; for the choice only, i = GATE_*, j = 1: the weights add up to 1 (2: tiny ones too), f = scale of them
 c_route:
         AT      r12, to
         mov     r13d, [moe_row]
@@ -125,7 +125,10 @@ c_route:
         inc     ecx
         cmp     ecx, [r15+OP.m]
         jb      .sum
+        cmp     dword [r15+OP.j], 1
+        jne     .tiny
         maxss   xmm0, [f_tiny_sum]
+.divide:
         divss   xmm1, xmm0
 .factor:
         xor     ecx, ecx
@@ -137,10 +140,14 @@ c_route:
         cmp     ecx, [r15+OP.m]
         jb      .scale
         ret
+.tiny:
+        addss   xmm0, [f_1e_20]
+        jmp     .divide
 
 section .rdata
         align   4, db 0
 f_tiny_sum:     dd 6.103515625e-5
+f_1e_20:        dd 1.0e-20
 section .text
 
 ; a = the weighted sum of what the chosen experts make of b.  n = floats, m = experts per
@@ -576,7 +583,8 @@ ACT_CLAMPED_IN  equ 8                   ; silu(min(x, limit)) * y, y within the 
 ACT_SOFTPLUS    equ 9                   ; and these only without
 ACT_EXP         equ 10
 ACT_GELU_ERF    equ 11                  ; ACT_GELU is an approximation of this one
-ACTS            equ 12
+ACT_SITU        equ 12                  ; with a product: b tanh(x/b) sigmoid(x) * c tanh(y/c)
+ACTS            equ 13
 
 %macro ACTROW 2
         dd      k_%1
@@ -629,6 +637,8 @@ act_init:                               ; after cpu_detect
         mov     [act_kernels + ACT_CLAMPED*16 + 8], rax
         lea     rax, [act_clamped_in]
         mov     [act_kernels + ACT_CLAMPED_IN*16 + 8], rax
+        lea     rax, [act_situ]
+        mov     [act_kernels + ACT_SITU*16 + 8], rax
         ret
 
 act_oai:
@@ -701,6 +711,56 @@ act_clamped_in:
         mov     ecx, r12d
         RESTORE rbx, rbp, r12, r13
         jmp     [k_silu_mul]
+
+SITU_PART       equ 256
+act_situ:                               ; r9 = b, c (0 = y stays as it is), 1/b, 1/c
+        SAVE    rbx, rbp, r12, r13, r14
+        sub     rsp, SITU_PART*4 + 72
+        mov     rbx, rdi
+        mov     rbp, rsi
+        mov     r12d, ecx
+        mov     r13, r9
+        lea     r14, [rsp+71]
+        and     r14, -64
+.next:
+        mov     ecx, SITU_PART
+        cmp     ecx, r12d
+        cmova   ecx, r12d
+        mov     [rsp], ecx
+        mov     rdi, r14
+        mov     rsi, rbx
+        rep     movsd
+        mov     rdi, r14
+        mov     ecx, [rsp]
+        call    [k_sigmoid]
+        mov     rdi, rbx
+        mov     ecx, [rsp]
+        movss   xmm0, [r13]
+        movss   xmm1, [r13+8]
+        call    [k_tanhs]
+        mov     rdi, rbx
+        mov     rsi, r14
+        mov     ecx, [rsp]
+        call    [k_mulv]
+        cmp     dword [r13+4], 0
+        je      .straight
+        mov     rdi, rbp
+        mov     ecx, [rsp]
+        movss   xmm0, [r13+4]
+        movss   xmm1, [r13+12]
+        call    [k_tanhs]
+.straight:
+        mov     rdi, rbx
+        mov     rsi, rbp
+        mov     ecx, [rsp]
+        call    [k_mulv]
+        add     rbx, SITU_PART*4
+        add     rbp, SITU_PART*4
+        sub     r12d, SITU_PART
+        ja      .next
+        add     rsp, SITU_PART*4 + 72
+        RESTORE rbx, rbp, r12, r13, r14
+        ret
 
 section .rdata
         align   4, db 0

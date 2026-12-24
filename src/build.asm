@@ -433,6 +433,8 @@ e_gate:                                 ; esi = a, edx = b, ecx = n, edi = activ
         pop     rcx
         lea     rdx, [rc_limit_ffn]
 e_limits:                               ; rax = operation, ecx = activation, rdx = limits of the layers
+        cmp     ecx, ACT_SITU
+        je      .situ
         lea     rdx, [rdx+r14*4]
         mov     [rax+OP.q], rdx
         test    ecx, ecx                ; ACT_SILU
@@ -443,6 +445,10 @@ e_limits:                               ; rax = operation, ecx = activation, rdx
 .set:
         mov     [rax+OP.i], ecx
         ret
+.situ:
+        lea     rdx, [rc_situ]
+        mov     [rax+OP.q], rdx
+        jmp     .set
 
 ; ---- multiplications ----------------------------------------------------------
 
@@ -768,6 +774,7 @@ at_kp           resd 1                  ;   and where keys
 at_vp           resd 1                  ;   and values begin, with heads rounded up
 at_qraw         resd 1                  ; floats that the matrix of the queries gives
 at_gate         resd 1                  ; floats of the gate in B_E, 0 = there is none
+at_rel          resd 1                  ; what queries say about distances, then their sinks; 0 = nothing
 moe_n           resd 1                  ; floats that the experts get and give
 moe_out         resd 1
 section .text
@@ -863,6 +870,8 @@ attn_core:
         cmp     [r15+LY.block], eax
         cmovne  eax, ecx
         mov     [rbx+OP.i], eax
+        mov     eax, [at_rel]
+        mov     [rbx+OP.j], eax
         mov     esi, REF(B_A, 0)
         mov     ecx, [r15+LY.hvp]
         imul    ecx, [r15+LY.heads]
@@ -1856,8 +1865,17 @@ plan_build:                             ; after bind_tensors; n_ctx and n_batch 
         jne     .own_output
         lea     rdi, [model_slots + G_EMBD]
 .own_output:
-        mov     esi, REF(B_L, 0)
         mov     edx, [hp_vocab]
+        cmp     dword [rc_vocab], 0
+        je      .rows_known
+        mov     rax, [rdi+SL.w]         ; more rows than tokens
+        test    rax, rax
+        jz      slot_missing
+        mov     edx, [rax+TN.ne1]
+        cmp     edx, [hp_vocab]
+        jb      ffn_dense.odd
+.rows_known:
+        mov     esi, REF(B_L, 0)
         call    g_slot
         call    g_run
         mov     esi, REF(B_L, 0)

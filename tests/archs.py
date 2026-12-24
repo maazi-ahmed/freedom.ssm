@@ -94,7 +94,7 @@ MOE = set('''llama4 cohere2moe grok qwen2moe qwen3moe qwen3next qwen3vlmoe qwen3
     arctic deepseek deepseek2 deepseek32 dots3note deepseek4 glm4moe glm-dsa exaone-moe bailingmoe bailingmoe2
     bailingmoe3 dots1 afmoe ernie4_5-moe hunyuan-moe hy_v3 hy_v4 gpt-oss lfm2moe smallthinker llada-moe grovemoe
     minimax-01 minimax-m2 minimax-m3 rnd1 mimo2 kimi-linear kimi-k3 glm5-next step35 mistral4 mellum laguna
-    maple granitemoe'''.split())
+    maple granitemoe inkling2 inkling2_loop'''.split())
 MLA = set('deepseek2 deepseek32 glm-dsa dots3note kimi-linear bailingmoe3 kimi-k3 glm5-next mistral4 hy_v4'.split())
 HYBRID = set('plamo2 jamba nemotron_h nemotron_h_moe granitehybrid lfm2 lfm2moe kimi-linear bailingmoe3 kimi-k3'.split())
 SWA_LIST = set('cohere2moe mimo2 step35 spark2_5 muse-glimmer granite_swa dots3note maple'.split())
@@ -111,6 +111,7 @@ def meta(arch, moe):
     if arch in MLA: embd, heads, ff = 128, 1, 192
     if arch in ('nemotron_h', 'nemotron_h_moe'): layers = 3
     if arch == 'smollm3' or arch == 'exaone4': layers = 5
+    if arch in ('inkling2', 'inkling2_loop'): vocab, embd, heads, ff, layers = 130, 128, 4, 48, 6
     kv_heads = {'qwen3': 1, 'muse-glimmer': 2, 'afmoe': 2, 'deepseek4': 1}.get(arch, heads)
     head = embd // heads
     m = {'vocab_size': vocab, 'context_length': ctx, 'embedding_length': embd, 'features_length': embd,
@@ -157,6 +158,12 @@ def meta(arch, moe):
                   'rope.freq_base_swa': 10000.0, 'attention.sliding_window_pattern': [i % 5 != 4 for i in range(layers)]})
     if arch in SWA_LIST: m['attention.sliding_window_pattern'] = [i % 2 for i in range(layers)]
     if arch == 'maple': m['swiglu_clamp_exp'] = 7.0
+    if arch in ('inkling2', 'inkling2_loop'):
+        m.update({'vocab_size_unpadded': vocab - 2, 'attention.relative_length': 16, 'attention.relative_extent': 16, 'attention.qk_clip': 0.25,
+                  'attention.relative_clip': 0.1, 'attention.log_scale_floor': 4, 'attention.log_scale_alpha': 0.1, 'attn_res.block_size': 2,
+                  'shortconv.l_cache': 4, 'activation.situ_beta': 0.2, 'activation.situ_linear_beta': 0.3, 'expert_weights_scale': 8.0,
+                  'final_logit_softcapping': 30.0, 'attention.sliding_window_pattern': [i % 2 == 0 for i in range(layers)]})
+        if arch == 'inkling2_loop': m.update({'loop.start': 2, 'loop.end': 4, 'loop.count': 2, 'loop.gate_rank': 8, 'loop.varying': False})
     if arch == 'k2-horizon': m.update({'rope.scaling.yarn_beta_fast': 128.0, 'rope.scaling.yarn_beta_slow': 4.0})
     if moe:
         m.update({'expert_feed_forward_length': ff, 'expert_shared_feed_forward_length': ff // 2,
@@ -219,6 +226,10 @@ TESTS = {
     'gemma4': ['', 'final_logit_softcapping=30.0 scales', '-attn_v', 'moe expert_count=5 expert_used_count=3 scales',
                'block_count=10 attention.shared_kv_layers=5 attention.sliding_window_pattern=[true,true,true,true,false,true,true,true,true,false]',
                'embedding_length_per_layer_input=0 attention.key_length_swa=32 attention.value_length_swa=32 rope.dimension_count_swa=32'], 'gemma3n': [''],
+    'inkling2': ['', 'attention.head_count_kv=2 expert_count=5 expert_used_count=3', 'attention.sliding_window_pattern=[false,true,true,true,true,false] attn_res.block_size=3 attention.relative_length=4',
+                 'attention.relative_extent=300 attention.sliding_window=9 shortconv.l_cache=2', 'expert_count=5 expert_used_count=3 experts', 'block_count=1 attention.sliding_window_pattern=[false] attn_res.block_size=1', '-exp_probs_b'],
+    'inkling2_loop': ['', 'loop.count=3 attention.head_count_kv=1 attn_res.block_size=1', 'loop.start=1 loop.end=5 loop.count=3 attn_res.block_size=1 attention.sliding_window_pattern=[true,true,false,true,false,true]',
+                      'loop.end=6 loop.count=4 expert_count=5 expert_used_count=3 experts', 'loop.start=3 loop.end=6 attn_res.block_size=3 loop.gate_rank=32'],
     'mamba': ['ssm.state_size=16', 'ssm.state_size=16 ssm.dt_b_c_rms=true'], 'mamba2': ['', '-output.weight', 'ssm.time_step_rank=8 ssm.group_count=1'],
     'jamba': ['ssm.state_size=16', 'ssm.state_size=16 moe expert_count=5 expert_used_count=3'], 'falcon-h1': ['-rope -attn_output.bias', '-rope -attn_output.bias ssm.time_step_rank=8'],
     'granitehybrid': ['', 'moe expert_count=5 expert_used_count=3', 'rope.scaling.finetuned=false'], 'nemotron_h': [''],
@@ -291,7 +302,7 @@ def make(args, arch, variant, path):
         if w.startswith('-'): drops.append(w[1:])
         elif '=' in w: k, v = w.split('=', 1); m[arch + '.' + k] = value(v)
         elif w in FILES: kind = w
-    n = m[arch + '.vocab_size']
+    n = m.get(arch + '.vocab_size_unpadded', m[arch + '.vocab_size'])
     m = {'general.architecture': arch, **m, 'tokenizer.ggml.model': 'test',
          'tokenizer.ggml.tokens': [f'tok_{i}' for i in range(n)], 'tokenizer.ggml.scores': [0.0] * n}
     if arch != 'plamo2': m = {k: v for k, v in m.items() if v != 0 or not k.endswith('group_count')}

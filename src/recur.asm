@@ -29,6 +29,8 @@ rc_every        resd 1                  ; every n-th layer looks at all tokens
 rc_delta_act    resd 1                  ; what the gates of a delta net go through
         alignb  8
 rc_recur_kv     resq 1                  ; or the model file says it for every layer
+conv_taps       resd 1                  ; for the next convolution: where every token has weights of its own for each
+conv_heads      resd 1                  ;   head, or 0, and the heads
 
 section .text
 
@@ -125,7 +127,8 @@ state_rewind:                           ; eax = position -> eax = the nearest on
 
 ; a = every float of b with the same float of m-1 tokens before, each times its weight.
 ; n = floats, m = tokens, step = how far they are apart, p = weights: m rows of n;
-; q = the layer, j = where in its state the last (m-1)*step rows of b are kept
+; q = the layer, j = where in its state the last (m-1)*step rows of b are kept.
+; i = more weights, or 0: every column of i has m of them for each of g heads of f floats, the newest first
 b_conv:
         SAVE    r12, r13, r14
         mov     [run_from], r15
@@ -198,11 +201,15 @@ job_conv:                               ; one chunk per column
         mov     ebx, r14d
         call    conv_row
         pop     rbx
+        mov     rbp, rax
         mov     rsi, rax
         mov     rdi, r12
         mov     rdx, r13
         mov     ecx, [r15+OP.n]
         call    [k_madd3]
+        cmp     dword [r15+OP.i], 0
+        jne     .taps
+.tapped:
         mov     eax, [r15+OP.n]
         add     eax, 15
         and     eax, -16
@@ -214,6 +221,31 @@ job_conv:                               ; one chunk per column
 .done:
         RESTORE rbx, rbp, r12, r13, r14, r15
         ret
+.taps:                                  ; rbp = the row of the token r14d
+        SAVE    r12, r13
+        mov     eax, [r15+OP.i]
+        call    ref_at
+        mov     r13, rax
+        mov     eax, ebx
+        sub     eax, r14d
+        lea     r13, [r13+rax*4]
+        push    qword [r15+OP.g]        ; (its lower half counts)
+.head:
+        movss   xmm0, [r13]
+        mov     rdi, r12
+        mov     rsi, rbp
+        mov     ecx, [r15+OP.f]
+        call    [k_axpy]
+        mov     eax, [r15+OP.f]
+        lea     r12, [r12+rax*4]
+        lea     rbp, [rbp+rax*4]
+        mov     eax, [r15+OP.m]
+        lea     r13, [r13+rax*4]
+        dec     dword [rsp]
+        jnz     .head
+        pop     rax
+        RESTORE r12, r13
+        jmp     .tapped
 
 ; The gated delta net.  Every head has a matrix S; for each token  S = S * decay,
 ; S += beta (v - S k) k',  and the result is S q.
@@ -470,6 +502,18 @@ e_conv_far:                             ; r9d = tokens, r10d = how far they are 
         mov     [rax+OP.n], r14d
         mov     [rax+OP.m], ebp
         mov     [rax+OP.q], r15
+        xor     ecx, ecx
+        xchg    ecx, [conv_taps]
+        mov     [rax+OP.i], ecx
+        jecxz   .no_taps
+        mov     r8, rax
+        mov     ecx, [conv_heads]
+        mov     [r8+OP.g], ecx
+        mov     eax, r14d
+        xor     edx, edx
+        div     ecx
+        mov     [r8+OP.f], eax
+.no_taps:
         mov     esi, r12d
         mov     ecx, r14d
         call    buf_use

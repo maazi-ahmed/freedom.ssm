@@ -63,6 +63,8 @@ rc_rope_skip    resd 1
 rc_rope_kv      resq 1                  ; a list that says it for every layer, or 0
 rc_swa_plain    resd 1                  ; 1 = sliding window layers rotate without scaling
 rc_rope_first   resd 1                  ; the first layers that rotate in any case
+rc_vocab        resd 1                  ; tokens, if the matrices have rows for more
+rc_situ         resd 4                  ; the numbers of ACT_SITU
 rc_clamp_act    resd 1                  ; ACT_CLAMPED or ACT_CLAMPED_IN: how the limits below work
 rc_limit_exp    resd LAYERS_MAX         ; limits for gate and up of the experts of a layer, 0 = none
 rc_limit_ffn    resd LAYERS_MAX         ;   and of its other networks
@@ -82,6 +84,7 @@ ROPE_NOT_FIRST  equ 3                   ;   counted from the first one
 
 hp_blocks       resd 1                  ; what the model file says about itself
 hp_layers       resd 1
+hp_depth        resd 1                  ; layers in the file: some run several times, then hp_layers is more
 hp_embd         resd 1
 hp_vocab        resd 1
 hp_ctx_train    resd 1
@@ -209,6 +212,8 @@ arch_table:
   ARCH "qwen35moe",     F_POSTFFN | F_MNORM,            ACT_SILU,  GATE_SOFTMAX, su_qwen35
   ARCH "qwen3next",     F_POSTFFN | F_MNORM,            ACT_SILU,  GATE_SOFTMAX, su_qwen35
   ARCH "qwen4exp",      F_MNORM,                        ACT_SILU,  GATE_SOFTMAX, su_qwen4
+  ARCH "inkling2",      F_NOROPE | F_SWA | F_KSCALE,    ACT_SITU,  GATE_SIGMOID, su_inkling2
+  ARCH "inkling2_loop", F_NOROPE | F_SWA | F_KSCALE,    ACT_SITU,  GATE_SIGMOID, su_inkling2_loop
   ARCH "mamba",         0,                              ACT_SILU,  GATE_SOFTMAX, su_mamba
   ARCH "mamba2",        0,                              ACT_SILU,  GATE_SOFTMAX, su_mamba2
   ARCH "jamba",         F_NOROPE,                       ACT_SILU,  GATE_SOFTMAX, su_jamba
@@ -415,6 +420,7 @@ arch_load:                              ; after gguf_open: everything up to the 
         mov     eax, [hp_blocks]
         sub     eax, [hp_layers]
         mov     [hp_layers], eax
+        mov     [hp_depth], eax
         dec     eax
         cmp     eax, LAYERS_MAX
         jae     .bad
@@ -518,6 +524,13 @@ arch_load:                              ; after gguf_open: everything up to the 
         jmp     slot_missing
 .has_embd:
         mov     eax, [rax+TN.ne1]
+        mov     ecx, [rc_vocab]
+        test    ecx, ecx
+        jz      .all_tokens
+        cmp     ecx, eax
+        ja      .bad
+        mov     eax, ecx
+.all_tokens:
         mov     [hp_vocab], eax
         cmp     dword [rc_alibi], 0
         je      .ready

@@ -1059,11 +1059,13 @@ think_marks:    NAMES   "<think>", "</think>", \
                         "<ifm|think>", "</ifm|think>", \
                         "<ifm|think_fast>", "</ifm|think_fast>", \
                         "<ifm|think_faster>", "</ifm|think_faster>", \
-                        `\xE2\x97\x81think\xE2\x96\xB7`, `\xE2\x97\x81/think\xE2\x96\xB7`
+                        `\xE2\x97\x81think\xE2\x96\xB7`, `\xE2\x97\x81/think\xE2\x96\xB7`, \
+                        "<|content_thinking|>", "<|end_message|>"
 ; what can stand in front of an answer and does not belong to it
 skip_marks:     NAMES   "<|start|>assistant", "<|channel|>final<|message|>", "<|channel|>commentary<|message|>", \
-                        "<|START_RESPONSE|>", "<|END_RESPONSE|>"
-MARKS_HARMONY   equ 1 << 2              ; the third pair: in the answer, <|end|> begins something new
+                        "<|START_RESPONSE|>", "<|END_RESPONSE|>", "<|message_model|>", "<|content_text|>"
+MARKS_HARMONY   equ 1 << 2              ; pairs whose second mark ends a part of the answer too: then something
+MARKS_BLOCKS    equ 1 << 14             ;   new begins
 
 section .bss
         alignb  8
@@ -1380,11 +1382,17 @@ reply_feed:
         ; the answer
         call    reply_stops
         xor     ebx, ebx                ; bytes that have to wait
-        test    dword [ct_marks], MARKS_HARMONY
+        test    dword [ct_marks], MARKS_HARMONY | MARKS_BLOCKS
         jz      .answer_all
         cmp     dword [rp_state], RP_PLAIN
         je      .answer_all
         VTEXT   "<|end|>"
+        test    dword [ct_marks], MARKS_HARMONY
+        jnz     .part_end
+        VTEXT   "<|end_message|>"
+.part_end:
+        mov     r13, rax
+        shr     r13, 32
         mov     rcx, rax
         mov     r8, rdx
         call    buf_value
@@ -1396,7 +1404,7 @@ reply_feed:
         mov     esi, eax
         xor     edx, edx
         call    reply_tell
-        lea     eax, [r12+7]
+        lea     eax, [r12+r13]
         call    reply_cut
         mov     dword [rp_state], RP_BEGIN
         jmp     .again

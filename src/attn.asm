@@ -19,6 +19,7 @@ rc_temp_len     resd 1
 rc_temp_first   resd 1                  ; added to the position
 rc_temp_still   resd 1                  ; 1 = only in layers that do not rotate
 alibi_slopes    resd 1024               ; one per head
+rc_rel          resd 1                  ; floats in a row of LY.rel, a multiple of 16
 kv_total        resq 1
 
 section .text
@@ -116,7 +117,8 @@ c_store:
         add     rsp, 24
         ret
 
-b_attn:                                 ; a = result, b = queries, p = the layer, i = what c_choose left, or 0
+b_attn:                                 ; a = result, b = queries, p = the layer, i = what c_choose left, or 0;
+                                        ; j = for every query numbers for the rows of LY.rel, then for each a threshold
         lea     rdi, [job_attention]
         mov     rax, [r15+OP.p]
         mov     [run_from], r15
@@ -130,6 +132,7 @@ struc A                                 ; working variables of job_attention
   .keys         resq 1                  ; ring of this head
   .values       resq 1
   .out          resq 1
+  .rel          resq 1
   .list         resq 1                  ; the runs of cells it sees: number of the first, and how many
   .runs         resd 1
   .pos          resd 1
@@ -164,6 +167,9 @@ job_attention:                          ; one chunk per token and head
         imul    eax, ebp
         lea     rcx, [rcx+rax*4]
         mov     [rsp+A.out], rcx
+        mov     eax, [r15+OP.j]
+        call    ref_at
+        mov     [rsp+A.rel], rax
         ; keys and values of the head it shares with others
         mov     eax, ebp
         mul     dword [r14+LY.kv_heads]
@@ -248,6 +254,8 @@ job_attention:                          ; one chunk per token and head
         cmp     dword [rc_alibi], 0
         jne     .alibi
 .biased:
+        cmp     dword [r15+OP.j], 0
+        jne     .relative
         mov     rdi, [rsp+A.scores]
         mov     esi, r13d
         mov     rax, [r14+S_SINKS+SL.w]
@@ -317,6 +325,67 @@ job_attention:                          ; one chunk per token and head
         mov     ecx, r13d
         call    [k_ramp]
         jmp     .biased
+.relative:                              ; what the distance is worth: a row of numbers times those of the query
+        mov     ebp, [r14+LY.extent]
+        cmp     ebp, r13d
+        cmova   ebp, r13d               ; so many positions are not too far away
+        mov     eax, r13d
+        sub     eax, ebp
+        mov     rbx, [rsp+A.scores]
+        lea     rbx, [rbx+rax*4]
+        mov     eax, [r14+LY.extent]
+        sub     eax, ebp
+        imul    eax, [rc_rel]
+        mov     r12, [r14+LY.rel]
+        lea     r12, [r12+rax*4]
+.some:                                  ; 256 at a time, there is room for them behind the scores
+        mov     eax, [n_ctx]
+        mov     rcx, [rsp+A.scores]
+        lea     rcx, [rcx+rax*4+256]
+        mov     edx, 256
+        cmp     edx, ebp
+        cmova   edx, ebp
+        mov     rsi, r12
+        mov     r8d, [rc_rel]
+        mov     eax, [rsp+A.head]
+        imul    eax, r8d
+        mov     rdi, [rsp+A.rel]
+        lea     rdi, [rdi+rax*4]
+        push    rcx
+        push    rdx
+        call    [k_dots]
+        pop     rcx
+        pop     rsi
+        mov     eax, ecx
+        imul    eax, [rc_rel]
+        lea     r12, [r12+rax*4]
+        sub     ebp, ecx
+.add_four:                              ; (what follows the last score is written later)
+        movups  xmm0, [rsi]
+        movups  xmm1, [rbx]
+        addps   xmm0, xmm1
+        movups  [rbx], xmm0
+        add     rsi, 16
+        add     rbx, 16
+        sub     ecx, 4
+        ja      .add_four
+        test    ebp, ebp
+        jnz     .some
+        ; the threshold: a position that holds nothing has the score 0
+        mov     eax, [rc_rel]
+        imul    eax, [r14+LY.heads]
+        add     eax, [rsp+A.head]
+        mov     rcx, [rsp+A.rel]
+        xorps   xmm0, xmm0
+        xorps   xmm1, xmm1
+        subss   xmm0, [rcx+rax*4]
+        mov     rdi, [rsp+A.scores]
+        mov     ecx, r13d
+        call    [k_ramp]
+        mov     rdi, [rsp+A.scores]
+        mov     dword [rdi+r13*4], 0
+        lea     esi, [r13+1]
+        jmp     .soft
 .sink:                                  ; one more score, for a position that holds nothing
         mov     rax, [rax+TN.data]
         mov     ecx, [rsp+A.head]

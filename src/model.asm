@@ -93,7 +93,7 @@ model_describe:
         call    out_str
         PRINT   ": "
 .no_name:
-        mov     edi, [hp_layers]
+        mov     edi, [hp_depth]
         call    out_dec
         PRINT   " layers, "
         ; count the weights
