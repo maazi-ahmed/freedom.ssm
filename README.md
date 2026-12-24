@@ -84,13 +84,13 @@ A request can name another model that is on the computer; it is loaded for it. W
 
 **Probabilities:** `logprobs` with `top_logprobs`, or `n_probs` and `post_sampling_probs`.
 
-**Embeddings:** with a model made for that, `/v1/embeddings` gives vectors as OpenAI does (`encoding_format`, texts or tokens, one or many), and `/v1/rerank` puts documents in the order in which they fit a question. How the vectors of the tokens become one is written in the model file; `--pooling` says it for models that are silent about it.
+**Embeddings:** with a model made for that, `/v1/embeddings` gives vectors as OpenAI does (`encoding_format`, texts or tokens, one or many), and `/v1/rerank` puts documents in the order in which they fit a question. How the vectors of the tokens become one is written in the model file; `--pooling` says it for models that are silent about it. Some of these models, like BERT, only make vectors: asked for a reply, the server says so.
 
 The thoughts of models that think are in `reasoning_content`, apart from the answer. When the last message is one of the assistant, the reply goes on where it ends.
 
 ## What it runs
 
-**Models:** GGUF files of 129 architectures, among them Llama 2 to 4, Mistral, Qwen 2 to 4, Gemma 1 to 4 and 3n, Phi 2 to 4, DeepSeek V2 to V3.2, GLM 4 and 5, Granite 3 and 4, SmolLM, LFM 2 and 3, Kimi Linear, Ling 3, Command R, OLMo, Falcon, Mamba, Jamba, Nemotron, Hunyuan, MiniMax M2, Step 3.5, Grok, Inkling 2, NemoChonk, gpt-oss and the ternary Bonsai models. The [whole list](#architectures) is below. A model of another kind is refused with a message that says what is missing. Text only: no pictures, no sound.
+**Models:** GGUF files of 147 architectures, among them Llama 2 to 4, Mistral, Qwen 2 to 4, Gemma 1 to 4 and 3n, Phi 2 to 4, DeepSeek V2 to V3.2, GLM 4 and 5, Granite 3 and 4, SmolLM, LFM 2 and 3, Kimi Linear, Ling 3, Command R, OLMo, Falcon, Mamba, Jamba, RWKV 6 and 7, Nemotron, Hunyuan, MiniMax M2, Step 3.5, Grok, Inkling 2, NemoChonk, gpt-oss and the ternary Bonsai models. For embeddings and for judging documents: BERT and its relatives (BGE, E5, GTE, Nomic, Jina, ModernBERT, EuroBERT, NeoBERT), EmbeddingGemma, Qwen 3 Embedding and Reranker, LFM 2.5 Embedding. The [whole list](#architectures) is below. A model of another kind is refused with a message that says what is missing. Text only: no pictures, no sound.
 
 **Weights:** all types that llama.cpp has: Q2_K to Q6_K, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, IQ1_S to IQ4_XS, MXFP4 (gpt-oss), NVFP4, TQ1_0, TQ2_0, Q1_0, Q2_0, PTQ1_0, F8_E4M3, F16, BF16, F32, and PQ2_0, which only its makers have. Large models in several files (`...-00001-of-00003.gguf`) are read as they are.
 
@@ -109,7 +109,7 @@ Yes, as far as that can be said. Compared on a text of 400 tokens (English, Arab
 | Qwen 3.5 0.8B | 0.003 and 0.003 | 0.003 |
 | SmolLM2 135M | 0.004 and 0.004 | 0.004 |
 
-The larger part of the 129 architectures belongs to models that are too big or too many to try. Each of them is tested with small models with random weights: with weights that are not rounded, the scores agree with those of llama.cpp to about 1 part in 100,000. Tried with real files: Gemma 3 1B and 4B, Gemma 3n E2B, Gemma 4 12B, Qwen 3.5 0.8B and 4B, SmolLM2 135M, LFM3 1.7B, Nanbeige 4.3 3B, Ling 3.0 tiny, Ternary Bonsai 2 2B.
+The larger part of the 147 architectures belongs to models that are too big or too many to try. Each of them is tested with small models with random weights: with weights that are not rounded, the scores agree with those of llama.cpp to about 1 part in 100,000. Tried with real files: Gemma 3 1B and 4B, Gemma 3n E2B, Gemma 4 12B, Qwen 3.5 0.8B and 4B, SmolLM2 135M, LFM3 1.7B, Nanbeige 4.3 3B, Ling 3.0 tiny, Ternary Bonsai 2 2B; and for vectors and scores BGE small, BGE reranker v2 M3, Nomic Embed 1.5, EmbeddingGemma 300M, Qwen 3 Embedding and Reranker 0.6B, LFM 2.5 Embedding 350M, Jina reranker 1 tiny.
 
 ## Speed
 
@@ -143,8 +143,8 @@ Install NASM (`winget install NASM.NASM`, `apt install nasm`, `brew install nasm
 | `build.asm`, `plan.asm` | the calculation as a list of operations, made when a model is loaded, and its execution |
 | `mul.asm`, `kernels.inc`, `formats.inc`, `panels.inc`, `rows.inc` | matrices of weights; the inner loops are assembled twice, for AVX2 and for SSSE3 |
 | `grids.asm` | the tables of the weight types IQ1, IQ2 and IQ3 |
-| `attn.asm`, `mla.asm`, `moe.asm`, `recur.asm`, `mamba.asm` | attention, experts, short convolutions, state space layers |
-| `gemma.asm`, `gemma3n.asm`, `qwen4.asm`, `deepseek.asm`, `kimi.asm`, `inkling.asm`, `nemochonk.asm`, `variants.asm` | what only some families have |
+| `attn.asm`, `mla.asm`, `moe.asm`, `recur.asm`, `mamba.asm`, `rwkv.asm` | attention, experts, short convolutions, state space layers, RWKV |
+| `gemma.asm`, `gemma3n.asm`, `qwen4.asm`, `deepseek.asm`, `kimi.asm`, `inkling.asm`, `nemochonk.asm`, `plamo2.asm`, `hrm.asm`, `variants.asm` | what only some families have |
 | `sparse.asm`, `turn.asm` | attention that chooses what it looks at; matrices that were turned before they were rounded |
 | `threads.asm`, `engine.asm` | the processor cores, the memory |
 | `sample.asm`, `probs.asm` | the choice of the next token, and how likely it was |
@@ -154,7 +154,7 @@ Install NASM (`winget install NASM.NASM`, `apt install nasm`, `brew install nasm
 | `grammar.asm`, `schema.asm`, `forms.asm` | grammars, JSON schemas, replies in a given form |
 | `http.asm`, `server.asm`, `json.asm` | the server |
 | `apis.asm` | the forms of Anthropic (Messages) and OpenAI (Responses) |
-| `embed.asm` | texts as vectors, documents in order |
+| `embed.asm`, `encoder.asm` | texts as vectors, documents in order; models whose tokens see the whole text (BERT and its relatives) |
 | `hub.asm`, `sha256.asm` | models on this computer and on Hugging Face, downloads and their checksums |
 | `command.asm`, `options.asm`, `main.asm` | the command line |
 | `chat.html` | the chat page |
@@ -175,12 +175,11 @@ They need Python with numpy, and make their own small models. The others compare
 
 - ARM processors: the source is for x86-64. Macs run it all the same, other computers with such a processor do not.
 - Graphics cards, pictures and sound.
-- BERT and its relatives, which many models for embeddings are made of.
 - Several replies at the same time.
 
 ## Architectures
 
-`afmoe` `aion` `apertus` `arcee` `arctic` `baichuan` `bailingmoe` `bailingmoe2` `bailingmoe3` `beam` `bienenelfe1` `bitnet` `bloom` `chatglm` `codeshell` `cohere2` `cohere2moe` `command-r` `dbrx` `deci` `deepseek` `deepseek2` `deepseek32` `domynedge` `dots1` `ergo` `ernie4_5` `ernie4_5-moe` `exaone` `exaone-moe` `exaone4` `falcon` `falcon-h1` `flint` `gemma` `gemma2` `gemma3` `gemma3n` `gemma4` `glm-dsa` `glm4` `glm4moe` `gpt-oss` `gpt2` `gptneox` `granite` `granite_swa` `granitehybrid` `granitemoe` `grok` `grovemoe` `hunyuan-dense` `hunyuan-moe` `hunyuan_vl` `hy_v3` `inkling2` `inkling2_loop` `internlm2` `jais` `jais2` `jamba` `k2-horizon` `kimi-linear` `kolibri1` `laguna` `lfm2` `lfm2moe` `lfm3` `limite` `llama` `llama4` `maincoder` `maion-coder` `mamba` `mamba2` `maple` `mellum` `mimo2` `minicpm` `minicpm3` `minicpm5_moe` `minimax-m2` `mistral3` `mistral4` `mpt` `muse-glimmer` `muse-spark` `nanbeige` `nemochonk` `nemotron` `nemotron_h` `nemotron_h_moe` `olmo` `olmo2` `olmoe` `openelm` `orion` `paddleocr` `pangu-embedded` `phi2` `phi3` `phimoe` `plamo` `plamo3` `quark` `qwen` `qwen2` `qwen2moe` `qwen2vl` `qwen3` `qwen35` `qwen35moe` `qwen3moe` `qwen3next` `qwen3vl` `qwen3vlmoe` `qwen4exp` `refact` `ricursive` `seed_oss` `smallthinker` `smollm3` `spark2_5` `stablelm` `starcoder` `starcoder2` `step35` `talkie` `xverse`
+`afmoe` `aion` `apertus` `arcee` `arctic` `arwkv7` `baichuan` `bailingmoe` `bailingmoe2` `bailingmoe3` `beam` `bert` `bienenelfe1` `bitnet` `bloom` `chatglm` `codeshell` `cohere2` `cohere2moe` `command-r` `dbrx` `deci` `deepseek` `deepseek2` `deepseek32` `domynedge` `dots1` `ergo` `ernie4_5` `ernie4_5-moe` `eurobert` `exaone` `exaone-moe` `exaone4` `falcon` `falcon-h1` `flint` `gemma` `gemma-embedding` `gemma-embedding2` `gemma2` `gemma3` `gemma3n` `gemma4` `glm-dsa` `glm4` `glm4moe` `gpt-oss` `gpt2` `gptneox` `granite` `granite_swa` `granitehybrid` `granitemoe` `grok` `grovemoe` `hrm_text` `hunyuan-dense` `hunyuan-moe` `hunyuan_vl` `hy_v3` `inkling2` `inkling2_loop` `internlm2` `jais` `jais2` `jamba` `jina-bert-v2` `jina-bert-v3` `k2-horizon` `kimi-linear` `kolibri1` `laguna` `lfm2` `lfm2moe` `lfm3` `limite` `llama` `llama-embed` `llama4` `maincoder` `maion-coder` `mamba` `mamba2` `maple` `mellum` `mimo2` `minicpm` `minicpm3` `minicpm5_moe` `minimax-m2` `mistral3` `mistral4` `modern-bert` `mpt` `muse-glimmer` `muse-spark` `nanbeige` `nemochonk` `nemotron` `nemotron_h` `nemotron_h_moe` `neo-bert` `nomic-bert` `nomic-bert-moe` `olmo` `olmo2` `olmoe` `openelm` `orion` `paddleocr` `pangu-embedded` `phi2` `phi3` `phimoe` `plamo` `plamo2` `plamo3` `plm` `quark` `qwen` `qwen2` `qwen2moe` `qwen2vl` `qwen3` `qwen35` `qwen35moe` `qwen3moe` `qwen3next` `qwen3vl` `qwen3vlmoe` `qwen4exp` `refact` `ricursive` `rwkv6` `rwkv6qwen2` `rwkv7` `seed_oss` `smallthinker` `smollm3` `spark2_5` `stablelm` `starcoder` `starcoder2` `step35` `talkie` `xverse`
 
 ## Thanks
 

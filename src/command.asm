@@ -71,6 +71,10 @@ command:
         mov     [all_logits], eax       ; that test wants the scores of every token
         call    model_open
         call    show_model
+        cmp     dword [opt_embed], 0
+        jne     .vectors
+        call    must_write
+.vectors:
         cmp     qword [opt_ids], 0
         jne     test_logits
         cmp     dword [opt_bench], 0

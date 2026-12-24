@@ -7,6 +7,7 @@
 
 CTX_AUTO        equ 32768               ; the most that is chosen without --ctx-size
 CTX_LEAST       equ 2048
+CTX_WHOLE       equ 8192                ;   and for models that have to read a text at once
 
 section .bss
         alignb  8
@@ -94,6 +95,9 @@ model_sizes:
         test    eax, eax
         jg      .least
         mov     dword [ctx_auto], 1
+        mov     eax, CTX_WHOLE
+        cmp     dword [rc_both], BOTH_NONE
+        jne     .least
         mov     eax, CTX_AUTO
 .least:
         cmp     eax, 16
@@ -109,6 +113,9 @@ model_sizes:
         mov     eax, TOKENS_MAX
 .ctx:
         mov     [n_ctx], eax
+        mov     ecx, eax
+        cmp     dword [rc_both], BOTH_NONE
+        jne     .batch_high
         mov     ecx, [opt_batch]
         cmp     ecx, 1
         jge     .batch_low

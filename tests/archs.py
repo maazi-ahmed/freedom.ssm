@@ -101,6 +101,9 @@ HYBRID = set('plamo2 jamba nemotron_h nemotron_h_moe granitehybrid lfm2 lfm2moe 
 SWA_LIST = set('''cohere2moe mimo2 step35 spark2_5 muse-glimmer muse-spark granite_swa dots3note maple flint
     bienenelfe1 kolibri1 ergo beam ricursive domynedge'''.split())
 
+BOTH = set('''bert nomic-bert nomic-bert-moe jina-bert-v2 jina-bert-v3 neo-bert modern-bert eurobert llama-embed gemma-embedding
+    gemma-embedding2'''.split())        # every token sees all the others
+
 
 def meta(arch, moe):
     ctx, vocab, embd, heads, ff, layers = 256, 128, 256, 2, 384, 2
@@ -192,6 +195,28 @@ def meta(arch, moe):
                   'final_logit_softcapping': 30.0, 'attention.sliding_window_pattern': [i % 2 == 0 for i in range(layers)]})
         if arch == 'inkling2_loop': m.update({'loop.start': 2, 'loop.end': 4, 'loop.count': 2, 'loop.gate_rank': 8, 'loop.varying': False})
     if arch == 'k2-horizon': m.update({'rope.scaling.yarn_beta_fast': 128.0, 'rope.scaling.yarn_beta_slow': 4.0})
+    if arch == 'plm':
+        embd, heads, ff = 128, 2, 192
+        m.update({'embedding_length': embd, 'feed_forward_length': ff,
+                  'attention.head_count': heads, 'attention.head_count_kv': heads,
+                  'attention.key_length': 64, 'attention.value_length': 48,
+                  'rope.dimension_count': 16, 'attention.kv_lora_rank': 64})
+    if arch == 'hrm_text':
+        layers = 6
+        m.update({'block_count': layers, 'hrm.layers_per_stack': 1, 'hrm.h_cycles': 2, 'hrm.l_cycles': 2})
+    if arch in BOTH:
+        m.update({'attention.causal': False, 'moe_every_n_layers': 2, 'pooling_type': 1})
+        if arch == 'gemma-embedding2':
+            m.update({'embedding_length_per_layer_input': embd // 4, 'embedding_length_out': 96, 'attention.key_length_swa': head,
+                      'attention.value_length_swa': head})
+    if arch in ('rwkv7', 'arwkv7', 'rwkv6', 'rwkv6qwen2'):
+        embd, heads, ff = 128, 2, 192
+        m.update({'embedding_length': embd, 'feed_forward_length': ff,
+                  'attention.head_count': heads, 'attention.head_count_kv': heads,
+                  'wkv.head_size': embd // heads, 'token_shift_count': 2 if arch in ('rwkv7', 'rwkv6') else 1,
+                  'attention.decay_lora_rank': 16, 'attention.iclr_lora_rank': 16,
+                  'attention.value_residual_mix_lora_rank': 16, 'attention.gate_lora_rank': 16,
+                  'time_mix_extra_dim': 16, 'time_decay_extra_dim': 16})
     if moe:
         m.update({'expert_feed_forward_length': ff, 'expert_shared_feed_forward_length': ff // 2,
                   'expert_latent_length': ff, 'interleave_moe_layer_step': 2, 'expert_count': 2, 'expert_used_count': 2,
@@ -214,7 +239,7 @@ def meta(arch, moe):
 # a scale for each of its rows, "ones" a single one, "experts" one for every expert.
 PLAIN = ['', '-bias', '-output.weight -rope']
 # some graphs of llama.cpp forget a bias that their files never have
-GELU = set('phi2 gpt2 starcoder starcoder2 codeshell falcon bloom mpt gemma4 gemma3n'.split())  # llama.cpp uses a rough table (--rough-gelu)
+GELU = set('phi2 gpt2 starcoder starcoder2 codeshell falcon bloom mpt gemma4 gemma3n bert nomic-bert-moe jina-bert-v2 jina-bert-v3 gemma-embedding gemma-embedding2'.split())  # llama.cpp uses a rough table (--rough-gelu)
 ONLY_PLAIN = ['-bias', '-bias -output.weight -rope']
 NO_QKV = ' -attn_q.bias -attn_k.bias -attn_v.bias'
 TEXT_VL = ' rope.dimension_sections=[24,20,20,0] rope.freq_base=5000000.0'  # the last pairs do not turn in llama.cpp
@@ -304,14 +329,39 @@ TESTS = {
     'nemochonk': ['', 'attention.indexer.top_k=16', 'attention.indexer.top_k=5 attention.indexer.head_count=24 attention.indexer.key_length=48 router_bias_space=score expert_count=5 expert_used_count=3',
                   'block_count=4 attention.head_count=4 attention.head_count_kv=[0,1,1,0] feed_forward_length=[0,384,0,256] expert_feed_forward_length=[0,0,192,0] attention.indexer.top_k=40 '
                   'ssm.decay_min=-0.5 ssm.time_step_rank=3 ssm.group_count=3 ssm.inner_size=192 expert_count=5 expert_used_count=3'],
-    'nemotron_h_moe': ['moe expert_count=5 expert_used_count=3', 'moe expert_count=5 expert_used_count=3 moe_latent_size=64 expert_weights_norm=true expert_weights_scale=2.5'], 'plamo2': [''],
+    'nemotron_h_moe': ['moe expert_count=5 expert_used_count=3', 'moe expert_count=5 expert_used_count=3 moe_latent_size=64 expert_weights_norm=true expert_weights_scale=2.5'],
+    'plamo2': ['', '-output.weight', 'ssm.time_step_rank=4', 'block_count=3 attention.head_count=[4,0,2] attention.head_count_kv=[2,0,1] attention.key_length=64 attention.value_length=64'],
+    'rwkv7': ['', 'wkv.head_size=32 block_count=3'],
+    'arwkv7': ['', '-time_mix_ln', 'block_count=3 wkv.head_size=32'],
+    'rwkv6': ['', 'rescale_every_n_layers=2 block_count=4', '-time_mix_lerp_fused'],
+    'rwkv6qwen2': ['-time_mix_first', '-time_mix_first attention.head_count=4 attention.head_count_kv=2 wkv.head_size=32', '-time_mix_first -time_mix_key.bias -time_mix_value.bias -time_mix_receptance.bias'],
+    'plm': ['', 'rope.dimension_count=32 attention.kv_lora_rank=32'],
+    'hrm_text': ['', '-output.weight', 'hrm.layers_per_stack=2 hrm.h_cycles=2 hrm.l_cycles=1 block_count=8 embedding_scale=1.5'],
 }
+TESTS.update({
+    'bert': ['pool=none', 'pool=mean', 'pool=cls -token_types', 'pool=last', 'pool=rank cls labels:1 labelbias:1 -dense_2', 'pool=rank labels:3 -dense_2',
+             'pool=none' + NO_QKV + ' -attn_output.bias -ffn_up.bias -ffn_down.bias', 'pool=mean dense2:64 attention.head_count=4'],
+    'nomic-bert': [w + ' -ffn_up.bias -ffn_down.bias' for w in ('pool=none', 'pool=mean -token_types', 'pool=none rope.scaling.type=linear rope.scaling.factor=4.0')],
+    'nomic-bert-moe': ['moe pool=none', 'moe expert_count=5 expert_used_count=3 block_count=4 pool=mean'],
+    'jina-bert-v2': ['pool=none', 'pool=none -attn_norm_2', 'pool=mean -ffn_gate', 'pool=none glu -ffn_up.bias', 'pool=none attention.head_count=6 embedding_length=192 -q_norm -k_norm',
+                     'pool=rank cls:1'],
+    'jina-bert-v3': ['pool=none', 'pool=mean -token_types'],
+    'neo-bert': ['pool=none', 'pool=rank cls labels:2', 'pool=cls attention.head_count=4 attention.head_count_kv=2'],
+    'modern-bert': ['pool=none block_count=5 attention.sliding_window_pattern=3', 'pool=none attention.sliding_window=0', 'pool=mean hidden_activation=swiglu -blk.0.attn_norm',
+                    'pool=none hidden_activation=gelu_pytorch_tanh attention.sliding_window=7 rope.freq_base_swa=500.0', 'pool=rank clsbare clsnorm labels:1 labelbias:1',
+                    'pool=rank clsbare labels:3 classifier.pooling_type=2 classifier.activation=silu'],
+    'eurobert': ['pool=none', 'pool=mean attention.head_count=4 attention.head_count_kv=1'],
+    'llama-embed': ['pool=none', 'pool=mean moe expert_count=5 expert_used_count=3', 'pool=last -output.weight -rope'],
+    'gemma-embedding': ['pool=none block_count=7 attention.sliding_window_pattern=3', 'pool=mean dense2:128 dense3:128 attention.sliding_window=20', 'pool=mean -output.weight'],
+    'gemma-embedding2': ['pool=none block_count=7 attention.sliding_window_pattern=3 attention.sliding_window=20', 'pool=mean'],
+    'qwen2': TESTS['qwen2'] + ['pool=none attention.causal=false', 'pool=mean attention.causal=false'],
+})
 for arch, variants in {         # vectors for whole texts: how they are made, and the matrices that come after that
     'llama': ['pool=none', 'pool=mean', 'pool=cls', 'pool=last -output.weight'],
     'qwen3': ['pool=none', 'pool=mean', 'pool=cls', 'pool=last', 'pool=rank labels:2 -dense_2', 'pool=rank labels:3 -output.weight -dense_2',
               'pool=last dense2:64 dense2bias:64', 'pool=mean dense2:320', 'pool=none dense2:48', 'pool=last -dense_2'],
     'qwen3vl': [w + TEXT_VL for w in ('pool=last', 'pool=rank labels:2')], 'gemma3': ['pool=mean'],
-    'lfm2': ['pool=cls dense2:33 dense2bias:33', 'pool=mean'], 'mamba2': ['pool=mean', 'pool=cls'], 'gpt2': ['pool=last', 'pool=mean'],
+    'lfm2': ['pool=cls dense2:33 dense2bias:33', 'pool=mean', 'pool=none attention.causal=false', 'pool=none attention.causal=false shortconv.l_cache=7 attention.sliding_window=0'], 'mamba2': ['pool=mean', 'pool=cls'], 'gpt2': ['pool=last', 'pool=mean'],
     'qwen35': [w + TEXT_VL for w in ('pool=last', 'pool=mean -cls.output', 'pool=none labels:40')], 'gemma4': ['pool=mean'],
 }.items(): TESTS[arch] = TESTS[arch] + variants
 FILES = {'q4_0': 2, 'q4_1': 3, 'q8_0': 7, 'q5_0': 8, 'q5_1': 9, 'q2_k': 10, 'q3_k_m': 12, 'q4_k_m': 15, 'q5_k_m': 17,
@@ -344,23 +394,31 @@ def joined(tensors):
     return [t for t in out if t[0] not in gone]
 
 
+def glued(tensors):
+    """gate and up of a feed forward network in one matrix"""
+    known = {t[0]: t for t in tensors}
+    return [(n, (d[0], 2 * d[1]), k, known[n.replace('ffn_up', 'ffn_gate')][3] + data) if n.endswith('ffn_up.weight') else (n, d, k, data)
+            for n, d, k, data in tensors if not n.endswith('ffn_gate.weight')]
+
+
 def headed(m, arch, tensors, words):
     """what models for vectors have behind the last layer: matrices of random numbers"""
     rng, embd = random.Random(3), next(t[1][0] for t in tensors if t[0] == 'token_embd.weight')
     new = {w.split(':')[0] for w in words}
-    out = [t for t in tensors if not (new & {'cls', 'labels'} and t[0].startswith('cls.') or 'dense2' in new and t[0].startswith('dense_'))]
+    out = [t for t in tensors if not (new & {'cls', 'clsbare', 'labels'} and t[0].startswith('cls.') or 'dense2' in new and t[0].startswith('dense_'))]
     def add(name, *dims):
         n = dims[0] * (dims[1] if len(dims) > 1 else 1)
         out.append((name, dims, 0, struct.pack(f'<{n}f', *(rng.gauss(0, 1 / dims[0] ** 0.5) for _ in range(n)))))
     for w in words:
         name, _, n = w.partition(':')
-        if name == 'cls': add('cls.weight', embd, embd); add('cls.bias', embd)
+        if name == 'cls': add('cls.weight', embd, int(n or embd)); add('cls.bias', int(n or embd))
+        if name == 'clsbare': add('cls.weight', embd, embd)
         if name == 'clsnorm': add('cls.norm.weight', embd)
         if name == 'labels': add('cls.output.weight', embd, int(n)); m[arch + '.embedding_length_out'] = int(n) if arch == 'qwen35' else embd; m[arch + '.classifier.output_labels'] = [f'label{i}' for i in range(int(n))]
         if name == 'labelbias': add('cls.output.bias', int(n))
         if name == 'dense2': add('dense_2.weight', embd, int(n)); m[arch + '.embedding_length_out'] = m[arch + '.dense_2_feat_out'] = int(n)
         if name == 'dense2bias': add('dense_2.bias', int(n))
-        if name == 'dense3': add('dense_3.weight', int(n), embd); m[arch + '.dense_3_feat_in'] = int(n)
+        if name == 'dense3': add('dense_3.weight', int(n), embd); m[arch + '.dense_3_feat_in'] = int(n); m[arch + '.embedding_length_out'] = embd
     return m, out
 
 
@@ -407,6 +465,7 @@ def make(args, arch, variant, path):
     n = m.get(arch + '.vocab_size_unpadded', m[arch + '.vocab_size'])
     m = {'general.architecture': arch, **m, 'tokenizer.ggml.model': 'test',
          'tokenizer.ggml.tokens': [f'tok_{i}' for i in range(n)], 'tokenizer.ggml.scores': [0.0] * n}
+    if arch in BOTH: m['tokenizer.ggml.token_type_count'] = 2
     if arch != 'plamo2': m = {k: v for k, v in m.items() if v != 0 or not k.endswith('group_count')}
     write_gguf(path + '.meta', m, [])
     run([args.tiny, path + '.meta', path, '7'])
@@ -418,6 +477,7 @@ def make(args, arch, variant, path):
                  'expert_bias': r'exp_probs_b|\.ffn_(gate|up|down)\.', 'output.weight': r'^output\.', 'output.bias': r'^output\.bias', r'scale$': r'\.scale$', r'input_scale$': r'\.input_scale$', 'bias': r'\.bias$', 'rope': r'^rope_', 'q_norm': r'_q_norm', 'k_norm': r'_k_norm'}
         m, tensors = read_gguf(path)
         if 'joined' in words: tensors = joined(tensors)
+        if 'glu' in words: tensors = glued(tensors)
         pattern = re.compile('|'.join(names.get(d, re.escape(d)) for d in drops))
         tensors = [t for t in tensors if not pattern.search(t[0])]
         if 'turned' in words: m = turned(m, tensors, words)

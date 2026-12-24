@@ -71,6 +71,35 @@ def compare(args, model, work, name, blobs):
     return len(blobs), wrong
 
 
+def token_texts(path):
+    with path.open('rb') as f: d = f.read(1 << 26)
+    at = d.index(b'tokenizer.ggml.tokens') + 21 + 8
+    n = struct.unpack_from('<Q', d, at)[0]; at += 8
+    out = []
+    for _ in range(n):
+        size = struct.unpack_from('<Q', d, at)[0]; at += 8 + size
+        out.append(d[at - size:at])
+    return out
+
+
+def same_pieces(path, ours, ref, wrong):
+    # characters that are not in the list of printed bytes: we show them; llama.cpp writes [UNK_BYTE_0x, their
+    # bytes, the text of the whole token and ]
+    mark, out, at, token = b'[UNK_BYTE_0x', [], 0, 0
+    tokens = token_texts(path) if mark in ref else ()
+    while (i := ref.find(mark, at)) >= 0:
+        out.append(ref[at:i]); i += len(mark)
+        first = int(ref[i:i + 2], 16)
+        n = 2 * (1 + (first >= 0xc0) + (first >= 0xe0) + (first >= 0xf0))
+        out.append(bytes.fromhex(ref[i:i + n].decode())); i += n
+        while out[-1] not in tokens[token] or not ref.startswith(tokens[token] + b']', i): token += 1
+        at = i + len(tokens[token]) + 1
+    ref = re.sub(rb'\[EMPTY_\d+\]', b'', b''.join(out) + ref[at:])       # and this for a token without a text
+    if ours != ref:
+        at = next((i for i, (a, b) in enumerate(zip(ours, ref)) if a != b), min(len(ours), len(ref)))
+        wrong.append(f'text of the tokens at byte {at}: ours {ours[max(0, at - 10):at + 30]!r}, llama.cpp {ref[max(0, at - 10):at + 30]!r}')
+
+
 def vocabulary(args, path):
     work = args.work / path.stem[-60:]
     work.mkdir(parents=True, exist_ok=True)
@@ -89,11 +118,7 @@ def vocabulary(args, path):
         wrong.append(f'tokens that end a reply: ours {ends}, llama.cpp {want}')
     (work / 'ids.txt').write_text(' '.join(str(i) for i in range(int(info.split()[0]))))
     ours, ref = run(OURS, '-m', path, '--detokenize', work / 'ids.txt'), run(args.ref, path, '-', 'pieces')
-    # characters that are not in the list of printed bytes: we show them, llama.cpp writes this
-    ref = re.sub(rb'\[UNK_BYTE_0x((?:[0-9a-f]{2})+)([^\[]*?)\]', lambda m: bytes.fromhex(m[1].decode()), ref)
-    if ours != ref:
-        at = next((i for i, (a, b) in enumerate(zip(ours, ref)) if a != b), min(len(ours), len(ref)))
-        wrong.append(f'text of the tokens at byte {at}: ours {ours[at - 10:at + 30]!r}, llama.cpp {ref[at - 10:at + 30]!r}')
+    same_pieces(path, ours, ref, wrong)
     return path.name, count, wrong
 
 
@@ -291,10 +316,7 @@ def check_pieces_and_ends(args, path, work):
         wrong.append(f'tokens that end a reply: ours {ends}, llama.cpp {want}')
     (work / 'ids.txt').write_text(' '.join(str(i) for i in range(int(info.split()[0]))))
     ours, ref = run(OURS, '-m', path, '--detokenize', work / 'ids.txt'), run(args.ref, path, '-', 'pieces')
-    ref = re.sub(rb'\[UNK_BYTE_0x((?:[0-9a-f]{2})+)([^\[]*?)\]', lambda m: bytes.fromhex(m[1].decode()), ref)
-    if ours != ref:
-        at = next((i for i, (a, b) in enumerate(zip(ours, ref)) if a != b), min(len(ours), len(ref)))
-        wrong.append(f'text of the tokens at byte {at}: ours {ours[max(0,at-10):at+30]!r}, llama.cpp {ref[max(0,at-10):at+30]!r}')
+    same_pieces(path, ours, ref, wrong)
     return wrong
 
 

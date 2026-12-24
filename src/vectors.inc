@@ -300,6 +300,27 @@ KN(ramp):
         ja      .next
         VRET
 
+; rdi[i] -= xmm1 * |xmm0 + i|, ecx = n
+KN(tent):
+        BC4R    2, 0
+        BC4R    3, 1
+        ADDPS   v2, v2, [c_0to7]
+.next:
+        ANDPS   v0, v2, [c_abs]
+        MULPS   v0, v0, v3
+        LDA     v1, [rdi]
+        SUBPS   v1, v1, v0
+        STA     [rdi], v1
+  %if AVX
+        ADDPS   v2, v2, [c_8f]
+  %else
+        ADDPS   v2, v2, [c_4v]
+  %endif
+        add     rdi, VSZ
+        sub     ecx, VFL
+        ja      .next
+        VRET
+
 ; Rotary position for neighbours: pair i is made of elements 2i and 2i+1.
 ; rdi = vector, rsi = cosines, each twice; rdx = sines, each twice, the first
 ; one with a minus; ecx = n (multiple of 8)

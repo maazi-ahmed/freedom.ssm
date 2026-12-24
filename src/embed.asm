@@ -30,11 +30,13 @@ em_head_end     resq 1
 em_pool         resd 1                  ; POOL_*
 em_from         resd 1                  ; the same for what goes into the head: never POOL_RANK
 em_width        resd 1                  ; numbers of a result
+em_in           resd 1                  ; floats of the vector that the layers leave
 em_act          resd 1                  ; what stands between the matrices of a head for scores: ACT_*, -1 = tanh
 
 section .bss
         alignb  8
 opt_pooling     resq 1                  ; --pooling
+opt_attention   resq 1                  ; --attention
 opt_vec_form    resq 1                  ; --embd-output-format
 opt_vec_cut     resq 1                  ; --embd-separator
 opt_pair_cut    resq 1                  ; --cls-separator
@@ -154,7 +156,10 @@ head_build:
         mov     rax, [plan_end]
         mov     [em_head], rax
         mov     r12d, REF(B_T, 0)       ; where the vector is,
-        mov     r13d, [hp_embd]         ;   and its floats
+        mov     r13d, [rc_vector]       ;   and its floats
+        test    r13d, r13d
+        cmovz   r13d, [hp_embd]
+        mov     [em_in], r13d
         cmp     dword [em_pool], POOL_RANK
         jne     .vectors
 
@@ -234,7 +239,7 @@ head_build:
         mov     [em_head_end], rax
         mov     rax, [em_head]          ; for the scores of tokens it is not needed
         mov     [plan_end], rax
-        mov     edi, [hp_embd]
+        mov     edi, [em_in]
         lea     rdi, [rdi*4+128]
         call    mem_alloc
         add     rax, 63
@@ -280,7 +285,7 @@ embed_run:
         cmp     dword [em_from], POOL_MEAN
         jne     .batch
         mov     rdi, [em_sum]
-        mov     ecx, [hp_embd]
+        mov     ecx, [em_in]
         xor     eax, eax
         rep     stosd
 .batch:
@@ -335,7 +340,7 @@ embed_run:
         call    embed_column
         mov     rsi, rax
         mov     rdi, [em_sum]
-        mov     ecx, [hp_embd]
+        mov     ecx, [em_in]
         movss   xmm0, [f_one]
         cvtsi2ss xmm1, r13d
         divss   xmm0, xmm1
@@ -373,7 +378,7 @@ embed_run:
 .place:
         cmp     rdi, rsi
         je      .placed
-        mov     ecx, [hp_embd]
+        mov     ecx, [em_in]
         rep     movsd
 .placed:
         mov     dword [d_cols], 1       ;   and through the head

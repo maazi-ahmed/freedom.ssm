@@ -31,11 +31,12 @@ engine_init:                            ; after model_load; n_ctx, n_batch, n_th
         mov     rdx, [k_wsum_b]
         mov     rdi, [opt_kv]
         test    rdi, rdi
-        jz      .kv_set
+        jz      .kv_unsaid
         cmp     dword [rdi], 'bf16'
         je      .kv_set
         cmp     dword [rdi], 'f32'      ; with the 0 at its end
         jne     .kv_bad
+.kv_exact:
         inc     eax
         mov     rcx, [k_dots]
         mov     rdx, [k_wsum]
@@ -57,6 +58,10 @@ engine_init:                            ; after model_load; n_ctx, n_batch, n_th
         call    plat_memory
         shr     rax, 2                  ; a quarter of the memory for what the model keeps in mind
         mov     rcx, [kv_total]
+        cmp     dword [rc_both], BOTH_NONE
+        je      .compare
+        mov     rcx, [rsp]              ; all of it grows with the text that is read at once
+.compare:
         cmp     rcx, rax
         jbe     .fits_pop
         mov     r8d, [n_ctx]
@@ -72,6 +77,10 @@ engine_init:                            ; after model_load; n_ctx, n_batch, n_th
         cmp     eax, ecx
         cmovb   eax, ecx
         mov     [n_ctx], eax
+        cmp     dword [rc_both], BOTH_NONE
+        je      .smaller
+        mov     [n_batch], eax
+.smaller:
         pop     rcx
         cmp     r8d, [rope_orig]        ; some models rotate in another way from a certain length on
         jbe     .size
@@ -88,6 +97,10 @@ engine_init:                            ; after model_load; n_ctx, n_batch, n_th
         mov     rax, [bufs + B_L*BF_size + BF.ptr]
         mov     [logits], rax
         jmp     rope_init
+.kv_unsaid:                             ; what is forgotten after every text needs little room
+        cmp     dword [rc_both], BOTH_NONE
+        jne     .kv_exact
+        jmp     .kv_set
 .kv_bad:
         DIE     "--kv knows only bf16 and f32"
 
@@ -258,6 +271,8 @@ engine_layout:                          ; rdi = address of the memory (0 to meas
         je      .no_cache
         mov     eax, [n_ctx]
         mov     edx, [r15+LY.window]
+        cmp     dword [rc_both], BOTH_NONE
+        jne     .both
         test    edx, edx
         jz      .ring
         ; A sliding window layer keeps the window and room for one batch, and
@@ -296,6 +311,25 @@ engine_layout:                          ; rdi = address of the memory (0 to meas
         imul    rax, rcx
         lea     rdi, [rax*4]
         CARVE   r15+LY.pool
+        jmp     .cached
+.both:                                  ; a text is read at once and then forgotten,
+        cmp     dword [rc_shared], 0
+        jne     .ring
+        mov     [r15+LY.ring], eax      ;   so the layers can take turns with the same memory
+        mov     ecx, [r15+LY.kv_heads]
+        imul    rax, rcx
+        mov     ecx, [r15+LY.kcell]
+        imul    rcx, rax
+        lea     rcx, [rcx+rbx+63]
+        and     rcx, -64
+        mov     [r15+LY.kcache], rbx
+        mov     [r15+LY.vcache], rcx
+        mov     edx, [r15+LY.vcell]
+        imul    rax, rdx
+        lea     rax, [rax+rcx+63]
+        and     rax, -64
+        cmp     rax, r12
+        cmova   r12, rax
         jmp     .cached
 .no_cache:
         mov     rcx, [r15+LY.source]

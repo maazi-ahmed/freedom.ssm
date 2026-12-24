@@ -2255,17 +2255,21 @@ plan_build:                             ; after bind_tensors; n_ctx and n_batch 
         mov     ecx, [hp_embd]
         movss   xmm0, [rc_embd_scale]
         call    e_scale
+        cmp     qword [model_slots + G_TYPES + SL.w], 0
+        je      .no_types
+        lea     rdi, [model_slots + G_TYPES]    ; all texts are of the first type
+        mov     esi, 2
+        call    .add_row
+.no_types:
         test    dword [rc_flags], F_ABS
         jz      .no_positions
         lea     rdi, [model_slots + G_POS]
-        mov     esi, REF(B_T, 0)
-        mov     edx, [hp_embd]
-        call    e_embed
-        mov     dword [rax+OP.i], 1
-        mov     esi, REF(B_X, 0)
-        mov     edx, REF(B_T, 0)
-        mov     ecx, [hp_embd]
-        call    e_add
+        mov     esi, 1
+        call    .add_row
+        mov     rax, [model_slots + G_POS + SL.w]
+        mov     ecx, [n_ctx]
+        cmp     [rax+TN.ne1], rcx
+        jb      arch_load.bad
 .no_positions:
         cmp     qword [model_slots + G_EMBD_NORM + SL.w], 0
         je      .no_embd_norm
@@ -2301,6 +2305,8 @@ plan_build:                             ; after bind_tensors; n_ctx and n_batch 
         call    [rc_head]
         mov     rax, [plan_end]
         mov     [plan_embd], rax
+        cmp     dword [rc_both], BOTH_NONE
+        jne     .no_scores              ; after which token would they be asked?
         mov     esi, REF(B_T, 0)
         mov     edx, [hp_embd]
         call    g_begin
@@ -2348,6 +2354,21 @@ plan_build:                             ; after bind_tensors; n_ctx and n_batch 
         call    head_build
         RESTORE rbx, r12, r13, r14, r15
         jmp     check_used
+.no_scores:
+        lea     rdi, [model_slots + G_OUT]
+        call    slot_unused
+        jmp     .scored
+.add_row:                               ; rdi = slot of a matrix, esi = which row of it (as for c_row)
+        push    rsi
+        mov     esi, REF(B_T, 0)
+        mov     edx, [hp_embd]
+        call    e_embed
+        pop     rcx
+        mov     [rax+OP.i], ecx
+        mov     esi, REF(B_X, 0)
+        mov     edx, REF(B_T, 0)
+        mov     ecx, [hp_embd]
+        jmp     e_add
 .norm_x:
         mov     esi, REF(B_X, 0)
         mov     edx, esi
@@ -2358,6 +2379,7 @@ plan_build:                             ; after bind_tensors; n_ctx and n_batch 
 
 head_std:                               ; B_T = the vector that the scores are made from
         lea     rdi, [model_slots + G_OUT_NORM]
+.norm:
         mov     esi, REF(B_T, 0)
         mov     edx, REF(B_X, 0)
         mov     ecx, [hp_embd]

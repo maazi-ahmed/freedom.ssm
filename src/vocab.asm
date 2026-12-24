@@ -1177,20 +1177,23 @@ is_eog:                                 ; edi = token -> ZF set when it ends a r
 
 ; The token that the vocabulary wants before a text, and the one behind it -> eax, negative: none
 token_before:
-        mov     eax, -1
+        mov     eax, [tok_bos]
+        cmp     dword [vt_kind], VK_WPM ; (there both stand in any case, as in llama.cpp)
+        je      .ret
         cmp     dword [add_bos], 0
-        cmovne  eax, [tok_bos]
+        jne     .ret
+        mov     eax, -1
+.ret:
         ret
 token_behind:
-        mov     eax, -1
+        mov     eax, [tok_sep]
         cmp     dword [vt_kind], VK_WPM
-        je      .sep
+        je      .ret
+        mov     eax, [tok_eos]
         cmp     dword [add_eos], 0
-        cmovne  eax, [tok_eos]
-        ret
-.sep:
-        cmp     dword [add_sep], 0
-        cmovne  eax, [tok_sep]
+        jne     .ret
+        mov     eax, -1
+.ret:
         ret
 
 ; ---- text to tokens --------------------------------------------------

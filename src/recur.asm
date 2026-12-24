@@ -31,6 +31,7 @@ rc_delta_act    resd 1                  ; what the gates of a delta net go throu
 rc_recur_kv     resq 1                  ; or the model file says it for every layer
 conv_taps       resd 1                  ; for the next convolution: where every token has weights of its own for each
 conv_heads      resd 1                  ;   head, or 0, and the heads
+conv_ahead      resd 1                  ; so many of the tokens that a convolution sees follow its own
 
 section CODE
 
@@ -196,7 +197,10 @@ job_conv:                               ; one chunk per column
         imul    eax, [r15+OP.step]
         mov     r14d, ebx
         sub     r14d, eax
+        add     r14d, [conv_ahead]
 .token:
+        cmp     r14d, [d_cols]
+        jge     .tapped                 ; behind the end of the text there is nothing
         push    rbx
         mov     ebx, r14d
         call    conv_row
@@ -215,7 +219,9 @@ job_conv:                               ; one chunk per column
         and     eax, -16
         lea     r13, [r13+rax*4]
         add     r14d, [r15+OP.step]
-        cmp     r14d, ebx
+        mov     eax, ebx
+        add     eax, [conv_ahead]
+        cmp     r14d, eax
         jle     .token
         jmp     .next
 .done:
@@ -562,6 +568,13 @@ attn_conv:                              ; esi = input, edx = result: the part of
         lea     edx, [rbx*2+REF(B_W, 0)]
         mov     ecx, ebx
         call    e_mul
+        xor     eax, eax
+        cmp     dword [rc_both], BOTH_NONE
+        je      .ahead
+        mov     eax, [rc_conv]          ; the token stands in the middle of what it sees
+        shr     eax, 1
+.ahead:
+        mov     [conv_ahead], eax
         lea     rdi, [r15+S_CONV]
         mov     esi, REF(B_A, 0)
         mov     edx, REF(B_W, 0)

@@ -192,12 +192,16 @@ job_attention:                          ; one chunk per token and head
         mov     [rsp+A.values], rcx
         cmp     dword [r15+OP.i], 0
         jne     .chosen
-        ; positions it may see: from r12d, r13d of them, the last is its own
+        ; positions it may see: from r12d up to r13d, the last one is its own
         mov     ecx, [d_pos]
         add     ecx, [d_first]
         add     ecx, ebx
         mov     [rsp+A.pos], ecx
         xor     r12d, r12d
+        lea     r13d, [rcx+1]
+        cmp     dword [rc_both], BOTH_NONE
+        jne     .both
+.window:
         cmp     dword [r14+LY.window], 0
         je      .from
         cmp     dword [r14+LY.chunked], 0
@@ -213,10 +217,25 @@ job_attention:                          ; one chunk per token and head
         div     dword [r14+LY.window]
         mov     r12d, ecx
         sub     r12d, edx
+        jmp     .from
+.both:                                  ; it sees those that follow, too
+        mov     r13d, [d_pos]
+        add     r13d, [d_n]
+        cmp     dword [rc_both], BOTH_WINDOW
+        jne     .window
+        mov     edx, [r14+LY.window]
+        test    edx, edx
+        jz      .from
+        shr     edx, 1                  ; half of the window lies on each side
+        mov     eax, ecx
+        sub     eax, edx
+        cmovns  r12d, eax
+        lea     eax, [rcx+rdx+1]
+        cmp     eax, r13d
+        cmovb   r13d, eax
 .from:
         mov     [rsp+A.first], r12d
-        lea     r13d, [rcx+1]
-        sub     r13d, r12d
+        sub     r13d, r12d              ; so many
         mov     eax, r12d
         xor     edx, edx
         mov     ecx, [r14+LY.ring]
@@ -328,9 +347,8 @@ job_attention:                          ; one chunk per token and head
         lea     rax, [alibi_slopes]
         mov     ecx, [rsp+A.head]
         movss   xmm1, [rax+rcx*4]
-        mulss   xmm0, xmm1
         mov     ecx, r13d
-        call    [k_ramp]
+        call    [k_tent]
         jmp     .biased
 .relative:                              ; what the distance is worth: a row of numbers times those of the query
         mov     ebp, [r14+LY.extent]

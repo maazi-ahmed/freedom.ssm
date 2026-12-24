@@ -2149,6 +2149,9 @@ rq_common:
         SAVE    r12
         mov     r12, rdi
         call    request_model
+        mov     dword [rbx+CN.status], 501
+        call    must_write
+        mov     dword [rbx+CN.status], 400
         call    sp_begin
         mov     rdi, r12
         call    sp_request

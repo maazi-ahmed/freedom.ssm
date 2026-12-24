@@ -45,6 +45,8 @@ su_plamo2:
         mov     ecx, 64
         cmp     eax, ecx
         cmovb   eax, ecx
+        cmp     eax, 1024               ; the place that attn_plamo2 has for them
+        ja      not_supported
         mov     [plamo2_dt_dim], eax
         SETFN   rc_shape, .shape
         SETFN   rc_attn, attn_plamo2

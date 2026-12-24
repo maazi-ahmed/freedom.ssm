@@ -155,14 +155,17 @@ plan_keeps:                             ; the last operation remembers something
         ret
 %endmacro
 
-c_row:                                  ; a = the row of the matrix p for this token (i = 1: this position)
+c_row:                                  ; a = the row of the matrix p for this token (i = 1: this position, 2: the first row)
         AT      r12, to
         mov     rdx, r12
         mov     rdi, [r15+OP.p]
         mov     esi, [d_pos]
         add     esi, ebx
-        cmp     dword [r15+OP.i], 0
-        jne     tensor_row
+        mov     eax, [r15+OP.i]
+        cmp     eax, 1
+        je      tensor_row
+        mov     esi, 0                  ; (keeps the flags)
+        ja      tensor_row
         mov     rax, [d_tokens]
         mov     esi, [rax+rbx*4]
         jmp     tensor_row

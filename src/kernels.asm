@@ -41,6 +41,7 @@
         %1      scan1
         %1      clamp
         %1      ramp
+        %1      tent
         %1      rope2
         %1      silu
         %1      silu_mul

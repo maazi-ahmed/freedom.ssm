@@ -929,6 +929,8 @@ def vectors():
     (folder / 'last.gguf').write_bytes(models.model(7, more={'llama.pooling_type': 3}))
     (folder / 'sizes.gguf').write_bytes(models.model(7, tensors={'output_norm.weight': sizes}))
     (folder / 'judge.gguf').write_bytes(models.model(8, more={'llama.pooling_type': 4}, tensors={'cls.output.weight': row(1)}))
+    (folder / 'past.gguf').write_bytes(models.model(9, more={'llama.pooling_type': 1}))
+    (folder / 'both.gguf').write_bytes(models.model(9, more={'llama.pooling_type': 1, 'llama.attention.causal': False}))
     (folder / 'form.gguf').write_bytes(models.model(8, tensors={'cls.weight': row(64) / 8, 'cls.output.weight': row(1)}, more={
         'llama.pooling_type': 4, 'tokenizer.chat_template.rerank': '<|im_start|>{query} {{document} {document}<|im_end|> {query'}))
     out = lambda answer: [np.array(d['embedding'], np.float32) for d in answer['data']]
@@ -1004,6 +1006,27 @@ def vectors():
         check('nobody waits for it any more', s.post('/embedding', content='w300 w301')[1][0]['embedding'] == one and time.time() - t < 2, time.time() - t)
     finally:
         check('the program did not end', s.end(), s.log[-900:])
+
+    s = Server(folder, 'both')              # every token sees those that follow, too
+    try:
+        long = [*texts, 'w5 w6 ' * 400]
+        code, a = ask(input=long)
+        both = out(a) if code == 200 else a
+        vectors_of = lambda model, *more: [np.array(l.split(), np.float32) for l in run(folder, 'embed', model, '--embd-separator', '##', '-p', '##'.join(long), *more)[1].splitlines()]
+        check('tokens that see those that follow', code == 200 and same(vectors_of('both'), both), a)
+        past = vectors_of('past')
+        check('... gives other vectors', len(past) == 5 and not any(np.allclose(p, q, atol=1e-3) for p, q in zip(past, both)), (past[0][:4], both[0][:4]))
+        check('--attention', same(vectors_of('past', '--attention', 'non-causal'), both) and same(vectors_of('both', '--attention', 'causal'), past))
+        refused('/v1/chat/completions', 501, 'does not write', messages=[{'role': 'user', 'content': 'x'}])
+        refused('/completion', 501, 'does not write', prompt='x')
+        refused('/v1/messages', 501, 'does not write', max_tokens=5, messages=[{'role': 'user', 'content': 'x'}])
+        refused('/v1/embeddings', 400, 'more than the context of 2048', input='w5 ' * 3000)
+        check('and still makes vectors', same(out(ask(input=long)[1]), both))
+    finally:
+        check('the program did not end', s.end(), s.log[-900:])
+    for args, words in ((('run', 'both', '-p', 'x'), 'does not write'), (('bench', 'both'), 'does not write'), (('embed', 'past', '-p', 'x', '--attention', 'sideways'), 'causal or non-causal')):
+        code, _, err = run(folder, *args)
+        check(f'refused: {words}', code == 1 and words in err, err)
 
     documents = ['w300 w301', 'w302', 'مرحبا', 'w303 ' * 100]
     line = lambda model, d: float(run(folder, 'embed', model, '-p', f'w400\t{d}')[1])

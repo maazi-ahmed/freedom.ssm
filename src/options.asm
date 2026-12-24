@@ -148,6 +148,7 @@ option_table:
         OPT     OK_INT,   opt_ping,        "--sse-ping-interval"
         ; vectors for texts
         OPT     OK_TEXT,  opt_pooling,     "--pooling"
+        OPT     OK_TEXT,  opt_attention,   "--attention"
         OPT     OK_FLAG,  opt_rerank,      "--reranking", "--rerank"
         OPT     OK_INT,   opt_norm,        "--embd-normalize"
         OPT     OK_TEXT,  opt_vec_form,    "--embd-output-format"
@@ -252,6 +253,7 @@ help_text:
         db "  -s,  --seed N               the same number gives the same reply", 10, 10
         db "Vectors for texts (freedom embed, or /v1/embeddings and /v1/rerank of the server)", 10
         db "       --pooling mean|cls|last|rank|none   how one is made of those of the tokens (the model file says it)", 10
+        db "       --attention causal|non-causal       do the tokens see those that follow? (the model file says it)", 10
         db "       --embd-normalize N     2 = all have the length 1, -1 = as the model gives them (2)", 10
         db "       --embd-output-format raw|array|json,  --embd-separator TEXT  between texts (a new line)", 10, 10
         db "Server", 10

@@ -33,6 +33,10 @@ F_BAREOUT       equ 0x400000            ;   and for the result of every head
 F_BAREQ         equ 0x800000            ; F_BAREQK is for layers that rotate only: these are for the queries of all layers
 F_BAREK         equ 0x1000000           ;   and for the keys
 
+BOTH_NONE       equ 0                   ; what a token sees: only those before it,
+BOTH_ALL        equ 1                   ;   those that follow, too,
+BOTH_WINDOW     equ 2                   ;   where a sliding window lies on both sides of the token
+
 LAYERS_MAX      equ 512
 
 section .mbss
@@ -75,7 +79,9 @@ rc_value_used   resd 1                  ; experts that make the values of a toke
 rc_norm_groups  resd 1                  ; the norms look at this many parts of a vector, one by one
 rc_gate_act     resd 1                  ; what the gates of attention go through: f(x),
 rc_gate_beta    resd 1                  ;   or f(b x) / b
-rc_both         resd 1                  ; 1 = the tokens see those that follow, too
+rc_both         resd 1                  ; what a token sees: BOTH_*
+rc_vector       resd 1                  ; floats of the vector that the layers leave, 0 = as many as the embedding has
+rc_causal       resd 1
 rc_cls_from     resd 1                  ; for scores of documents: POOL_MEAN when the file does not say it, see embed.asm
 rc_cls_act      resd 1                  ;   and the activation there: ACT_* + 1, 0 = tanh
 loop_count      resd 1                  ; all layers run so many times,
@@ -177,6 +183,17 @@ arch_table:
   ARCH "phi2",          F_LN | F_PAR,                   ACT_GELU,  GATE_SOFTMAX, 0
   ARCH "phi3",          F_SWA,                          ACT_SILU,  GATE_SOFTMAX, su_phi3
   ARCH "phimoe",        F_MNORM,                        ACT_SILU,  GATE_SOFTMAX, su_phi3
+  ARCH "gemma-embedding", F_SQE | F_SWA,                ACT_GELU,  GATE_SOFTMAX, su_gemma_embedding
+  ARCH "gemma-embedding2", F_SQE | F_SWA | F_BAREV,     ACT_GELU,  GATE_SOFTMAX, su_gemma_embedding2
+  ARCH "bert",          F_LN | F_NOROPE | F_ABS,        ACT_GELU,  GATE_SOFTMAX, su_bert
+  ARCH "nomic-bert",    F_LN,                           ACT_SILU,  GATE_SOFTMAX, su_bert
+  ARCH "nomic-bert-moe", F_LN,                          ACT_GELU,  GATE_SOFTMAX, su_bert
+  ARCH "jina-bert-v2",  F_LN | F_NOROPE | F_ALIBI | F_QKWHOLE, ACT_GELU, GATE_SOFTMAX, su_bert
+  ARCH "jina-bert-v3",  F_LN,                           ACT_GELU,  GATE_SOFTMAX, su_bert
+  ARCH "neo-bert",      F_ADJ,                          ACT_SILU,  GATE_SOFTMAX, su_neo_bert
+  ARCH "modern-bert",   F_LN | F_SWA | F_DENSE1,        ACT_GELU_ERF, GATE_SOFTMAX, su_modern_bert
+  ARCH "eurobert",      0,                              ACT_SILU,  GATE_SOFTMAX, su_both
+  ARCH "llama-embed",   F_ADJ | F_MNORM,                ACT_SILU,  GATE_SOFTMAX, su_both
   ARCH "gpt2",          F_LN | F_NOROPE | F_ABS,        ACT_GELU,  GATE_SOFTMAX, 0
   ARCH "starcoder",     F_LN | F_NOROPE | F_ABS,        ACT_GELU,  GATE_SOFTMAX, 0
   ARCH "starcoder2",    F_LN,                           ACT_GELU,  GATE_SOFTMAX, 0
@@ -193,7 +210,10 @@ arch_table:
   ARCH "stablelm",      F_LN,                           ACT_SILU,  GATE_SOFTMAX, su_stablelm
   ARCH "nemotron",      F_LN,                           ACT_RELU2, GATE_SOFTMAX, 0
   ARCH "plamo",         F_PAR,                          ACT_SILU,  GATE_SOFTMAX, 0
+  ARCH "plamo2",        0,                              ACT_SILU,  GATE_SOFTMAX, su_plamo2
   ARCH "plamo3",        F_SWA,                          ACT_SILU,  GATE_SOFTMAX, su_plamo3
+  ARCH "plm",           F_ADJ,                          ACT_RELU2, GATE_SOFTMAX, su_mla
+  ARCH "hrm_text",      F_BARE,                         ACT_SILU,  GATE_SOFTMAX, su_hrm_text
   ARCH "command-r",     F_ADJ | F_LN | F_PAR,           ACT_SILU,  GATE_SOFTMAX, su_command_r
   ARCH "cohere2",       F_ADJ | F_LN | F_PAR | F_SWA,   ACT_SILU,  GATE_SOFTMAX, su_cohere2
   ARCH "cohere2moe",    F_ADJ | F_PAR | F_SWA | F_KEXPERT, ACT_SILU, GATE_SIGMOID, su_cohere2moe
@@ -275,6 +295,10 @@ arch_table:
   ARCH "lfm2",          F_SWA,                          ACT_SILU,  GATE_SOFTMAX, su_lfm2
   ARCH "lfm2moe",       F_MNORM | F_KGATE,              ACT_SILU,  GATE_SOFTMAX, su_lfm2
   ARCH "lfm3",          F_SWA,                          ACT_SILU,  GATE_SOFTMAX, su_lfm3
+  ARCH "rwkv7",         F_LN | F_NOROPE,                ACT_SILU,  GATE_SOFTMAX, su_rwkv7
+  ARCH "arwkv7",        F_NOROPE,                       ACT_SILU,  GATE_SOFTMAX, su_arwkv7
+  ARCH "rwkv6",         F_LN | F_NOROPE,                ACT_SILU,  GATE_SOFTMAX, su_rwkv6
+  ARCH "rwkv6qwen2",    F_NOROPE,                       ACT_SILU,  GATE_SOFTMAX, su_rwkv6qwen2
         dd      0, 0
         db      0, 0, 0
 
@@ -593,6 +617,7 @@ arch_load:                              ; after gguf_open: everything up to the 
         add     rax, rcx
         call    rax
 .set_up:
+        call    both_settings
         ; the vocabulary is as large as the table of embeddings
         mov     rax, [model_slots + G_EMBD + SL.w]
         test    rax, rax
@@ -625,6 +650,34 @@ arch_load:                              ; after gguf_open: everything up to the 
         ret
 .bad:
         DIE     "the sizes given in the model file are not supported"
+
+both_settings:                          ; do the tokens see those that follow?
+        xor     ecx, ecx
+        cmp     dword [rc_both], BOTH_NONE
+        sete    cl
+        mov     [rc_causal], ecx
+        KEY_INT ".attention.causal", rc_causal, [rc_causal]
+        mov     rdi, [opt_attention]
+        test    rdi, rdi
+        jz      .known
+        mov     dword [rc_causal], 1
+        cmp     dword [rdi], 'caus'
+        je      .known
+        mov     dword [rc_causal], 0
+        cmp     dword [rdi], 'non-'
+        je      .known
+        DIE     "--attention is causal or non-causal"
+.known:
+        xor     eax, eax
+        cmp     dword [rc_causal], 0
+        jne     .set
+        mov     eax, [rc_both]
+        test    eax, eax
+        jnz     .set
+        mov     eax, BOTH_ALL
+.set:
+        mov     [rc_both], eax
+        ret
 
 ; ---- positions ----------------------------------------------------------------------
 
@@ -1007,6 +1060,9 @@ act_names:                              ; .hidden_activation
         ACT_NAME ACT_SILU,     "silu"
         ACT_NAME ACT_SILU,     "swish"
         ACT_NAME ACT_RELU,     "relu"
+        ACT_NAME ACT_GELU,     "geglu"
+        ACT_NAME ACT_SILU,     "swiglu"
+        ACT_NAME ACT_RELU,     "reglu"
         db      0, 0
 section CODE
 act_named:                              ; the activation of the file, if it names one

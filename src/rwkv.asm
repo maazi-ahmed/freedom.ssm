@@ -76,8 +76,11 @@ rwkv_setup:
         ja      .bad
         mov     [rwkv_heads], eax
         mov     eax, [rwkv_head]
-        imul    eax, [hp_embd]
-        shl     eax, 2
+        mov     ecx, [hp_embd]
+        imul    rax, rcx
+        shl     rax, 2
+        cmp     rax, 1 << 30
+        ja      .bad
         mov     [rwkv_state_sz], eax
         cmp     dword [rwkv_v7], 0
         je      .v6_keys
