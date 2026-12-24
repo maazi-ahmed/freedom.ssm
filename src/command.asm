@@ -57,6 +57,7 @@ command:
 
         mov     rax, [opt_tokenize]     ; for these the vocabulary is enough
         or      rax, [opt_detokenize]
+        or      rax, [opt_grammars]
         jnz     .look
         cmp     dword [opt_info], 0
         jne     .look
@@ -79,6 +80,8 @@ command:
         mov     rax, [opt_tokenize]
         or      rax, [opt_detokenize]
         jnz     show_tokens
+        cmp     qword [opt_grammars], 0
+        jne     grammars_file
         cmp     qword [gg_ntens], 0
         je      show_vocab
         call    show_model

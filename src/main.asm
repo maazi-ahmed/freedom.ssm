@@ -35,6 +35,8 @@
 %include "request.asm"
 %include "chat.asm"
 %include "calls.asm"
+%include "grammar.asm"
+%include "schema.asm"
 %include "kernels.asm"
 %include "grids.asm"
 %include "threads.asm"
@@ -198,10 +200,14 @@ generate:
         call    thoughts_limit
         test    eax, eax
         jns     .chosen
-        call    sample
+        call    next_token
+        test    eax, eax
+        js      .full                   ; nothing would fit its grammar
 .chosen:
         mov     ebx, eax
         mov     edi, eax
+        call    grammar_accept
+        mov     edi, ebx
         call    is_eog
         je      .end
         inc     dword [count_reply]

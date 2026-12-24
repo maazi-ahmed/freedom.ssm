@@ -29,9 +29,11 @@ model_read:
         jne     .ret
 .vocab:
         call    vocab_load
-        cmp     qword [gg_ntens], 0
-        je      .ret
         mov     eax, [vt_n]
+        cmp     qword [gg_ntens], 0
+        jne     .compare
+        mov     [hp_vocab], eax
+.compare:
         cmp     eax, [hp_vocab]
         jbe     .ret
         DIE     "the vocabulary does not fit the model"

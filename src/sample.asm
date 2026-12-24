@@ -903,6 +903,19 @@ sample:
         mov     ecx, r13d
         rep     movsd
         mov     r12, [cd_work]
+        cmp     dword [gr_masked], 0
+        je      .all_fit
+        mov     rsi, [gr_fit]           ; only tokens that the grammar allows
+        xor     ecx, ecx
+.fit:
+        cmp     byte [rsi+rcx], 0
+        jne     .fits
+        mov     dword [r12+rcx*4], 0xFF800000
+.fits:
+        inc     ecx
+        cmp     ecx, r13d
+        jb      .fit
+.all_fit:
         mov     ecx, [bias_n]
         lea     rsi, [bias_id]
         lea     rdi, [bias_add]
@@ -929,6 +942,8 @@ sample:
         jmp     .mute_next
 .no_end:
         cmp     dword [choice+SMP.no_eos], 0
+        je      .changed
+        cmp     dword [gr_on], GR_ON    ; a text that is complete must end
         je      .changed
         xor     ecx, ecx
         lea     rsi, [eog_ids]

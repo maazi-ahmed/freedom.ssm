@@ -146,6 +146,7 @@ option_table:
         OPT     OK_TEXT,  opt_detokenize,  "--detokenize"
         OPT     OK_TEXT,  opt_render,      "--render"
         OPT     OK_TEXT,  opt_replies,     "--replies"
+        OPT     OK_TEXT,  opt_grammars,    "--grammar-test"
         OPT     OK_TEXT,  opt_ids,         "--ids"
         OPT     OK_TEXT,  opt_dump,        "--dump"
         OPT     OK_TEXT,  opt_choose,      "--sample-test"
