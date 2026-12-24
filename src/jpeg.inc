@@ -720,7 +720,8 @@ jpeg_read:
         cmp     rax, r13
         ja      j_short
         movzx   eax, word [r12]
-        rol     ax, 8
+        bswap     eax
+        shr     eax, 16
         cmp     eax, 2
         jb      j_bad
         lea     r14, [r12+rax]          ; what follows
@@ -785,7 +786,8 @@ jpeg_read:
         cmp     ecx, 2
         jb      j_bad
         movzx   eax, word [r12]
-        rol     ax, 8
+        bswap     eax
+        shr     eax, 16
         mov     [r15+IC.restart], eax
         jmp     .skip
 .dqt:
@@ -872,9 +874,11 @@ jpeg_read:
         cmp     ecx, eax
         jb      j_bad
         movzx   ecx, word [r12+3]
-        rol     cx, 8
+        bswap     ecx
+        shr     ecx, 16
         movzx   edx, word [r12+1]
-        rol     dx, 8
+        bswap     edx
+        shr     edx, 16
         call    pic_sized
         xor     ebx, ebx
 .part_in:

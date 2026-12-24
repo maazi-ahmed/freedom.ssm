@@ -822,7 +822,8 @@ png_read:
         cmp     ebx, 2
         jb      .skip
         mov     ax, [r12]
-        rol     ax, 8
+        bswap     eax
+        shr     eax, 16
         mov     [r15+IC.key], ax
         mov     dword [r15+IC.keyed], 1
         jmp     .skip
@@ -832,13 +833,16 @@ png_read:
         cmp     ebx, 6
         jb      .skip
         mov     ax, [r12]
-        rol     ax, 8
+        bswap     eax
+        shr     eax, 16
         mov     [r15+IC.key], ax
         mov     ax, [r12+2]
-        rol     ax, 8
+        bswap     eax
+        shr     eax, 16
         mov     [r15+IC.key+2], ax
         mov     ax, [r12+4]
-        rol     ax, 8
+        bswap     eax
+        shr     eax, 16
         mov     [r15+IC.key+4], ax
         mov     dword [r15+IC.keyed], 1
 .skip:
@@ -1128,7 +1132,8 @@ png_row:
         jmp     .one
 .wide_one:
         movzx   eax, word [r14+rsi*2]
-        rol     ax, 8
+        bswap     eax
+        shr     eax, 16
         jmp     .one
 .packed:
         mov     eax, esi
@@ -1221,15 +1226,18 @@ png_row:
         cmp     dword [r15+IC.keyed], 0
         je      .colour
         movzx   ecx, word [r14+rax]
-        rol     cx, 8
+        bswap     ecx
+        shr     ecx, 16
         cmp     cx, [r15+IC.key]
         jne     .colour
         movzx   ecx, word [r14+rax+2]
-        rol     cx, 8
+        bswap     ecx
+        shr     ecx, 16
         cmp     cx, [r15+IC.key+2]
         jne     .colour
         movzx   ecx, word [r14+rax+4]
-        rol     cx, 8
+        bswap     ecx
+        shr     ecx, 16
         cmp     cx, [r15+IC.key+4]
         je      .black
 .colour:                                ; at r14+rax, samples of 1 or 2 bytes, the high one first
