@@ -1129,24 +1129,15 @@ lora_copy:                              ; the scales at rsi go to rdi
         movups  [rdi+32], xmm2
         movups  [rdi+48], xmm3
         ret
-lora_same:                              ; are those at rsi and rdi the same?  -> ZF; keeps all but rax, xmm0-3
-        movups  xmm0, [rsi]
-        movups  xmm1, [rsi+16]
-        movups  xmm2, [rdi]
-        movups  xmm3, [rdi+16]
-        pcmpeqd xmm0, xmm2
-        pcmpeqd xmm1, xmm3
-        pand    xmm0, xmm1
-        movups  xmm1, [rsi+32]
-        movups  xmm2, [rdi+32]
-        pcmpeqd xmm1, xmm2
-        pand    xmm0, xmm1
-        movups  xmm1, [rsi+48]
-        movups  xmm2, [rdi+48]
-        pcmpeqd xmm1, xmm2
-        pand    xmm0, xmm1
-        pmovmskb eax, xmm0
-        cmp     eax, 0xFFFF
+lora_same:                              ; are those at rsi and rdi the same?  -> ZF; keeps all but rax
+%assign k 0
+%rep 8
+        mov     rax, [rsi+k]
+        cmp     rax, [rdi+k]
+        jne     .ret
+%assign k k+8
+%endrep
+.ret:
         ret
 %if LORA_MOST != 16
   %error "lora_copy and lora_same count with 16 adapters"

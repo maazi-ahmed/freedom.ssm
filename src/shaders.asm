@@ -1722,7 +1722,6 @@ AT_ROWS         equ 4                   ; cells that an invocation looks at toge
         gst     PTR(0), SELF_X, %$t
         gendif
         GEND
-section CODE
 
 ; ---- experts -----------------------------------------------------------------------
 ; A group for every column: the scores of the experts become weights (in place, as here), and the best ones are
@@ -2394,3 +2393,4 @@ section CODE
         ZN_NEXT
         gendif
         GEND
+section CODE

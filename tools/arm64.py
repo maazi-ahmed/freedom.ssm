@@ -441,7 +441,7 @@ class Translator:
             raise SystemExit(f"a segment register at {ins.address:#x}")
         if mem.base == X.X86_REG_RIP:
             target = Program.target(ins, mem)
-            name = next((n for n in ("c_main", "c_thread") if self.labels[n] == target), None)
+            name = next((n for n in ("c_main", "c_thread") if self.labels.get(n) == target), None)
             self.address_of(rd, "from c " + name if name else target)
             return
         base = GPR[mem.base] if mem.base else None
