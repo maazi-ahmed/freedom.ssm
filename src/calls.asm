@@ -3464,6 +3464,7 @@ replies_file:
 .reply:                                 ; ebp = 0: the text in "reply", 1: "pieces" -> [seen_message], number ebp
         lea     rdi, [seen_reply]
         call    use_arena
+        call    reply_keeps
         mov     rax, [seen_prompt]
         mov     rdx, [seen_prompt+8]
         call    reply_begin

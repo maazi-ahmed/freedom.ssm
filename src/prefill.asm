@@ -14,7 +14,7 @@ section .bss
         alignb  8
 opt_no_prefill  resd 1                  ; --no-prefill-assistant: the last message is a finished reply too
                 resd 1
-go_vars:                                ; (see prompt_aside)
+go_vars:                                ; what is found out while a prompt is made, with the desk:
 go_want         resd 1                  ; for the next prompt: 1 = go on with the last message, 2 = with its text, 3 = with its thoughts
 go_on           resd 1                  ; GO_*: where the prompt that was made last ends
 go_echo         resd 1                  ; 1 = the beginning shall be told like the rest of the reply
@@ -26,6 +26,9 @@ go_shut         resb VAL_size           ; the one that the prompt needs
 go_place        resd 2                  ; where @r@ and @c@ stand
 go_bytes        resd 1                  ; the prompt without marks of thoughts at its end
 go_vars_end:
+; and the same for the reply that is being made, because other prompts are made meanwhile
+rg_vars         resb go_vars_end - go_vars
+rg_must         resd 1                  ; (rq_must)
 
 section CODE
 
@@ -551,8 +554,9 @@ marks_end:
         or      eax, 1
         ret
 
-; Does the text that is there already fit the form that the answer shall have?
+; The prompt of the next reply is ready.  Does the text that is there already fit the form that the answer shall have?
 prefill_check:
+        call    reply_keeps
         call    .counts
         jz      .ret
         cmp     dword [gr_ready], 0
@@ -568,9 +572,9 @@ prefill_check:
 .no:
         DIE     "the last message does not fit the form that the reply shall have"
 .counts:                                ; ZF set: the grammar has nothing to do with it (calls come after a text, not in it)
-        cmp     dword [go_on], GO_ANSWER
+        cmp     dword [OF_REPLY(go_on)], GO_ANSWER
         jne     .counts_not
-        cmp     dword [rq_must], 0
+        cmp     dword [rg_must], 0
         jne     .counts_not
         or      eax, 1
         ret
@@ -578,13 +582,22 @@ prefill_check:
         cmp     eax, eax
         ret
 .text:
-        mov     rdi, [go_text+8]
-        mov     esi, [go_text+4]
+        mov     rdi, [OF_REPLY(go_text)+8]
+        mov     esi, [OF_REPLY(go_text)+4]
         jmp     grammar_text
+
+reply_keeps:                            ; what the reply needs to know of its prompt, see OF_REPLY
+        lea     rsi, [go_vars]
+        lea     rdi, [rg_vars]
+        mov     ecx, go_vars_end - go_vars
+        rep     movsb
+        mov     eax, [rq_must]
+        mov     [rg_must], eax
+        ret
 
 ; The reply begins, and a part of it is there already: that goes to the grammar, and with "echo" to the reader
 prefill_reply:
-        cmp     dword [go_on], GO_NONE
+        cmp     dword [OF_REPLY(go_on)], GO_NONE
         je      .ret
         call    prefill_check.counts
         jz      .echo
@@ -592,19 +605,19 @@ prefill_reply:
         jne     .echo
         call    prefill_check.text
 .echo:
-        cmp     dword [go_echo], 0
+        cmp     dword [OF_REPLY(go_echo)], 0
         je      .ret
-        mov     rdi, [go_thoughts+8]
-        mov     esi, [go_thoughts+4]
+        mov     rdi, [OF_REPLY(go_thoughts)+8]
+        mov     esi, [OF_REPLY(go_thoughts)+4]
         mov     edx, 1
         test    esi, esi
         jz      .answer
         call    reply_tell
 .answer:
-        cmp     dword [go_on], GO_ANSWER
+        cmp     dword [OF_REPLY(go_on)], GO_ANSWER
         jne     .ret
-        mov     rdi, [go_text+8]
-        mov     esi, [go_text+4]
+        mov     rdi, [OF_REPLY(go_text)+8]
+        mov     esi, [OF_REPLY(go_text)+4]
         xor     edx, edx
         test    esi, esi
         jnz     reply_tell

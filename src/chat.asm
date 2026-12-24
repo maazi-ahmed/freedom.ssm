@@ -195,6 +195,8 @@ template_use:                           ; rdi, rsi = template -> ecx = 1; 0: it 
         SAVE    rbx, r12, r13
         mov     r12, rdi
         mov     r13, rsi
+        mov     dword [go_want], 0      ; a request that failed may have left them
+        mov     dword [fit_hint], V_UNDEF
         lea     rdi, [tpl_arena]
         call    use_arena
         mov     rdi, r12
@@ -1911,6 +1913,8 @@ RP_BEGIN        equ 1                   ; nothing but white space until now
 RP_THINK        equ 2
 RP_ANSWER       equ 3
 RP_CALL         equ 4                   ; marks of calls were there: all is collected in rp_call
+; A variable of prefill.asm as it was for this reply; the variable itself belongs to whoever has the desk
+%define OF_REPLY(x) (rg_vars + (x - go_vars))
 
 ; rax, rdx = what the template writes for a reply (or V_BAD) -> [ct_marks]: the pairs of which it knows one mark,
 ; [ct_part], [ct_heads]
@@ -2085,7 +2089,7 @@ reply_begin:                            ; rax, rdx = the text of the prompt, V_U
         mov     dword [rp_state], RP_BEGIN
         jmp     .ret
 .chat:
-        cmp     dword [go_on], GO_NONE
+        cmp     dword [OF_REPLY(go_on)], GO_NONE
         jne     .goes_on
         mov     dword [rp_state], RP_BEGIN
         mov     dword [rp_trim], 1
@@ -2111,9 +2115,9 @@ reply_begin:                            ; rax, rdx = the text of the prompt, V_U
         ret
 .goes_on:                               ; inside of a message
         mov     dword [rp_state], RP_ANSWER
-        mov     rcx, [go_close]
-        mov     r8, [go_close+8]
-        cmp     dword [go_on], GO_THOUGHTS
+        mov     rcx, [OF_REPLY(go_close)]
+        mov     r8, [OF_REPLY(go_close)+8]
+        cmp     dword [OF_REPLY(go_on)], GO_THOUGHTS
         je      .thinks
         jmp     .ret
 

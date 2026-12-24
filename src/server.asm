@@ -86,12 +86,11 @@ rq_model        resb VAL_size           ; how the request calls the model
 rq_prompt       resb VAL_size
 rq_text         resb VAL_size           ; the text of a conversation as the model gets it
 rq_since        resq 1                  ; when somebody looked whether the other side is still there
-rq_choice:                              ; what tools_vars finds out:
+; what tools_vars finds out, for the prompt that is made at this moment (with the desk):
 rq_tools        resq 1                  ; LS of the tools that the model can call, 0 = none
 rq_names        resq 1                  ; LS of the names of those that are allowed, 0 = all of them
 rq_must         resd 1                  ; 1 = the reply has to call a tool
 rq_one_call     resd 1                  ; 1 = and not more than one of them
-rq_choice_end:
 rq_kind         resd 1
 rq_stream       resd 1
 rq_usage        resd 1                  ; stream_options.include_usage
@@ -955,39 +954,8 @@ h_detokenize:                           ; POST /detokenize
 .none:
         DIE     "the request needs a list named tokens"
 
-; A prompt for somebody who does not have the engine: perhaps a reply is on its way, and what
-; has been found out about its request must stay as it is.  rdi = LS of the request -> rax, rdx = the text
-CHOICE_ROOM     equ 32                  ; for rq_choice,
-GO_ROOM         equ 160                 ;   and for the variables of prefill.asm
+; A prompt for somebody who has only the desk.  rdi = LS of the request -> rax, rdx = the text
 prompt_aside:
-        sub     rsp, CHOICE_ROOM + GO_ROOM
-        push    rdi
-        lea     rsi, [rq_choice]
-        lea     rdi, [rsp+8]
-        mov     ecx, rq_choice_end - rq_choice
-        rep     movsb
-        lea     rsi, [go_vars]
-        lea     rdi, [rsp+8+CHOICE_ROOM]
-        mov     ecx, go_vars_end - go_vars
-        rep     movsb
-        pop     rdi
-        lea     rax, [.make]
-        call    try
-        push    rcx
-        lea     rsi, [rsp+8]
-        lea     rdi, [rq_choice]
-        mov     ecx, rq_choice_end - rq_choice
-        rep     movsb
-        lea     rsi, [rsp+8+CHOICE_ROOM]
-        lea     rdi, [go_vars]
-        mov     ecx, go_vars_end - go_vars
-        rep     movsb
-        pop     rcx
-        add     rsp, CHOICE_ROOM + GO_ROOM
-        test    ecx, ecx
-        jz      fail_end
-        ret
-.make:
         call    chat_vars
         mov     rdi, rax
         call    prompt_text
@@ -2188,7 +2156,7 @@ rq_common:
         mov     [rq_usage], eax
 .no_usage:
         mov     dword [rq_begun], 0
-        mov     dword [go_on], GO_NONE
+        mov     dword [OF_REPLY(go_on)], GO_NONE
         mov     qword [rp_stops], 0
         mov     esi, V_DICT             ; texts that end the reply
         mov     rdx, r12
