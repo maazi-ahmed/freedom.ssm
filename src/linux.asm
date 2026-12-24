@@ -124,6 +124,7 @@ SYS_getdents    equ 61
 SYS_read        equ 63
 SYS_write       equ 64
 SYS_ppoll       equ 73
+SYS_pread       equ 67
 SYS_readlinkat  equ 78
 SYS_fstatat     equ 79
 SYS_fstat       equ 80
@@ -138,6 +139,7 @@ SYS_kill        equ 129
 SYS_sigaction   equ 134
 SYS_sigprocmask equ 135
 SYS_sigreturn   equ 139
+SYS_prctl       equ 167
 SYS_sysinfo     equ 179
 SYS_socket      equ 198
 SYS_bind        equ 200
@@ -154,7 +156,8 @@ SYS_mprotect    equ 226
 SYS_madvise     equ 233
 SYS_accept4     equ 242
 SYS_wait4       equ 260
-SYS_vfork       equ 0x10000             ; none of the kernel: tools/arm64.py makes a clone of it
+SYS_vfork       equ 0x10000             ; none of the kernel: tools/arm64.py makes a clone of it,
+SYS_c_call      equ 0x11000             ;   and calls a function of a library: rdi = function, rsi = 16 arguments
 
 O_WRITE         equ 1                   ; 0 = only read
 O_CREATE        equ 0x40
@@ -193,6 +196,7 @@ SYS_munmap      equ 11
 SYS_sigaction   equ 13
 SYS_sigprocmask equ 14
 SYS_sigreturn   equ 15
+SYS_pread       equ 17
 SYS_sched_yield equ 24
 SYS_madvise     equ 28
 SYS_dup2        equ 33
@@ -217,6 +221,7 @@ SYS_unlink      equ 87
 SYS_readlink    equ 89
 SYS_sysinfo     equ 99
 SYS_statfs      equ 137
+SYS_prctl       equ 157
 SYS_futex       equ 202
 SYS_getaffinity equ 204
 SYS_getdents    equ 217
@@ -271,7 +276,23 @@ CRASH_AT        equ 128
 %endmacro
 %endif
 
+; LIBC function, arguments (registers of 64 bits but rax and r10, numbers, qword [..]) -> rax: calls a function of a library.
+; Only rbx rbp r12-r15 are kept
+%macro LIBC 1-*
+  %assign %%n %0 - 1
+  %rep %0 - 1
+    %rotate -1
+        push    %1
+  %endrep
+  %rotate -1
+        mov     rax, [lib_%1]
+        mov     r10d, %%n
+        call    c_call
+        add     rsp, %%n * 8
+%endmacro
+
 STACK_BYTES     equ 2 << 20             ; for every thread
+C_STACK_BYTES   equ 8 << 20             ;   that also runs functions of libraries
 
 section .bss
         alignb  8
@@ -280,9 +301,450 @@ section CODE
 
 ; ---- start -------------------------------------------------------------
 
-unix_start:                             ; the kernel begins here
+unix_start:                             ; the kernel begins here, or the loader of the system
         mov     [start_stack], rsp
+        mov     rax, [lib___libc_start_main]
+        test    rax, rax
+        jz      start
+        mov     ecx, [rsp]
+        lea     rsi, [rsp+8]
+        lea     rdi, [c_main]
+        lea     r8, [rsp]
+        LIBC    __libc_start_main, rdi, rcx, rsi, 0, 0, rdx, r8
+
+; ---- libraries -----------------------------------------------------------
+;
+; The program needs none, and the kernel starts it without the loader of the system (there is no PT_INTERP).
+; Only the drivers of graphics processors are libraries.  For them the program runs itself once more, through
+; that loader (plat_again): it finds the list "dynamic" in this file, brings libc into memory and writes the
+; addresses of the functions below to lib_*.
+
+%macro LIBNAMES 1-*
+  %rep %0
+        dq      lib_%1
+        dq      (SYM_N << 32) | REL_ADDRESS, 0
+    %assign SYM_N SYM_N+1
+    %rotate 1
+  %endrep
+%endmacro
+%macro LIBSYMS 1-*
+  %rep %0
+        dd      sn_%1 - lib_strings
+        db      0x20, 0                 ; it may be missing
+        dw      0
+        dq      0, 0
+    %rotate 1
+  %endrep
+%endmacro
+%macro LIBSTRINGS 1-*
+  %rep %0
+sn_%1:  db      %str(%1), 0
+    %rotate 1
+  %endrep
+%endmacro
+%macro LIBPLACES 1-*
+  %rep %0
+lib_%1: dq      0
+    %rotate 1
+  %endrep
+%endmacro
+%macro LIBALL 1
+        %1      __libc_start_main, dlopen, dlsym, pthread_create, pthread_attr_init, pthread_attr_setstacksize
+        %1      pthread_attr_setdetachstate, pthread_key_create, pthread_setspecific, pthread_getspecific
+%endmacro
+%ifdef ARM64
+REL_ADDRESS     equ 1025                ; R_AARCH64_GLOB_DAT: the address of a symbol,
+REL_HERE        equ 1027                ;   and of a place in this program
+%else
+REL_ADDRESS     equ 6
+REL_HERE        equ 8
+%endif
+
+section .rdata
+        align   8, db 0
+lib_relocs:
+        dq      lib_loader, REL_HERE, lib_loader
+  %assign SYM_N 1
+        LIBALL  LIBNAMES
+lib_relocs_end:
+lib_symbols:
+        dq      0, 0, 0
+        LIBALL  LIBSYMS
+lib_hash:                               ; (nobody looks for something in here)
+        dd      1, SYM_N, 0
+        times   SYM_N dd 0
+lib_strings:
+        db      0
+sn_c:   db      "libc.so.6", 0          ; (these three: plat_again looks whether they are there)
+sn_dl:  db      "libdl.so.2", 0         ; these two are empty since glibc 2.34, before they have dlopen and pthread_create
+sn_pt:  db      "libpthread.so.0", 0
+        LIBALL  LIBSTRINGS
+lib_strings_end:
+section .data
+        align   8, db 0
+dynamic:
+        dq      1, sn_c - lib_strings
+        dq      1, sn_dl - lib_strings
+        dq      1, sn_pt - lib_strings
+        dq      4, lib_hash
+        dq      5, lib_strings
+        dq      6, lib_symbols
+        dq      7, lib_relocs
+        dq      8, lib_relocs_end - lib_relocs
+        dq      9, 24
+        dq      10, lib_strings_end - lib_strings
+        dq      11, 24
+        dq      0, 0
+dynamic_end:
+lib_loader:     dq 0                    ; not 0: the loader has started us
+        LIBALL  LIBPLACES
+section .bss
+        alignb  8
+c_ready         resd 1                  ; 1 = functions of libraries can be called
+c_key           resd 1                  ; where a thread keeps its rsp
+c_attr          resb 128                ; how threads are made
+section CODE
+
+; Calls a function of a library.  rax = function, r10d = arguments on the stack, the first one lowest, at most 16
+; -> rax.  Only rbx rbp r12-r15 are kept
+c_call:
+        push    rbp
+        mov     rbp, rsp
+        sub     rsp, 160
+        and     rsp, -16
+        mov     ecx, r10d
+        lea     rsi, [rbp+16]
+        mov     rdi, rsp
+        rep     movsq
+%ifdef ARM64
+        mov     rdi, rax
+        mov     rsi, rsp
+        SYS     c_call
+%else
+        mov     r11, rax
+        mov     rdi, [rsp]
+        mov     rsi, [rsp+8]
+        mov     rdx, [rsp+16]
+        mov     rcx, [rsp+24]
+        mov     r8, [rsp+32]
+        mov     r9, [rsp+40]
+        add     rsp, 48                 ; the others stay on the stack
+        xor     eax, eax
+        call    r11
+%endif
+        leave
+        ret
+
+c_main:                                 ; libc is ready and begins with the program (it never comes back)
+        lea     rcx, [c_attr]
+        LIBC    pthread_attr_init, rcx
+        lea     rcx, [c_attr]
+        LIBC    pthread_attr_setstacksize, rcx, C_STACK_BYTES
+        lea     rcx, [c_attr]
+        LIBC    pthread_attr_setdetachstate, rcx, 1
+        lea     rcx, [c_key]
+        LIBC    pthread_key_create, rcx, 0
+        mov     dword [c_ready], 1
+        mov     rax, [start_stack]      ; the name for ps and killall, not that of the loader
+        mov     rsi, [rax+8]
+        test    rsi, rsi
+        jz      start
+        mov     rcx, rsi
+.letter:
+        mov     al, [rcx]
+        inc     rcx
+        cmp     al, '/'
+        cmove   rsi, rcx
+        test    al, al
+        jnz     .letter
+        mov     edi, 15
+        SYS     prctl
         jmp     start
+
+; Runs the program once more, through the loader of the system.  Comes back when that does not work, or has been
+; done.  The loader is the one that /bin/sh wants, for it surely works here; else one at the usual places
+AGAIN_ROOM      equ 4096
+plat_again:
+        cmp     qword [lib_loader], 0
+        jne     .ret
+        SAVE    rbx, rbp, r12, r13, r14, r15
+        mov     rbp, rsp
+        sub     rsp, AGAIN_ROOM * 2
+        mov     r12, rsp                ; path of the program,
+        lea     r13, [rsp+AGAIN_ROOM]   ;   and of a loader
+        mov     rdi, r12
+        call    own_path
+        test    rax, rax
+        jle     .end
+        cmp     rax, 3071               ; (it is cut off)
+        jae     .end
+        mov     byte [r12+rax], 0
+        mov     rdi, r12                ; the loader must be able to read it
+        call    .open
+        js      .end
+        mov     edi, eax
+        SYS     close
+        ; its arguments: loader, program, those of ours
+        mov     rsi, [start_stack]
+        mov     ecx, [rsi]
+        lea     rax, [rcx*8+32]
+        sub     rsp, rax
+        and     rsp, -16
+        mov     r14, rsp
+        mov     [r14], r13
+        mov     [r14+8], r12
+        lea     rdi, [r14+16]
+        lea     rsi, [rsi+16]
+        jecxz   .no_name
+        dec     ecx
+.no_name:
+        rep     movsq
+        mov     qword [rdi], 0
+        call    environment
+        mov     r15, rax
+        call    .shell
+        jz      .usual
+        mov     rdi, r13
+        call    .run
+.usual:
+        lea     rbx, [.loaders]
+.next:
+        cmp     byte [rbx], 0
+        je      .end
+        mov     rdi, rbx
+        call    .run
+.skip:
+        inc     rbx
+        cmp     byte [rbx-1], 0
+        jne     .skip
+        jmp     .next
+.end:
+        mov     rsp, rbp
+        RESTORE rbx, rbp, r12, r13, r14, r15
+.ret:
+        ret
+
+; rdi = path of a loader.  Comes back when it is not there, or one of the libraries in "dynamic" is not: it would end
+; the program then
+.run:
+        SAVE    rbx, r12, r13
+        sub     rsp, AGAIN_ROOM
+        mov     [r14], rdi
+        mov     rsi, rdi                ; its folder
+        mov     rdx, rsp
+        mov     rdi, rsp
+        lea     rcx, [rsp+AGAIN_ROOM-1]
+.path:
+        lodsb
+        cmp     al, '/'
+        cmove   rdx, rdi
+        stosb
+        test    al, al
+        jz      .cut
+        cmp     rdi, rcx
+        jb      .path
+.cut:
+        mov     byte [rdx], 0
+        cmp     dword [rdx+4], 'musl'   ; (that one is all of them itself)
+        je      .start
+        lea     rbx, [sn_c]
+        mov     r13d, 3
+.library:
+        mov     r12, rsp
+        call    in_folders
+        jns     .has
+        lea     r12, [lib_folders]
+        call    in_folders
+        js      .run_end
+.has:
+        inc     rbx
+        cmp     byte [rbx-1], 0
+        jne     .has
+        dec     r13d
+        jnz     .library
+.start:
+        mov     rdi, [r14]
+        mov     rsi, r14
+        mov     rdx, r15
+        SYS     execve
+.run_end:
+        add     rsp, AGAIN_ROOM
+        RESTORE rbx, r12, r13
+        ret
+
+.open:                                  ; rdi = path -> eax = file, SF set: there is none
+        mov     esi, O_CLOEXEC
+        SYS     open
+        test    eax, eax
+        ret
+
+.shell:                                 ; the loader of /bin/sh goes to r13 -> ZF set: it has none that we could use
+        lea     rdi, [.sh]
+        call    .open
+        js      .no
+        mov     ebx, eax
+        xor     r10d, r10d
+        call    .read
+        cmp     eax, 64
+        jb      .close
+        cmp     dword [r13], 0x464C457F
+        jne     .close
+        cmp     byte [r13+4], 2         ; 64 bits,
+        jne     .close
+        mov     ax, [image_base+18]     ;   the same kind of processor
+        cmp     ax, [r13+18]
+        jne     .close
+        mov     r10, [r13+32]
+        movzx   ecx, word [r13+56]
+        cmp     r10, AGAIN_ROOM - 56
+        ja      .close
+        lea     rax, [r13+r10]
+        lea     rsi, [r13+AGAIN_ROOM-56]
+.segment:
+        dec     ecx
+        js      .close
+        cmp     rax, rsi
+        ja      .close
+        cmp     dword [rax], 3          ; the path of its loader
+        je      .found
+        add     rax, 56
+        jmp     .segment
+.found:
+        mov     r10, [rax+8]
+        call    .read
+        test    eax, eax
+        jle     .close
+        mov     byte [r13+AGAIN_ROOM-1], 0
+        mov     edi, ebx
+        SYS     close
+        cmp     byte [r13], '/'
+        jne     .no
+        or      eax, 1
+        ret
+.close:
+        mov     edi, ebx
+        SYS     close
+.no:
+        xor     eax, eax
+        ret
+.read:                                  ; ebx = file, r10 = from where on -> rax = bytes in r13
+        mov     edi, ebx
+        mov     rsi, r13
+        mov     edx, AGAIN_ROOM
+        SYS     pread
+        ret
+section .rdata
+.sh:            db "/bin/sh", 0
+.loaders:
+%ifdef ARM64
+                db "/lib/ld-linux-aarch64.so.1", 0, "/lib64/ld-linux-aarch64.so.1", 0
+                db "/lib/ld-musl-aarch64.so.1", 0, 0
+%else
+                db "/lib64/ld-linux-x86-64.so.2", 0, "/lib/ld-linux-x86-64.so.2", 0
+                db "/lib/ld-musl-x86_64.so.1", 0, 0
+%endif
+section CODE
+
+; rsi = name of a library for graphics processors -> ZF set: there surely is none, or no such processor
+plat_may_have:
+        SAVE    rbx, r12
+        sub     rsp, 4096
+        mov     rbx, rsi
+        lea     r12, [.devices]
+.device:
+        cmp     byte [r12], 0
+        je      .none
+        mov     rdi, r12
+        call    path_there
+        jns     .library
+.device_end:
+        inc     r12
+        cmp     byte [r12-1], 0
+        jne     .device_end
+        jmp     .device
+.library:
+        LSTR    rdi, ecx, "LD_LIBRARY_PATH", 0
+        mov     rsi, rsp
+        mov     edx, 4096
+        call    plat_env
+        mov     r12, rsp
+        test    eax, eax
+        jz      .usual
+        call    in_folders
+        jns     .yes
+.usual:
+        lea     r12, [lib_folders]
+        call    in_folders
+        jns     .yes
+.none:
+        add     rsp, 4096
+        xor     eax, eax
+        jmp     .ret
+.yes:
+        add     rsp, 4096
+        or      eax, 1
+.ret:
+        RESTORE rbx, r12
+        ret
+section .rdata
+.devices:       db "/dev/dri/renderD128", 0, "/dev/dri/renderD129", 0, "/dev/nvidiactl", 0, "/dev/dxg", 0, 0
+lib_folders:
+%ifdef ARM64
+                db "/usr/lib/aarch64-linux-gnu:/lib/aarch64-linux-gnu:"
+%else
+                db "/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu:"
+%endif
+                db "/usr/lib64:/lib64:/usr/lib:/lib:/usr/local/lib64:/usr/local/lib", 0
+section CODE
+
+path_there:                             ; rdi = path -> SF set: there is nothing
+        sub     rsp, ST_size
+        mov     rsi, rsp
+        SYS     stat
+        add     rsp, ST_size
+        test    eax, eax
+        ret
+
+in_folders:                             ; r12 = folders with ":" between them, rbx = name -> SF clear: it is in one
+        SAVE    r12, r13
+        sub     rsp, 512
+.folder:
+        mov     rdi, rsp
+        lea     rdx, [rsp+400]
+.letter:
+        mov     al, [r12]
+        test    al, al
+        jz      .name
+        inc     r12
+        cmp     al, ':'
+        je      .name
+        cmp     rdi, rdx
+        jae     .letter
+        stosb
+        jmp     .letter
+.name:
+        movzx   r13d, al                ; 0 = this was the last one
+        mov     al, '/'
+        stosb
+        mov     rsi, rbx
+.copy:
+        lodsb
+        stosb
+        test    al, al
+        jnz     .copy
+        mov     rdi, rsp
+        call    path_there
+        jns     .ret
+        test    r13d, r13d
+        jnz     .folder
+        mov     eax, -1
+.ret:
+        add     rsp, 512
+        test    eax, eax
+        RESTORE r12, r13
+        ret
+
+; ---- signals, the command line ------------------------------------------
 
 on_signal:                              ; edi = number, rsi = function for it
         push    0                       ; nothing else is held back meanwhile
@@ -319,10 +781,29 @@ environment:                            ; -> rax = pointers to its texts, the la
         ret
 
 own_path:                               ; rdi = room for 3072 bytes -> rax = bytes of the path of this program, negative: nobody knows
+        cmp     qword [lib_loader], 0
+        jne     .again
         mov     rsi, rdi
         lea     rdi, [.self]
         mov     edx, 3071
         SYS     readlink
+        ret
+.again:                                 ; "self" is the loader now, and our path is where it got it from (plat_again)
+        mov     rcx, [start_stack]
+        mov     rsi, [rcx+8]
+        mov     rax, -1
+        test    rsi, rsi
+        jz      .none
+        xor     eax, eax
+.copy:
+        mov     cl, [rsi+rax]
+        test    cl, cl
+        jz      .none
+        mov     [rdi+rax], cl
+        inc     eax
+        cmp     eax, 3071
+        jb      .copy
+.none:
         ret
 section .rdata
 .self:          db "/proc/self/exe", 0
@@ -496,6 +977,8 @@ plat_thread:                            ; rdi = function (gets its argument in r
         SAVE    rbx, r12, r13
         mov     r12, rdi
         mov     r13, rsi
+        cmp     dword [c_ready], 0
+        jne     .of_libc
         mov     esi, STACK_BYTES
         call    map_memory
         js      .none
@@ -527,6 +1010,26 @@ plat_thread:                            ; rdi = function (gets its argument in r
 .none:
         xor     eax, eax                ; eax = 0 when there is no thread
         jmp     .ret
+.of_libc:                               ; libraries want the threads of libc
+        mov     esi, 4096
+        call    map_memory
+        js      .none
+        mov     rbx, rax
+        mov     [rbx], r12
+        mov     [rbx+8], r13
+        push    0
+        mov     rdi, rsp
+        lea     rsi, [c_attr]
+        lea     rdx, [c_thread]
+        LIBC    pthread_create, rdi, rsi, rdx, rbx
+        pop     rcx
+        test    eax, eax
+        mov     eax, 1
+        jz      .ret
+        mov     rdi, rbx
+        mov     esi, 4096
+        SYS     munmap
+        jmp     .none
 .begin:                                 ; the new thread
         pop     rax
         pop     rcx
@@ -534,6 +1037,8 @@ plat_thread:                            ; rdi = function (gets its argument in r
         call    rax
 
 plat_thread_end:                        ; ends the calling thread
+        cmp     dword [c_ready], 0
+        jne     c_thread_end
         lea     rsi, [.all]             ; no signal may come while there is no stack
         xor     edi, edi
         xor     edx, edx
@@ -548,6 +1053,28 @@ section .rdata
         align   8, db 0
 .all:           dq -1
 section CODE
+
+c_thread:                               ; the new thread of libc: rdi = a page with the function and its argument
+        SAVE    rbx, rbp, r12, r13, r14, r15
+        mov     rbx, rdi
+        mov     rdx, rsp
+        mov     ecx, [c_key]
+        LIBC    pthread_setspecific, rcx, rdx
+        mov     r12, [rbx]
+        mov     r13, [rbx+8]
+        mov     rdi, rbx
+        mov     esi, 4096
+        SYS     munmap
+        mov     rcx, r13
+        xor     ebp, ebp
+        call    r12
+c_thread_end:                           ; from any depth of the stack back to libc, which ends the thread
+        mov     ecx, [c_key]
+        LIBC    pthread_getspecific, rcx
+        mov     rsp, rax
+        RESTORE rbx, rbp, r12, r13, r14, r15
+        xor     eax, eax
+        ret
 
 plat_wait:                              ; rdi = address of a dword: sleep while it is esi
         mov     edx, esi

@@ -51,7 +51,7 @@ freedom list | rm | bench
 freedom --help                                 all options
 ```
 
-The options have the names they have in llama.cpp, so its command lines work here too: `freedom -hf unsloth/Qwen3.5-4B-GGUF:Q4_K_M -c 8192 --temp 0.7`. Options for graphics cards are accepted and do nothing yet: models run on the processor. On Windows `freedom devices` shows the graphics processors that Vulkan finds, and tries a multiplication on each.
+The options have the names they have in llama.cpp, so its command lines work here too: `freedom -hf unsloth/Qwen3.5-4B-GGUF:Q4_K_M -c 8192 --temp 0.7`. `-ngl` and `-dev` choose how many layers go to which [graphics processors](#graphics-processors).
 
 The reply can be made to follow a form: `-j '{"type": "object", …}'` (a JSON schema) or `--grammar 'root ::= "yes" | "no"'` (GBNF, the grammars of llama.cpp).
 
@@ -104,7 +104,23 @@ The thoughts of models that think are in `reasoning_content`, apart from the ans
 
 **Weights:** all types that llama.cpp has: Q2_K to Q6_K, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, IQ1_S to IQ4_XS, MXFP4 (gpt-oss), NVFP4, TQ1_0, TQ2_0, Q1_0, Q2_0, PTQ1_0, F8_E4M3, F16, BF16, F32, and PQ2_0, which only its makers have. Large models in several files (`...-00001-of-00003.gguf`) are read as they are.
 
-**Computers:** 64-bit Windows 10 or newer (tested on Windows 11), Linux, and macOS 10.15 or newer (tested on macOS 15), on Intel and AMD processors; Linux also on 64-bit ARM processors; macOS also on Apple processors, with Rosetta 2. The program for Linux needs nothing but the kernel, so it runs on every distribution. On Linux and macOS downloads need the program `curl`; macOS has it. It chooses between two versions of its inner loops: AVX2 (since about 2013), and SSSE3 for older processors. On ARM it has the second one, translated ([how](docs/arm64.md)). It calculates on the processor, not on the graphics card. The model has to fit into memory: a model of 4 billion weights needs about 3 GB, one of 8 billion about 5 GB.
+**Computers:** 64-bit Windows 10 or newer (tested on Windows 11), Linux, and macOS 10.15 or newer (tested on macOS 15), on Intel and AMD processors; Linux also on 64-bit ARM processors; macOS also on Apple processors, with Rosetta 2. The program for Linux needs nothing but the kernel, so it runs on every distribution; only graphics processors need more. On Linux and macOS downloads need the program `curl`; macOS has it. It chooses between two versions of its inner loops: AVX2 (since about 2013), and SSSE3 for older processors. On ARM it has the second one, translated ([how](docs/arm64.md)). The model has to fit into memory: a model of 4 billion weights needs about 3 GB, one of 8 billion about 5 GB.
+
+## Graphics processors
+
+On Windows and Linux the layers of many models can be calculated by graphics processors, through Vulkan 1.2. The program looks for one with memory of its own by itself and gives it as many layers as fit. `freedom devices` shows which ones there are, `-dev 0,1` chooses, `-ngl 20` says how many layers, `-dev none` uses the processor only.
+
+On Linux this needs the library `libvulkan.so.1` and a driver:
+
+| | |
+|---|---|
+| Debian, Ubuntu | `apt install libvulkan1 mesa-vulkan-drivers` |
+| Fedora, RHEL | `dnf install vulkan-loader mesa-vulkan-drivers` |
+| Arch | `pacman -S vulkan-icd-loader`, and `vulkan-radeon` or `vulkan-intel` |
+| Alpine | `apk add vulkan-loader`, and `mesa-vulkan-ati` or `mesa-vulkan-intel` |
+| NVIDIA | the driver of NVIDIA has its part of Vulkan, only the library is needed besides: `libvulkan1`, `vulkan-loader` |
+
+The program itself stays one file without libraries. When there could be a graphics processor, it starts itself once more through the loader of the system (`ld-linux-x86-64.so.2` and the like, so `ps` shows that as its program); this takes about a millisecond. Without the library nothing of this happens. If the library is at an unusual place, `LD_LIBRARY_PATH` says where.
 
 ## Does it calculate the same as llama.cpp?
 
@@ -159,7 +175,7 @@ The program for ARM64 is made from the same source: a tool translates it, instru
 | `attn.asm`, `mla.asm`, `moe.asm`, `recur.asm`, `mamba.asm`, `rwkv.asm` | attention, experts, short convolutions, state space layers, RWKV |
 | `gemma.asm`, `gemma3n.asm`, `qwen4.asm`, `deepseek.asm`, `large4.asm`, `hunyuan4.asm`, `kimi.asm`, `kimi3.asm`, `minimax.asm`, `inkling.asm`, `nemochonk.asm`, `hyper.asm`, `deepseek4.asm`, `deepseek41.asm`, `engram.asm`, `steer.asm`, `plamo2.asm`, `hrm.asm`, `chameleon.asm`, `graniteswitch.asm`, `metis.asm`, `zaya1.asm`, `variants.asm` | what only some families have |
 | `sparse.asm`, `turn.asm` | attention that chooses what it looks at; matrices that were turned before they were rounded |
-| `gpu.asm`, `spirv.inc` | graphics processors through Vulkan, with their programs written as SPIR-V instructions; the beginning of it |
+| `vulkan.asm`, `spirv.asm`, `shaders.asm`, `gpu.inc`, `offload.asm`, `devices.asm` | graphics processors: Vulkan, the programs for them and how they are made, which layers go there |
 | `threads.asm`, `engine.asm` | the processor cores, the memory |
 | `sample.asm`, `probs.asm` | the choice of the next token, and how likely it was |
 | `chat.asm`, `request.asm` | conversations and requests |
@@ -188,6 +204,7 @@ The program is assembly without exception. The page it shows is HTML, CSS and Ja
 python tests/server.py      downloads, the terminal, the server       (no internet needed: it plays Hugging Face itself)
 python tests/program.py     options, Ctrl+C, damaged model files
 python tests/decimals.py    decimal numbers, compared with Python
+python tests/gpu.py         layers on graphics processors, compared with the processor
 python tests/lint.py        a mistake that NASM does not find
 ```
 
@@ -196,7 +213,7 @@ They need Python with numpy, and make their own small models. The others compare
 ## What is missing
 
 - Inner loops made for ARM processors. The program for them works, but it could be faster.
-- Graphics cards, pictures and sound.
+- Graphics processors on macOS; pictures and sound.
 
 ## Architectures
 

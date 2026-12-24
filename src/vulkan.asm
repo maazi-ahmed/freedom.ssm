@@ -11,10 +11,14 @@ GPU_PIPES       equ 512
 GPU_TICK        equ 424                 ; where it stands in the limits of a device
 GPU_LAPS        equ 64 << 20            ; bytes that go over at once
 
-%ifdef LINUX
-%elifdef MACOS
-%else
+%ifndef MACOS
 %define VULKAN
+%endif
+
+%ifdef LINUX
+%define VK_HINT " (it needs libvulkan.so.1 and a driver)"
+%else
+%define VK_HINT ""
 %endif
 
 struc GM                                ; a piece of memory of a device
@@ -96,9 +100,14 @@ vk_cmds         resq 2
         alignb  8
 gpu_asked       resq 1                  ; bytes of the piece that was asked for last
 vk_error        resd 1                  ; the last one
+vk_missed       resd 1                  ; 1 = it was said that there is none
 
 section .rdata
+%ifdef LINUX
+w_vulkan:       db "libvulkan.so.1", 0
+%else
 w_vulkan:       dw 'v','u','l','k','a','n','-','1','.','d','l','l',0
+%endif
         align   4, db 0
 vk_one:         dd 1.0
 %macro VKSTRINGS 1-*
@@ -127,6 +136,9 @@ section CODE
         add     rsp, %%n * 8
 %endmacro
 
+%ifdef LINUX
+%define vk_call c_call
+%else
 vk_call:                                ; rax = function, r10d arguments on the stack
         push    rbp
         mov     rbp, rsp
@@ -143,6 +155,46 @@ vk_call:                                ; rax = function, r10d arguments on the 
         mov     r9, [rsp+24]
         call    rax
         leave
+        ret
+%endif
+
+; Before anything else: on Linux libraries need the loader of the system, and the program is started once more
+; when graphics processors are wanted.  Without --device and --gpu-layers only when there could be one
+gpu_prepare:
+%ifdef LINUX
+        cmp     dword [opt_devices], 0
+        jne     plat_again
+        mov     rax, [opt_search]
+        or      rax, [opt_remove]
+        or      rax, [opt_tokenize]
+        or      rax, [opt_detokenize]
+        or      rax, [opt_grammars]
+        or      rax, [opt_choose]
+        jnz     .ret
+        mov     eax, [opt_list]
+        or      eax, [opt_pull]
+        or      eax, [opt_info]
+        jnz     .ret
+        call    gpu_wish
+        test    eax, eax
+        jz      .ret
+        call    gpu_asked_for
+        jnz     plat_again
+        lea     rsi, [w_vulkan]
+        call    plat_may_have
+        jnz     plat_again
+.ret:
+%endif
+        ret
+
+gpu_asked_for:                          ; -> ZF clear: the user has asked for a graphics processor
+        cmp     qword [opt_dev], 0
+        jne     .ret
+        mov     rax, [opt_ngl]
+        test    rax, rax
+        jz      .ret
+        cmp     dword [rax], 'auto'
+.ret:
         ret
 
 vk_new:                                 ; eax = kind of structure -> rdx = vk_info, empty but for the kind
@@ -162,17 +214,30 @@ gpu_open:
         mov     eax, [gpu_n]
         cmp     qword [vk_instance], 0
         jne     .ret
+%ifdef LINUX
+        cmp     dword [c_ready], 0      ; (the loader of the system was not there)
+        je      .none
+        cmp     qword [lib_dlopen], 0
+        je      .none
+        lea     rcx, [w_vulkan]
+        LIBC    dlopen, rcx, 2          ; everything at once, only for us
+%else
         lea     rcx, [w_vulkan]
         WCALL   LoadLibraryW
+%endif
         test    rax, rax
         jz      .none
         mov     rbx, rax
         lea     r12, [vk_names]
         lea     r13, [imp_vkCreateInstance]
 .name:
+%ifdef LINUX
+        LIBC    dlsym, rbx, r12
+%else
         mov     rcx, rbx
         mov     rdx, r12
         WCALL   GetProcAddress
+%endif
         test    rax, rax                ; (an old one has not all of them)
         jz      .none
         mov     [r13], rax
@@ -209,8 +274,20 @@ gpu_open:
         jmp     .device
 .done:
         mov     eax, [gpu_n]
-        jmp     .ret
+        test    eax, eax
+        jnz     .ret
 .none:
+        cmp     dword [opt_devices], 0  ; (that says it itself)
+        jne     .quiet
+        call    gpu_asked_for
+        jz      .quiet
+        cmp     dword [vk_missed], 0
+        jne     .quiet
+        mov     dword [vk_missed], 1
+        call    log_on
+        PRINT   "no graphics processor with Vulkan was found", VK_HINT, ": the processor does all the work", 10
+        call    log_off
+.quiet:
         xor     eax, eax
 .ret:
         RESTORE rbx, rbp, r12, r13
@@ -856,7 +933,7 @@ command_devices:
         call    gpu_open
         test    eax, eax
         jnz     .some
-        PRINT   "no graphics processor with Vulkan was found", 10
+        PRINT   "no graphics processor with Vulkan was found", VK_HINT, 10
         jmp     .ret
 .some:
         xor     ebx, ebx
@@ -891,8 +968,10 @@ command_devices:
         jmp     plat_exit
 %else
 command_devices:
-        PRINT   "graphics processors are found on Windows only so far", 10
+        PRINT   "graphics processors are found on Windows and Linux only so far", 10
         call    out_flush
         xor     edi, edi
         jmp     plat_exit
+gpu_prepare:
+        ret
 %endif

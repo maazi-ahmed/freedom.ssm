@@ -154,6 +154,7 @@ start:
         jne     render_file
         cmp     qword [opt_replies], 0
         jne     replies_file
+        call    gpu_prepare
         call    cpu_detect
         call    grids_make
         cmp     qword [opt_choose], 0

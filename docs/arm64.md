@@ -20,9 +20,11 @@ It takes about 15 seconds. Besides NASM it needs Python and its module [capstone
 
 **Vectors.** Only the inner loops for SSSE3 are taken over. Each of their instructions has a counterpart that gives the same bits, also with numbers that are too large and with "not a number". So this program calculates exactly what the one for x86-64 with `--cpu ssse3` does. Loops of its own, with the instructions that ARM has for this work, would be faster; they are not written yet.
 
-**Threads.** What one processor core of x86-64 stores, the others see in the same order. ARM does not promise that. In the files where threads meet (`threads.asm`, `http.asm`, `server.asm`, `hub.asm` and the calls of the system), barriers keep the order.
+**Threads.** What one processor core of x86-64 stores, the others see in the same order. ARM does not promise that. In the files where threads meet - all that lock something, and the calls of the system -, barriers keep the order.
 
 **The system.** `src/linux.asm` calls the kernel. Where Linux has other calls or structures on ARM64, it says so itself, under `%ifdef ARM64`.
+
+**Libraries.** With graphics processors the program calls Vulkan and libc. These use `x3`, `x5` and `x12`–`x15` as they like and want their stack in `sp`: `syscall c_call` in the translator puts everything where they expect it, and `from c ...` does the same when libc starts a thread of the program.
 
 ## Tests
 
