@@ -1965,6 +1965,8 @@ join_symbols:
         call    tok_emit
         jmp     .out_next
 .as_bytes:
+        cmp     dword [vt_kind], VK_PLAIN
+        jne     .as_bytes_fb
         mov     rax, [split_rule]
         test    dword [rax+RU.flags], RF_SOPRANO
         jz      .as_bytes_fb
