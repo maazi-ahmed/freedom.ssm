@@ -124,6 +124,51 @@ def rule(args, name):
     return name, count, wrong
 
 
+def kind_bert(args):
+    """Artificial WordPiece vocabularies testing lowercase, strip_accents, and nfc combinations."""
+    work = args.work / 'kinds'
+    work.mkdir(parents=True, exist_ok=True)
+    base_toks = ['[PAD]', '[UNK]', '[CLS]', '[SEP]', '[MASK]',
+                 '\u2581a', '\u2581b', '\u2581c', '\u2581e', '\u2581i', '\u2581o', '\u2581u',
+                 '\u2581A', '\u2581E', '\u2581I', '\u2581\u00e9', '\u2581\u00c9', '\u2581\u0130',
+                 '\u2581\u0301', '\u2581\u0308', '\u2581ab', '\u2581abc', 'a', 'b', 'c', 'e', 'i',
+                 'o', 'u', 'A', 'B', 'C', 'E', 'I', '\u00e9', '\u00c9', '\u0301', '\u0308',
+                 'bc', 'de', '\u2581.', '\u2581,', '\u2581!', '\u2581$', '\u2581+', '\u2581\u00a9',
+                 '\u2581\u4e2d', '\u2581\u6587', '\u2581\U0002B91F', '\u2581\U0002B920',
+                 '\u2581\u1100', '\u2581\u1101', '\u2581\uac00', '\u2581hello', 'world',
+                 '\u2581' + 'a' * 64, 'a' * 64, '<user>']
+    ttypes = [3, 2, 3, 3, 3] + [1] * (len(base_toks) - 6) + [4]
+    rng = random.Random('bert-kinds')
+    extra = ['caf\u00e9 CAF\u00c9 e\u0301 \u0130\u0307 \u00c5 A\u030a \uac00 \u1100\u1161 '
+             '\U0002B91Fa \U0002B920a a$b a\u00a9b \x00\x01\x07\x1f\x7f\u200b\ufffd '
+             'hello,world! abcdef abcde ' + 'a' * 200 + ' ' + 'z' * 200 + ' <user> [MASK]']
+    blobs = [t.encode('utf-8') for t in texts(rng, min(args.count, 500)) + extra]
+    blobs += [bytes(rng.choice(b'aAbBeE \n\x00\x7f\xc3\xa9\xcc\x81\x80\xff') for _ in range(rng.randint(1, 24))) for _ in range(200)]
+    blobs = [b for b in blobs if b]
+    cases = [
+        ('bert-default', {}),
+        ('bert-lo1-sa0', {'tokenizer.ggml.normalizer.lowercase': True, 'tokenizer.ggml.normalizer.strip_accents': False}),
+        ('bert-lo0-sa0', {'tokenizer.ggml.normalizer.lowercase': False}),
+        ('bert-lo0-sa1', {'tokenizer.ggml.normalizer.lowercase': False, 'tokenizer.ggml.normalizer.strip_accents': True}),
+        ('bert-nfc1', {'tokenizer.ggml.normalizer.lowercase': True, 'tokenizer.ggml.normalizer.strip_accents': True, 'tokenizer.ggml.normalizer.nfc': True}),
+    ]
+    out = []
+    for name, flags in cases:
+        path = work / f'{name}.gguf'
+        meta = {'general.architecture': 'bert', 'tokenizer.ggml.model': 'bert',
+                'tokenizer.ggml.tokens': base_toks,
+                'tokenizer.ggml.token_type': (5, ttypes),
+                'tokenizer.ggml.bos_token_id': 2, 'tokenizer.ggml.eos_token_id': 3,
+                'tokenizer.ggml.unknown_token_id': 1, 'tokenizer.ggml.seperator_token_id': 3,
+                'tokenizer.ggml.padding_token_id': 0, 'tokenizer.ggml.mask_token_id': 4}
+        meta.update(flags)
+        write_gguf(path, meta, {})
+        count, wrong = compare(args, path, work, name, blobs)
+        path.unlink()
+        out.append((name, count, wrong))
+    return out
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('--tools', type=Path, required=True)
@@ -132,6 +177,7 @@ def main():
     p.add_argument('--count', type=int, default=1500)
     p.add_argument('--jobs', type=int, default=6)
     p.add_argument('--rules', nargs='*', help='only these rules; without names: none')
+    p.add_argument('--kinds', nargs='*', help='artificial vocab kinds to test (e.g. bert t5 rwkv plamo2 plamo3)')
     p.add_argument('files', nargs='*', type=Path)
     args = p.parse_args()
     global OURS
@@ -146,21 +192,27 @@ def main():
         source = (HERE.parent / 'src' / 'split.asm').read_text(encoding='utf-8')
         names = [n for part in re.findall(r'^ +NAMES +((?:.*\\\n)*.*)', source, re.M) for n in re.findall(r'"([^"]+)"', part)]
         names = [n for n in names if n not in ('gemma4', 'granite-embed-multi-311m', 'sarvam-moe', 'domyn-small')]     # not in bytes
+    kind_fns = {'bert': kind_bert}
+    kind_names = args.kinds or []
     bad = 0
+    results = []
     with ThreadPoolExecutor(args.jobs) as pool:
         jobs = [pool.submit(vocabulary, args, f) for f in args.files] + [pool.submit(rule, args, n) for n in names]
         for job, name in zip(jobs, [f.name for f in args.files] + names):
             try:
-                name, count, wrong = job.result()
+                results.append(job.result())
             except RuntimeError as e:
                 print(f'{name:36} {e}'.rstrip())
                 bad += 1
-                continue
-            print(f'{name:36} {count:6} texts  ' + (f'{len(wrong)} DIFFERENT' if wrong else 'the same'))
-            for line in wrong[:args.jobs and 4]:
-                print('      ' + line)
-            bad += bool(wrong)
-    print('all good' if not bad else f'{bad} of {len(jobs)} differ')
+    for kn in kind_names:
+        results.extend(kind_fns[kn](args))
+    total = len(results) + bad
+    for name, count, wrong in results:
+        print(f'{name:36} {count:6} texts  ' + (f'{len(wrong)} DIFFERENT' if wrong else 'the same'))
+        for line in wrong[:args.jobs and 4]:
+            print('      ' + line)
+        bad += bool(wrong)
+    print('all good' if not bad else f'{bad} of {total} differ')
     return bool(bad)
 
 

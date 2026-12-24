@@ -30,11 +30,15 @@
         SOURCE  "win64.asm"
 %endif
         SOURCE  "print.asm"
+%ifdef ARM64
+        SOURCE  "arm64_float.asm"
+%endif
         SOURCE  "math.asm"
         SOURCE  "sample.asm"
         SOURCE  "options.asm"
         SOURCE  "gguf.asm"
         SOURCE  "split.asm"
+        SOURCE  "pieces.asm"
         SOURCE  "vocab.asm"
         SOURCE  "json.asm"
         SOURCE  "jinja.asm"

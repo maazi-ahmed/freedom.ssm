@@ -19,6 +19,11 @@ TT_BYTE         equ 6
 VK_SCORES       equ 0                   ; kinds of vocabulary
 VK_BYTES        equ 1
 VK_PLAIN        equ 2
+VK_WPM          equ 3
+VK_UGM          equ 4
+VK_RWKV         equ 5
+VK_PLAMO2       equ 6
+VK_PLAMO3       equ 7
 
 struc SY                                ; a piece of text while pieces are joined
   .prev         resd 1
@@ -40,6 +45,7 @@ vt_tab          resq 1                  ; hash table: dword id+1, dword tag
 mg_tab          resq 1                  ; pairs that may be joined: qword hash, dword rank
 vt_n            resd 1
 vt_mask         resd 1
+vt_max_len      resd 1
 mg_mask         resd 1
 vt_kind         resd 1
 tok_bos         resd 1                  ; -1 = none
@@ -51,7 +57,14 @@ add_eos         resd 1                  ; the end token stands behind a text,
 add_sep         resd 1                  ;   and the other one between two texts
 add_space       resd 1                  ; the tokenizer puts a space before a text
 space_first     resd 1                  ;   1: only before the whole text, and if there is none already
+extra_ws        resd 1                  ; remove_extra_whitespaces (UGM)
+ws_suffix       resd 1                  ; treat_whitespace_as_suffix (UGM)
+esc_ws          resd 1                  ; escape_whitespaces
+norm_lower      resd 1                  ; normalizer.lowercase (WPM)
+norm_strip      resd 1                  ; normalizer.strip_accents (WPM)
+norm_nfc        resd 1                  ; normalizer.nfc (UGM)
 sp_strip        resd 1                  ; special tokens swallow the white space behind them
+sp_lstrip_id    resd 1                  ; token that swallows white space before it, -1 = none
 eog_count       resd 1
 eog_ids         resd EOG_MAX            ; tokens that end a reply
 sp_lens         resd 257                ; lengths of the special tokens, longest first, then 0
@@ -99,6 +112,8 @@ gap_names:      NAMES   "<|fim_prefix|>", "<fim-prefix>", "<fim_prefix>", "<PRE>
                         `<\xEF\xBD\x9Cfim\xE2\x96\x81end\xEF\xBD\x9C>`
 ; marks inside a reply of gpt-oss that must be seen
 seen_names:     NAMES   "<|channel|>", "<|message|>", "<|start|>", "<|constrain|>"
+; llama_vocab_type number in upstream for each VK_* value
+meta_vtypes:    db 1, 2, 2, 3, 4, 5, 6, 8
 
 section CODE
 
@@ -187,7 +202,15 @@ vocab_load:
         rep     stosb
         mov     [eog_count], eax
         mov     [sp_strip], eax
+        mov     dword [sp_lstrip_id], -1
         mov     [space_first], eax
+        mov     [extra_ws], eax
+        mov     [ws_suffix], eax
+        mov     [esc_ws], eax
+        mov     [norm_lower], eax
+        mov     [norm_strip], eax
+        mov     [norm_nfc], eax
+        mov     [vt_max_len], eax
         mov     [vt_score], rax
         mov     [mg_tab], rax
         mov     [st_len], eax
@@ -271,6 +294,10 @@ vocab_load:
         mov     [rax+rbx*8], rdi
         mov     rax, [vt_len]
         mov     [rax+rbx*4], esi
+        cmp     esi, [vt_max_len]
+        jbe     .len_ok
+        mov     [vt_max_len], esi
+.len_ok:
         ; into the hash table; of two equal texts the later one counts
         push    rsi
         push    rdi
@@ -304,6 +331,15 @@ vocab_load:
         cmp     ebx, r13d
         jb      .token
 
+        ; clamp default special token ids that do not exist in this vocabulary
+        lea     rbx, [tok_bos]
+        call    .clamp_tok
+        lea     rbx, [tok_eos]
+        call    .clamp_tok
+        lea     rbx, [tok_unk]
+        call    .clamp_tok
+        lea     rbx, [tok_sep]
+        call    .clamp_tok
         ; begin and end tokens
         LSTR    rdi, esi, "tokenizer.ggml.bos_token_id"
         lea     rbx, [tok_bos]
@@ -328,6 +364,20 @@ vocab_load:
         call    .number
         LSTR    rdi, esi, "tokenizer.ggml.add_space_prefix"
         lea     rbx, [add_space]
+        call    .number
+        LSTR    rdi, esi, "tokenizer.ggml.remove_extra_whitespaces"
+        lea     rbx, [extra_ws]
+        call    .number
+        LSTR    rdi, esi, "tokenizer.ggml.normalizer.nfc"
+        lea     rbx, [norm_nfc]
+        call    .number
+        LSTR    rdi, esi, "tokenizer.ggml.normalizer.lowercase"
+        lea     rbx, [norm_lower]
+        call    .number
+        mov     eax, [norm_lower]
+        mov     [norm_strip], eax       ; defaults to lowercase
+        LSTR    rdi, esi, "tokenizer.ggml.normalizer.strip_accents"
+        lea     rbx, [norm_strip]
         call    .number
         LSTR    rdi, esi, "tokenizer.ggml.metaspace.prepend_scheme"
         call    kv_find
@@ -355,10 +405,18 @@ vocab_load:
         mov     dword [add_bos], 0
 .bos_ok:
         call    merges_load
+        call    pieces_load
         call    byte_tokens
         call    end_tokens
         call    special_tokens
         RESTORE rbx, rbp, r12, r13, r14, r15
+        ret
+
+.clamp_tok:                             ; dword [rbx] -> -1 if >= vt_n
+        mov     eax, [rbx]
+        cmp     eax, [vt_n]
+        jb      .number_ret
+        mov     dword [rbx], -1
         ret
 
 .number:                                ; key in rdi, esi -> dword [rbx] when it exists
@@ -371,12 +429,15 @@ vocab_load:
 .number_ret:
         ret
 
-.token_key:                             ; the same for a token; what does not exist is -1
-        call    .number
-        mov     eax, [rbx]
+.token_key:                             ; keep previous value when out of range
+        call    kv_find
+        test    rax, rax
+        jz      .number_ret
+        mov     rdi, rax
+        call    kv_int
         cmp     eax, [vt_n]
-        jb      .number_ret
-        mov     dword [rbx], -1
+        jae     .number_ret
+        mov     [rbx], eax
         ret
 
 .slot_of:                               ; eax = token already in the table -> r14 = its slot
@@ -405,6 +466,7 @@ vocab_kind:
         mov     dword [add_eos], 0
         mov     dword [add_sep], 0
         mov     dword [add_space], 1
+        mov     dword [esc_ws], 1
         LSTR    rdi, esi, "tokenizer.ggml.model"
         call    kv_find
         test    rax, rax
@@ -418,10 +480,16 @@ vocab_kind:
         LSTR    rdx, ecx, "llama"
         call    str_eq
         je      .ret
+        mov     rdi, r12
+        mov     esi, r13d
+        LSTR    rdx, ecx, "bert"
+        call    str_eq
+        je      .wpm
         mov     dword [tok_bos], -1
         mov     dword [tok_eos], -1
         mov     dword [tok_unk], -1
         mov     dword [add_space], 0
+        mov     dword [esc_ws], 0
         lea     rax, [rule_gemma4]
         mov     [split_rule], rax
         mov     rdi, r12
@@ -439,8 +507,22 @@ vocab_kind:
         mov     rdi, r12
         mov     esi, r13d
         call    out_str
-        PRINT   "', which is not supported (only llama, gpt2 and gemma4 are)"
+        PRINT   "', which is not supported (only llama, gpt2, gemma4 and bert are)"
         jmp     fail_end
+.wpm:
+        mov     dword [vt_kind], VK_WPM
+        mov     dword [tok_bos], 101
+        mov     dword [tok_eos], -1
+        mov     dword [tok_unk], 100
+        mov     dword [tok_sep], 102
+        mov     dword [add_bos], 1
+        mov     dword [add_eos], 0
+        mov     dword [add_sep], 1
+        mov     dword [add_space], 0
+        mov     dword [esc_ws], 1
+        mov     dword [norm_lower], 1
+        mov     dword [norm_strip], 1
+        jmp     .ret
 .pairs:
         LSTR    rdi, esi, "tokenizer.ggml.pre"
         call    kv_find
@@ -580,8 +662,12 @@ byte_tokens:
 ; the first counts.
 merges_load:
         SAVE    rbx, rbp, r12, r13, r14
-        cmp     dword [vt_kind], VK_SCORES
-        je      .ret
+        mov     eax, [vt_kind]
+        cmp     eax, VK_BYTES
+        je      .need_merges
+        cmp     eax, VK_PLAIN
+        jne     .ret
+.need_merges:
         LSTR    rdi, esi, "tokenizer.ggml.merges"
         call    kv_find
         xor     ebp, ebp
@@ -899,8 +985,14 @@ token_before:
         ret
 token_behind:
         mov     eax, -1
+        cmp     dword [vt_kind], VK_WPM
+        je      .sep
         cmp     dword [add_eos], 0
         cmovne  eax, [tok_eos]
+        ret
+.sep:
+        cmp     dword [add_sep], 0
+        cmovne  eax, [tok_sep]
         ret
 
 ; ---- text to tokens --------------------------------------------------
@@ -925,8 +1017,12 @@ tok_encode:
         jz      .empty
         test    r8d, 2
         jnz     .copy
-        cmp     dword [vt_kind], VK_SCORES
-        je      .memory
+        mov     eax, [vt_kind]
+        cmp     eax, VK_BYTES
+        je      .copy
+        cmp     eax, VK_PLAIN
+        je      .copy
+        jmp     .memory
 .copy:  ; bytes that are no characters become U+FFFD
         mov     ebx, esi
         lea     rdi, [rbx+rbx*2+16]
@@ -938,12 +1034,15 @@ tok_encode:
 .clean:
         cmp     rsi, r12
         jae     .cleaned
-        cmp     dword [vt_kind], VK_SCORES
-        je      .as_it_is
         cmp     byte [rsi], 0xFF
-        jne     .character
+        jne     .not_guard
         test    dword [tk_flags], 2
-        jz      .character
+        jnz     .as_it_is
+.not_guard:
+        cmp     dword [vt_kind], VK_BYTES
+        je      .character
+        cmp     dword [vt_kind], VK_PLAIN
+        je      .character
 .as_it_is:
         movsb
         jmp     .clean
@@ -958,12 +1057,21 @@ tok_encode:
         sub     rdi, rax
         mov     [tk_len], edi
 .memory:
+        ; Only BPE/SPM need the big heap/sym/split buffers; the others need tk_sp only
+        mov     r12d, [tk_len]
+        inc     r12
+        cmp     dword [vt_kind], VK_WPM
+        jb      .big_mem
+        lea     rdi, [r12*4+64]
+        call    plat_alloc
+        mov     [tk_mem], rax
+        mov     [tk_sp], rax
+        jmp     .sp_init
+.big_mem:
         ; Per byte (and one more for the space in front): 48 heap, 16 symbol,
         ; 4 special marks, 4 characters, 3 escaped text, 1 cut.  A text of n
         ; characters puts at most n-1 pairs on the heap at first and two more
         ; for each of n-1 joins.
-        mov     r12d, [tk_len]
-        inc     r12
         imul    rdi, r12, 48 + 16 + 4 + 4 + 3 + 1
         add     rdi, 4096
         call    plat_alloc
@@ -981,6 +1089,7 @@ tok_encode:
         mov     [split_cut], rax
         lea     rax, [rax+r12+64]
         mov     [tk_esc], rax
+.sp_init:
         mov     rdi, [tk_sp]
         mov     ecx, r12d
         mov     eax, -1
@@ -1112,10 +1221,15 @@ tok_encode:
         mov     rsi, rcx
         sub     rsi, rdi
 .no_guards:
+        mov     ecx, [vt_kind]
         lea     rax, [scores_encode]
-        lea     rcx, [pairs_encode]
-        cmp     dword [vt_kind], VK_SCORES
-        cmovne  rax, rcx
+        cmp     ecx, VK_SCORES
+        je      .call_enc
+        lea     rax, [pairs_encode]
+        cmp     ecx, VK_WPM
+        jb      .call_enc
+        lea     rax, [wpm_encode]
+.call_enc:
         call    rax
         mov     dword [tk_prev_sp], 0
         jmp     .run

@@ -342,10 +342,9 @@ h_health:
 
 put_meta:                               ; about the model that is open
         PUT     '{"vocab_type":'
-        xor     edi, edi
-        cmp     dword [vt_kind], VK_BYTES
-        sete    dil
-        inc     edi
+        mov     eax, [vt_kind]
+        lea     rcx, [meta_vtypes]
+        movzx   edi, byte [rcx+rax]
         call    put_int
         PUT     ',"n_vocab":'
         mov     edi, [vt_n]
