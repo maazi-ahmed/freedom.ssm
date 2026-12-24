@@ -82,6 +82,7 @@ rc_norm_groups  resd 1                  ; the norms look at this many parts of a
 rc_gate_act     resd 1                  ; what the gates of attention go through: f(x),
 rc_gate_beta    resd 1                  ;   or f(b x) / b
 rc_both         resd 1                  ; what a token sees: BOTH_*
+rc_diffuse      resd 1                  ; not 0: it fills in blanks everywhere, so many at a time (1 = all), see diffuse.asm
 rc_vector       resd 1                  ; floats of the vector that the layers leave, 0 = as many as the embedding has
 rc_causal       resd 1
 rc_cls_from     resd 1                  ; for scores of documents: POOL_MEAN when the file does not say it, see embed.asm
@@ -199,6 +200,10 @@ arch_table:
   ARCH "modern-bert",   F_LN | F_SWA | F_DENSE1,        ACT_GELU_ERF, GATE_SOFTMAX, su_modern_bert
   ARCH "eurobert",      0,                              ACT_SILU,  GATE_SOFTMAX, su_both
   ARCH "llama-embed",   F_ADJ | F_MNORM,                ACT_SILU,  GATE_SOFTMAX, su_both
+  ARCH "dream",         0,                              ACT_SILU,  GATE_SOFTMAX, su_dream
+  ARCH "llada",         F_ADJ,                          ACT_SILU,  GATE_SOFTMAX, su_llada
+  ARCH "llada-moe",     0,                              ACT_SILU,  GATE_SOFTMAX, su_llada_moe
+  ARCH "rnd1",          F_MNORM,                        ACT_SILU,  GATE_SOFTMAX, su_dream
   ARCH "gpt2",          F_LN | F_NOROPE | F_ABS,        ACT_GELU,  GATE_SOFTMAX, 0
   ARCH "starcoder",     F_LN | F_NOROPE | F_ABS,        ACT_GELU,  GATE_SOFTMAX, 0
   ARCH "starcoder2",    F_LN,                           ACT_GELU,  GATE_SOFTMAX, 0
@@ -677,6 +682,8 @@ arch_load:                              ; after gguf_open: everything up to the 
         DIE     "the sizes given in the model file are not supported"
 
 both_settings:                          ; do the tokens see those that follow?
+        cmp     dword [rc_diffuse], 0
+        jne     .blanks
         xor     ecx, ecx
         cmp     dword [rc_both], BOTH_NONE
         sete    cl
@@ -702,6 +709,9 @@ both_settings:                          ; do the tokens see those that follow?
         mov     eax, BOTH_ALL
 .set:
         mov     [rc_both], eax
+        ret
+.blanks:                                ; always, whatever the file says
+        mov     dword [rc_causal], 0
         ret
 
 ; ---- positions ----------------------------------------------------------------------

@@ -2361,8 +2361,11 @@ plan_build:                             ; after bind_tensors; n_ctx and n_batch 
         call    [rc_head]
         mov     rax, [plan_end]
         mov     [plan_embd], rax
+        cmp     dword [rc_diffuse], 0
+        jne     .scores
         cmp     dword [rc_both], BOTH_NONE
         jne     .no_scores              ; after which token would they be asked?
+.scores:
         mov     esi, REF(B_T, 0)
         mov     edx, [hp_embd]
         call    g_begin

@@ -83,6 +83,14 @@ command:
         jne     .vectors
         call    must_write
 .vectors:
+        cmp     dword [rc_diffuse], 0
+        je      .in_order
+        mov     rax, [opt_dump]
+        mov     ecx, [opt_embed]
+        or      ecx, [opt_bench]
+        or      rax, rcx
+        jz      diffuse
+.in_order:
         cmp     qword [opt_ids], 0
         jne     test_logits
         cmp     dword [opt_bench], 0

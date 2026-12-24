@@ -107,6 +107,9 @@ BOTH = set('''bert nomic-bert nomic-bert-moe jina-bert-v2 jina-bert-v3 neo-bert 
     gemma-embedding2'''.split())        # every token sees all the others
 
 
+DIFFUSE = {'dream', 'llada', 'llada-moe', 'rnd1'}      # the same, but they write
+
+
 def meta(arch, moe):
     ctx, vocab, embd, heads, ff, layers = 256, 128, 256, 2, 384, 2
     if arch in ('llama4', 'qwen4exp', 'maion-coder', 'beam', 'quark', 'limite'): layers = 4
@@ -414,6 +417,10 @@ TESTS = {
     'cogvlm': ['', '-output.weight rope.freq_base=500.0 rope.scaling.type=yarn rope.scaling.factor=4.0 rope.scaling.original_context_length=64', 'attention.head_count=4 attention.head_count_kv=4 attention.layer_norm_rms_epsilon=0.1 -rope', 'attention.head_count=16 attention.head_count_kv=16'],
     'deepseek2-ocr': ['', 'expert_count=5 expert_used_count=3 expert_weights_scale=2.5 expert_weights_norm=true', '-output.weight -exp_probs_b leading_dense_block_count=0 attention.head_count=4 attention.head_count_kv=4', 'expert_gating_func=1 expert_count=5 expert_used_count=2 block_count=3 leading_dense_block_count=2'],
     'sensenova_u1': ['', '-output.weight attention.head_count=4 attention.head_count_kv=2 rope.freq_base=5000000.0', 'attention.key_length=96 attention.value_length=96 attention.layer_norm_rms_epsilon=0.1', 'attention.key_length=32 attention.value_length=32 attention.head_count=4 attention.head_count_kv=1 rope.scaling.type=linear rope.scaling.factor=4.0'],
+    'dream': ['-output.bias', '-output.bias -output.weight attention.head_count=4 attention.head_count_kv=2 rope.freq_base=1000000.0', '-output.bias rope.scaling.type=linear rope.scaling.factor=4.0'],
+    'llada': ['-bias', '-bias -output.weight attention.head_count=4 attention.head_count_kv=2 rope.scaling.type=linear rope.scaling.factor=4.0', '-bias attention.key_length=64 attention.value_length=64'],
+    'llada-moe': ['', 'expert_count=5 expert_used_count=3 attention.head_count=4 attention.head_count_kv=2'],
+    'rnd1': ['', 'expert_count=5 expert_used_count=3 -output.weight', 'expert_count=4 expert_used_count=1 attention.key_length=64 attention.value_length=64'],
     'clover_moe': ['', 'expert_count=5 expert_used_count=3 attention.layer_norm_rms_epsilon=0.1', '-output.weight', 'expert_shared_count=0 attention.head_count=4 attention.head_count_kv=2 ssm.time_step_rank=4 ssm.inner_size=512 ssm.group_count=4 block_count=3 attention.recurrent_layers=[1,0,1]'],
     'metis16': ['', 'attention.head_count=4 attention.head_count_kv=[0,2,0,2] ssm.norm_epsilon=0.1 metis.continuation_logit_limit=0.25', 'metis.pass_count=1', 'block_count=8 metis.pass_count=2 attention.head_count_kv=[1,1,0,0,1,1,0,0]',
                 'block_count=6 metis.pass_count=3 attention.head_count_kv=[0,1,0,1,0,1] hyper_connection.count=3 metis.memory_length=32 metis.route_length=48 expert_count=6 expert_used_count=3 ssm.group_count=1 attention.pass_lora_rank=16'],
@@ -591,6 +598,7 @@ def make(args, arch, variant, path):
     m = {'general.architecture': arch, **m, 'tokenizer.ggml.model': 'test',
          'tokenizer.ggml.tokens': [f'tok_{i}' for i in range(n)], 'tokenizer.ggml.scores': [0.0] * n}
     if arch in BOTH: m['tokenizer.ggml.token_type_count'] = 2
+    if arch in DIFFUSE: m['tokenizer.ggml.mask_token_id'] = 127
     if arch != 'plamo2': m = {k: v for k, v in m.items() if v != 0 or not k.endswith('group_count')}
     write_gguf(path + '.meta', m, [])
     run([args.tiny, path + '.meta', path, '7'])
@@ -653,7 +661,7 @@ def one(args, arch, variant, number):
                 make(args, arch, variant, path)
                 if pool: run([args.ref_embed, path, args.ids, ref + '.new', pool[1], '1', 'f32'])
                 # (it holds the picture tokens of Chameleon back in the first scores of a batch only)
-                else: run([tool, path, ids, ref + '.new', '1' if arch == 'chameleon' else '32', '1', 'f32'])
+                else: run([tool, path, ids, ref + '.new', '1' if arch == 'chameleon' else str(count) if arch in DIFFUSE else '32', '1', 'f32'])
                 os.replace(ref + '.new', ref)
             except RuntimeError as e:
                 note = 'llama.cpp cannot make or load it: ' + ' '.join(str(e).split())[:160]

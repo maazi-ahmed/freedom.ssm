@@ -182,6 +182,12 @@ option_table:
         OPT     OK_INT,   opt_mod_n,       "--spec-ngram-mod-n-match"
         OPT     OK_INT,   opt_mod_max,     "--spec-ngram-mod-n-max"
         OPT     OK_INT,   opt_mod_min,     "--spec-ngram-mod-n-min"
+        ; models that fill in blanks
+        OPT     OK_INT,   opt_df_steps,    "--diffusion-steps"
+        OPT     OK_FLOAT, opt_df_eps,      "--diffusion-eps"
+        OPT     OK_INT,   opt_df_block,    "--diffusion-block-length"
+        OPT     OK_INT,   opt_df_algo,     "--diffusion-algorithm"
+        OPT     OK_FLAG,  opt_df_show,     "--diffusion-visual"
         ; vectors for texts
         OPT     OK_TEXT,  opt_pooling,     "--pooling"
         OPT     OK_TEXT,  opt_attention,   "--attention"
@@ -292,6 +298,11 @@ help_text:
         db "       --typical X  --top-nsigma X  --xtc-probability X  --xtc-threshold X", 10
         db "       --dry-multiplier X  --dynatemp-range X  --mirostat N", 10
         db "  -s,  --seed N               the same number gives the same reply", 10, 10
+        db "Models that fill in a whole text at once (Dream, LLaDA, RND1); -c N is the length of the text (512)", 10
+        db "       --diffusion-steps N    how often they read it (128)", 10
+        db "       --diffusion-eps X      all blanks together, or --diffusion-block-length N: so many after the others", 10
+        db "       --diffusion-algorithm N   which ones first: 0, 3 any, 1 entropy, 2 margin, 4 the likeliest (4)", 10
+        db "       --diffusion-visual     shows the text after every step", 10, 10
         db "Vectors for texts (freedom embed, or /v1/embeddings and /v1/rerank of the server)", 10
         db "       --pooling mean|cls|last|rank|none   how one is made of those of the tokens (the model file says it)", 10
         db "       --attention causal|non-causal       do the tokens see those that follow? (the model file says it)", 10

@@ -112,6 +112,15 @@ must_write:                             ; an error when the model only makes vec
         jne     .no
         ret
 .no:
+        cmp     dword [rc_diffuse], 0
+        je      .vectors
+        cmp     dword [serving], 0
+        jne     .alone
+        ret
+.alone:
+        DIE     "this model does not write from left to right, it fills in a whole text at once: ", \
+                "that works only with freedom run MODEL -p TEXT so far"
+.vectors:
         DIE     "this model does not write, it makes vectors of texts: ask for them with freedom embed, ", \
                 "or at /v1/embeddings and /v1/rerank of the server"
 
