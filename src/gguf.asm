@@ -516,6 +516,22 @@ part_tensors:
         jnz     gg_short
         add     rdx, [r15+GP.data]
         mov     [rbx+TN.data], rdx
+        ; The kernels read whole vectors, up to 64 bytes behind a row: what ends where the last page
+        ; of the file does gets a copy with room behind it
+        lea     rcx, [rdx+rax+64]
+        mov     rsi, [r15+GP.base]
+        add     rsi, [r15+GP.size]
+        add     rsi, 4095
+        and     rsi, -4096
+        cmp     rcx, rsi
+        jbe     .size_next
+        lea     rdi, [rax+64]
+        call    mem_alloc
+        mov     rsi, [rbx+TN.data]
+        mov     [rbx+TN.data], rax
+        mov     rdi, rax
+        mov     rcx, [rbx+TN.bytes]
+        rep     movsb
         jmp     .size_next
 .no_type:
         mov     dword [rbx+TN.class], CL_NONE

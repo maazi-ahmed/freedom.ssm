@@ -165,6 +165,7 @@ arch_table:
   ARCH "granite",       F_ADJ | F_MNORM,                ACT_SILU,  GATE_SOFTMAX, su_granite
   ARCH "granitemoe",    F_ADJ | F_MNORM,                ACT_SILU,  GATE_SOFTMAX, su_granite
   ARCH "granite_swa",   F_ADJ | F_MNORM | F_SWA,        ACT_SILU,  GATE_SOFTMAX, su_granite_swa
+  ARCH "graniteswitch", F_ADJ,                          ACT_SILU,  GATE_SOFTMAX, su_granite_switch
   ARCH "llama4",        F_ADJ | F_SWA | F_QKAFTER | F_BAREQK, ACT_SILU, GATE_SIGMOID, su_llama4
   ARCH "deci",          F_ADJ,                          ACT_SILU,  GATE_SOFTMAX, su_deci
   ARCH "qwen",          0,                              ACT_SILU,  GATE_SOFTMAX, 0
@@ -213,7 +214,9 @@ arch_table:
   ARCH "plamo2",        0,                              ACT_SILU,  GATE_SOFTMAX, su_plamo2
   ARCH "plamo3",        F_SWA,                          ACT_SILU,  GATE_SOFTMAX, su_plamo3
   ARCH "plm",           F_ADJ,                          ACT_RELU2, GATE_SOFTMAX, su_mla
+  ARCH "chameleon",     F_ADJ,                          ACT_SILU,  GATE_SOFTMAX, su_chameleon
   ARCH "hrm_text",      F_BARE,                         ACT_SILU,  GATE_SOFTMAX, su_hrm_text
+  ARCH "zaya1",         0,                              ACT_SILU,  GATE_SOFTMAX, su_zaya1
   ARCH "command-r",     F_ADJ | F_LN | F_PAR,           ACT_SILU,  GATE_SOFTMAX, su_command_r
   ARCH "cohere2",       F_ADJ | F_LN | F_PAR | F_SWA,   ACT_SILU,  GATE_SOFTMAX, su_cohere2
   ARCH "cohere2moe",    F_ADJ | F_PAR | F_SWA | F_KEXPERT, ACT_SILU, GATE_SIGMOID, su_cohere2moe

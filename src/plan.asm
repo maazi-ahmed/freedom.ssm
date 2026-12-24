@@ -173,6 +173,42 @@ c_row:                                  ; a = the row of the matrix p for this t
 c_norm:                                 ; a = norm(b) * p + q;  f = epsilon, i = 1: LayerNorm, 0: RMS,
                                         ; j = floats from the weights p of one time to the next
         TIMES_BEGIN
+        test    dword [r15+OP.n], 15
+        jnz     .odd
+        call    .one
+.after:
+        TIMES_END
+.odd:                                   ; what stands behind n floats may belong to something else
+        push    r12
+        push    r13
+        mov     rsi, r13
+        mov     rdi, r14
+        mov     ecx, [r15+OP.n]
+        rep     movsd
+        mov     r12, r14
+        mov     r13, r14
+        call    .clear
+        call    .one
+        pop     r13
+        pop     r12
+        mov     rsi, r14
+        mov     rdi, r12
+        mov     ecx, [r15+OP.n]
+        rep     movsd
+        mov     ecx, [r15+OP.n]         ; zeros up to a multiple of 16, or to the next time
+        neg     ecx
+        and     ecx, 15
+        mov     eax, [r15+OP.step]
+        sub     eax, [r15+OP.n]
+        cmp     dword [r15+OP.m], 1
+        je      .room
+        cmp     ecx, eax
+        cmova   ecx, eax
+.room:
+        xor     eax, eax
+        rep     stosd
+        jmp     .after
+.one:
         mov     ecx, [r15+OP.n]
         cmp     dword [r15+OP.i], 0
         jne     .layer_norm
@@ -234,10 +270,7 @@ c_norm:                                 ; a = norm(b) * p + q;  f = epsilon, i =
         jz      .done
         mov     rdi, r12
         mov     ecx, [r15+OP.n]
-        call    [k_addv]
-.done:
-        call    .clear
-        TIMES_END
+        jmp     [k_addv]
 .weights:                               ; -> rsi = the weights for this time
         mov     eax, [r15+OP.m]
         sub     eax, ebp
@@ -250,12 +283,11 @@ c_norm:                                 ; a = norm(b) * p + q;  f = epsilon, i =
         mov     eax, ecx
         neg     eax
         and     eax, 15
-        jz      .ret
         lea     rdi, [r12+rcx*4]
         mov     ecx, eax
         xor     eax, eax
         rep     stosd
-.ret:
+.done:
         ret
 
 c_add:                                  ; a += b
@@ -368,13 +400,23 @@ c_heads_mul:                            ; every head (m, step) of a *= its numbe
         mov     rdi, r12
         mov     esi, [r15+OP.n]
         movss   xmm0, [r13]
+        test    dword [r15+OP.step], 15
+        jnz     .odd
         call    [k_scale]
+.scaled:
         mov     eax, [r15+OP.step]
         lea     r12, [r12+rax*4]
         add     r13, 4
         dec     ebp
         jnz     .time
         ret
+.odd:                                   ; the next head begins right behind it
+        movss   xmm1, [rdi+rsi*4-4]
+        mulss   xmm1, xmm0
+        movss   [rdi+rsi*4-4], xmm1
+        dec     esi
+        jnz     .odd
+        jmp     .scaled
 
 c_heads:                                ; heads of n floats, every i floats at b -> every step floats at a,
         TIMES_BEGIN                     ;   with zeros between

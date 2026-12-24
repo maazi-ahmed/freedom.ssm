@@ -92,13 +92,11 @@ su_chameleon:
         jmp     .mul
 .three:
         GSLOT   S_Q, r12d, [at_qraw]
-        mov     ebx, r12d
-        add     ebx, [at_qraw]
-        GSLOT   S_K, ebx, [at_kw]
-        add     ebx, [at_kw]
-        GSLOT   S_V, ebx, [at_vw]
+        GSLOT   S_K, [at_rk], [at_kw]
+        GSLOT   S_V, [at_rv], [at_vw]
 .mul:
         call    g_run
+        call    attn_apart
         call    attn_spread
         ; per-head LayerNorm Q and K (with per-head bias applied separately)
         QHEADS

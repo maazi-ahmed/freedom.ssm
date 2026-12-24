@@ -211,10 +211,6 @@ shape_mla:
         mov     esi, 1
         mov     ecx, [rc_kv_rank]
         lea     edx, [rax+rcx]
-        cmp     edi, [moe_used]
-        jbe     .slots
-        mov     [moe_used], edi         ; every head needs a place for its vector
-.slots:
         jmp     layer_heads
 .ret:
         ret
@@ -396,9 +392,12 @@ attn_mla:                               ; esi = input, edx = result
 ; rdi = slot, esi = results, edx = vectors, ecx = n, r8d = floats from one vector to the next,
 ; r9d = from one result to the next, r10d = rows
 e_heads_mul:
-        SAVE    rbx, rbp, r12
+        mov     r11d, [r15+LY.heads]
+e_some_mul:                             ; r11d = heads
+        SAVE    rbx, rbp, r12, r13
         mov     rbx, rdi
         mov     r12d, r10d
+        mov     r13d, r11d
         push    r8
         push    rcx
         push    rdx
@@ -417,11 +416,14 @@ e_heads_mul:
         mov     [rbp+OP.n], eax
         pop     rcx
         mov     [rbp+OP.i], ecx
-        mov     ecx, [r15+LY.heads]
-        mov     [rbp+OP.m], ecx
-        cmp     ecx, [heads_mats]
+        mov     [rbp+OP.m], r13d
+        cmp     r13d, [moe_used]
+        jbe     .places
+        mov     [moe_used], r13d        ; every head needs a place for its vector
+.places:
+        cmp     r13d, [heads_mats]
         jbe     .most
-        mov     [heads_mats], ecx
+        mov     [heads_mats], r13d
 .most:
         cmp     eax, [wide_x]
         jbe     .wide
@@ -437,8 +439,7 @@ e_heads_mul:
         mov     esi, eax
         mov     edx, r12d
         call    tn_check
-        mov     eax, [r15+LY.heads]
-        cmp     [rdi+TN.ne2], rax
+        cmp     [rdi+TN.ne2], r13
         jne     tn_check.size
         mov     ecx, [rdi+TN.class]
         bts     dword [rbp+OP.j], ecx
@@ -451,5 +452,5 @@ e_heads_mul:
         mov     esi, REF(B_MD, 0)
         mov     ecx, [rbp+OP.n]
         call    buf_use
-        RESTORE rbx, rbp, r12
+        RESTORE rbx, rbp, r12, r13
         ret

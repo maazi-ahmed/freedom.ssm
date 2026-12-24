@@ -894,6 +894,8 @@ at_vw           resd 1                  ;   values,
 at_kp           resd 1                  ;   and where keys
 at_vp           resd 1                  ;   and values begin, with heads rounded up
 at_qraw         resd 1                  ; floats that the matrix of the queries gives
+at_rk           resd 1                  ; where the matrices leave the keys,
+at_rv           resd 1                  ;   and the values
 at_gate         resd 1                  ; floats of the gate in B_E, 0 = there is none
 at_vin          resd 1                  ; what the values are made from, 0 = the same input
 at_rel          resd 1                  ; what queries say about distances, then their sinks; 0 = nothing
@@ -1151,8 +1153,49 @@ attn_sizes:
         mov     eax, [r15+LY.hk]
         or      eax, [r15+LY.hv]
         test    eax, 15
-        jz      .ret
+        jz      .places
         mov     dword [at_raw], REF(B_W, 0)
+.places:                                ; each of the three begins at a multiple of 16
+        mov     eax, [at_raw]
+        add     eax, [at_qraw]
+        add     eax, 15
+        and     eax, -16
+        mov     [at_rk], eax
+        add     eax, [at_kw]
+        add     eax, 15
+        and     eax, -16
+        mov     [at_rv], eax
+        ret
+
+; One matrix that makes all three leaves no gaps: keys and values that begin somewhere else move
+; behind the rest
+attn_apart:
+        HAS     S_QKV, .ret
+        mov     edx, [at_raw]
+        add     edx, [at_qraw]          ; where the keys are,
+        mov     eax, edx
+        add     eax, [at_kw]            ;   and the values
+        cmp     edx, [at_rk]
+        jne     .move
+        cmp     eax, [at_rv]
+        je      .ret
+.move:
+        push    rax
+        add     eax, [at_vw]
+        add     eax, 15
+        and     eax, -16
+        mov     [at_rk], eax
+        mov     esi, eax
+        mov     ecx, [at_kw]
+        add     eax, ecx
+        add     eax, 15
+        and     eax, -16
+        mov     [at_rv], eax
+        call    e_copy
+        pop     rdx
+        mov     esi, [at_rv]
+        mov     ecx, [at_vw]
+        jmp     e_copy
 .ret:
         ret
 
@@ -1173,16 +1216,13 @@ attn_spread:
         cmp     dword [r15+LY.caches], 0
         je      .gates
         lea     rdi, [c_heads]
-        mov     edx, [at_raw]
-        add     edx, [at_qraw]
+        mov     edx, [at_rk]
         KHEADS
         call    col_op
         mov     ecx, [r15+LY.hk]
         mov     [rax+OP.i], ecx
         lea     rdi, [c_heads]
-        mov     edx, [at_raw]
-        add     edx, [at_qraw]
-        add     edx, [at_kw]
+        mov     edx, [at_rv]
         mov     esi, [at_vp]
         mov     ecx, [r15+LY.hv]
         mov     r8d, [r15+LY.kv_heads]
@@ -1251,21 +1291,18 @@ attn_std:
         UNUSED S_K, S_V, S_K_NORM   ; a file may have them all the same
         jmp     .multiply
 .own_keys:
-        mov     ebx, r12d
-        add     ebx, [at_qraw]
-        GSLOT   S_K, ebx, [at_kw]
+        GSLOT   S_K, [at_rk], [at_kw]
         test    dword [rc_flags], F_BAREV
         jz      .values
         HAS     S_V, .multiply          ; the values are the same as the keys, before their norms
 .values:
-        add     ebx, [at_kw]
         HAS     S_V_EXPS, .one_matrix
         call    values_in
         jmp     .multiply
 .one_matrix:
         cmp     dword [at_vin], 0
         jne     .multiply
-        GSLOT   S_V, ebx, [at_vw]
+        GSLOT   S_V, [at_rv], [at_vw]
 .multiply:
         cmp     qword [rc_more], 0
         je      .no_more
@@ -1274,13 +1311,14 @@ attn_std:
         call    attn_gate_in
         call    blocks_in
         call    g_run
+        call    attn_apart
         call    values_routed
         mov     esi, [at_vin]
         test    esi, esi
         jz      .same_input
         mov     edx, [hp_embd]
         call    g_begin
-        GSLOT   S_V, ebx, [at_vw]
+        GSLOT   S_V, [at_rv], [at_vw]
         call    g_run
 .same_input:
         mov     rax, [r15+S_QKV+SL.w]
@@ -1289,26 +1327,21 @@ attn_std:
         jnz     .has_values
         cmp     dword [r15+LY.caches], 0
         je      .has_values
-        mov     edx, r12d
-        add     edx, [at_qraw]
-        mov     esi, edx
+        mov     esi, [at_rv]
+        mov     edx, [at_rk]
         mov     ecx, [at_kw]
-        add     esi, ecx
         cmp     ecx, [at_vw]
         jne     ffn_dense.odd
-        lea     rdi, [c_copy]
-        xor     r8d, r8d
-        xor     r9d, r9d
-        call    col_op
+        call    e_copy
 .has_values:
         cmp     dword [rc_clamp], 0
         je      .no_clamp
         lea     rdi, [c_clamp]
         mov     esi, r12d
         xor     edx, edx
-        mov     ecx, [at_qraw]
-        add     ecx, [at_kw]
+        mov     ecx, [at_rv]
         add     ecx, [at_vw]
+        sub     ecx, r12d
         xor     r8d, r8d
         xor     r9d, r9d
         call    col_op
@@ -1323,8 +1356,7 @@ attn_std:
         NORM    S_Q_NORM, r12d, r12d, [at_qw]
 .whole_k:
         HAS     S_K_NORM, .not_whole
-        mov     ebx, r12d
-        add     ebx, [at_qw]
+        mov     ebx, [at_rk]
         NORM    S_K_NORM, ebx, ebx, [at_kw]
 .not_whole:
         call    attn_spread
@@ -1410,9 +1442,7 @@ values_routed:
         mov     dword [rax+OP.i], ACT_SILU
         mov     ecx, [at_vw]
         mov     [rax+OP.step], ecx
-        mov     esi, [at_raw]
-        add     esi, [at_qraw]
-        add     esi, [at_kw]
+        mov     esi, [at_rv]
         mov     [rax+OP.to], esi
         add     ecx, 15
         and     ecx, -16
@@ -1635,14 +1665,20 @@ ffn_dense:
         lea     ecx, [r12*2]
         cmp     [rax+TN.ne1], ecx
         jne     .plain
-        cmp     ebx, r12d               ; gate and up in one matrix
-        jne     .odd
-        lea     edx, [r12*2]
-        GSLOT   S_UP, REF(B_G, 0), edx
+        GSLOT   S_UP, REF(B_G, 0), ecx  ; gate and up in one matrix
         call    g_run
+        cmp     ebx, r12d
+        je      .halves
+        lea     ebx, [r12*2+15]         ; up does not begin at a multiple of 16: it moves to one
+        and     ebx, -16
+        lea     esi, [rbx+REF(B_G, 0)]
+        lea     edx, [r12+REF(B_G, 0)]
+        mov     ecx, r12d
+        call    e_copy
+.halves:
         mov     edi, [rc_act]
         mov     esi, REF(B_G, 0)
-        lea     edx, [r12+REF(B_G, 0)]
+        lea     edx, [rbx+REF(B_G, 0)]
         mov     ecx, r12d
         call    e_gate
         jmp     .out

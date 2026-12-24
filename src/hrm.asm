@@ -16,10 +16,21 @@ section CODE
 
 su_hrm_text:
         KEY_FLT ".embedding_scale",             rc_embd_scale, f_one
+        LSTR    rdi, esi, ".hrm.layers_per_stack"
+        call    kv_arch
+        test    rax, rax
+        jz      .other_names
         KEY_INT ".hrm.layers_per_stack",        hrm_lps
         KEY_INT ".hrm.h_cycles",                hrm_h
         KEY_INT ".hrm.l_cycles",                hrm_l
         KEY_INT ".hrm.prefix_lm",               hrm_prefix, 0
+        jmp     .named
+.other_names:                           ; some files say it like this
+        KEY_INT ".layers_per_stack",            hrm_lps
+        KEY_INT ".h_cycles",                    hrm_h
+        KEY_INT ".l_cycles",                    hrm_l
+        KEY_INT ".prefix_lm",                   hrm_prefix, 0
+.named:
         mov     eax, [hrm_lps]
         test    eax, eax
         jz      .bad

@@ -541,6 +541,12 @@ job_moe_act:                            ; one chunk per slot: act(gate) * up, in
 .quant:
         cmp     dword [r15+OP.step], 0
         jne     .next
+        lea     rdi, [r12+rbp*4]        ; zeros up to a multiple of 16
+        mov     ecx, ebp
+        neg     ecx
+        and     ecx, 15
+        xor     eax, eax
+        rep     stosd
         mov     rax, [r14+S_DOWN_EXPS+SL.w]
         mov     r13, [rax+TN.turn]
         test    r13, r13

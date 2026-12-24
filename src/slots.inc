@@ -210,6 +210,15 @@
         SLOT    S_CM_KEY,       "channel_mix_key"
         SLOT    S_CM_VALUE,     "channel_mix_value"
         SLOT    S_CM_RECEPT,    "channel_mix_receptance"
+        SLOT    S_CCA_CONV_GRP, "cca_conv_grp"
+        SLOT    S_CCA_TEMP,     "cca_temp"
+        SLOT    S_ATTN_RES_HS,  "attn_res_scale_hs"
+        SLOT    S_FFN_RES_HS,   "ffn_res_scale_hs"
+        SLOT    S_ROUTER_EDA,   "ffn_router_eda"
+        SLOT    S_ROUTER_NORM,  "ffn_router_norm"
+        SLOT    S_ROUTER_FC1,   "ffn_router_fc1"
+        SLOT    S_ROUTER_FC2,   "ffn_router_fc2"
+        SLOT    S_ROUTER_OUT,   "ffn_router_out"
 %endmacro
 %macro MODEL_SLOTS 0
         SLOT    G_EMBD,         "token_embd"
@@ -239,6 +248,7 @@
         SLOT    G_DENSE_2,      "dense_2"
         SLOT    G_DENSE_3,      "dense_3"
         SLOT    G_HRM_ZL,       "hrm.z_l_init"
+        SLOT    G_RES_SCALE_IN, "res_scale_in"
 %endmacro
 
 ; the constants: offsets into the table of slots

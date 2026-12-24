@@ -702,6 +702,8 @@ su_limite:
         mov     dword [rax+OP.i], REF(B_R, 0)
         ret
 .heads:
+        test    dword [r15+LY.hv], 15
+        jnz     not_supported
         HAS     S_XSA, .ret
         SAVE    rbx
         lea     rdi, [c_other_ways]

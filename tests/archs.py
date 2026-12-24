@@ -95,7 +95,7 @@ MOE = set('''llama4 cohere2moe grok qwen2moe qwen3moe qwen3next qwen3vlmoe qwen3
     bailingmoe3 dots1 afmoe ernie4_5-moe hunyuan-moe hy_v3 hy_v4 gpt-oss lfm2moe smallthinker llada-moe grovemoe
     minimax-01 minimax-m2 minimax-m3 rnd1 mimo2 kimi-linear kimi-k3 glm5-next step35 mistral4 mellum laguna
     maple granitemoe inkling2 inkling2_loop minicpm5_moe flint muse-spark maion-coder bienenelfe1 kolibri1 ergo
-    beam nemochonk'''.split())
+    beam nemochonk zaya1'''.split())
 MLA = set('deepseek2 deepseek32 glm-dsa dots3note kimi-linear bailingmoe3 kimi-k3 glm5-next mistral4 hy_v4'.split())
 HYBRID = set('plamo2 jamba nemotron_h nemotron_h_moe granitehybrid lfm2 lfm2moe lfm3 kimi-linear bailingmoe3 kimi-k3'.split())
 SWA_LIST = set('''cohere2moe mimo2 step35 spark2_5 muse-glimmer muse-spark granite_swa dots3note maple flint
@@ -201,9 +201,18 @@ def meta(arch, moe):
                   'attention.head_count': heads, 'attention.head_count_kv': heads,
                   'attention.key_length': 64, 'attention.value_length': 48,
                   'rope.dimension_count': 16, 'attention.kv_lora_rank': 64})
+    if arch == 'chameleon':
+        m.update({'vocab_size': 10240})
+    if arch == 'graniteswitch':         # the first adapter is not used, the others begin at the tokens 9 and 45 of the text
+        m.update({'adapters.count': 3, 'adapters.lora_rank': 8, 'adapters.token_ids_activate': (I32, [0, 101, 16]),
+                  'adapters.token_ids_substitute': (I32, [5, 6, 7])})
     if arch == 'hrm_text':
         layers = 6
         m.update({'block_count': layers, 'hrm.layers_per_stack': 1, 'hrm.h_cycles': 2, 'hrm.l_cycles': 2})
+    if arch == 'zaya1':
+        heads = 4
+        m.update({'attention.head_count': heads, 'attention.head_count_kv': 2,
+                  'ssm.conv_kernel': 2, 'router_hidden_size': embd, 'expert_used_count': 1})
     if arch in BOTH:
         m.update({'attention.causal': False, 'moe_every_n_layers': 2, 'pooling_type': 1})
         if arch == 'gemma-embedding2':
@@ -229,6 +238,7 @@ def meta(arch, moe):
         if arch == 'beam': m.update({'expert_count': 8, 'expert_group_count': 4, 'expert_group_used_count': 2})
         if arch == 'grovemoe': m['expert_group_scale'] = 0.05
         if arch == 'minicpm5_moe': m.update({'expert_weights_scale': 3.66, 'expert_weights_norm': True})
+        if arch == 'zaya1': m['expert_used_count'] = 1
         if arch == 'k2-horizon': m.update({'attention.value_expert_count': 2, 'attention.value_expert_used_count': 2})
     return m
 
@@ -336,7 +346,11 @@ TESTS = {
     'rwkv6': ['', 'rescale_every_n_layers=2 block_count=4', '-time_mix_lerp_fused'],
     'rwkv6qwen2': ['-time_mix_first', '-time_mix_first attention.head_count=4 attention.head_count_kv=2 wkv.head_size=32', '-time_mix_first -time_mix_key.bias -time_mix_value.bias -time_mix_receptance.bias'],
     'plm': ['', 'rope.dimension_count=32 attention.kv_lora_rank=32'],
+    'chameleon': ['', 'swin_norm=true', '-attn_q_norm.bias -attn_k_norm.bias -output.weight'],
+    'graniteswitch': ['', '-output.weight', 'embedding_scale=12.0 attention.scale=0.02 residual_scale=0.22 logit_scale=8.0', 'adapters.lora_rank=5 adapters.router_gain=1.5'],
     'hrm_text': ['', '-output.weight', 'hrm.layers_per_stack=2 hrm.h_cycles=2 hrm.l_cycles=1 block_count=8 embedding_scale=1.5'],
+    'zaya1': ['', '-output.weight', 'expert_count=4 block_count=3', 'expert_count=1 block_count=6',
+              'attention.head_count=6 attention.key_length=48 attention.value_length=48 rope.dimension_count=48', 'rope.dimension_count=64 expert_feed_forward_length=48'],
 }
 TESTS.update({
     'bert': ['pool=none', 'pool=mean', 'pool=cls -token_types', 'pool=last', 'pool=rank cls labels:1 labelbias:1 -dense_2', 'pool=rank labels:3 -dense_2',
@@ -366,6 +380,13 @@ for arch, variants in {         # vectors for whole texts: how they are made, an
 }.items(): TESTS[arch] = TESTS[arch] + variants
 FILES = {'q4_0': 2, 'q4_1': 3, 'q8_0': 7, 'q5_0': 8, 'q5_1': 9, 'q2_k': 10, 'q3_k_m': 12, 'q4_k_m': 15, 'q5_k_m': 17,
          'q6_k': 18, 'iq4_nl': 25, 'iq4_xs': 30, 'iq3_s': 26, 'iq2_xs': 20, 'iq1_s': 24, 'tq1_0': 36, 'tq2_0': 37}
+# sizes that are no multiple of what a processor takes at once, as small models have them (312 = 12 heads of 26)
+for arch, words in {'llama': 'moe', 'qwen2': '', 'olmo2': '', 'mpt': '-k_norm', 'gpt2': '', 'bitnet': '', 'grovemoe': '', 'spark2_5': '', 'laguna': '', 'muse-spark': '',
+                    'chatglm': '', 'gemma2': '', 'dbrx': '', 'graniteswitch': '', 'chameleon': '', 'bert': 'pool=mean', 'jina-bert-v2': 'pool=mean',
+                    'nomic-bert': 'pool=mean -ffn_up.bias -ffn_down.bias'}.items():
+    TESTS[arch] = TESTS[arch] + [f'{words} {sizes} feed_forward_length=500'.strip() for sizes in (
+        'embedding_length=300 attention.head_count=6 attention.head_count_kv=6 rope.dimension_count=50',
+        'embedding_length=312 attention.head_count=12 attention.head_count_kv=12 rope.dimension_count=26')]
 
 
 def value(s):
@@ -520,7 +541,8 @@ def one(args, arch, variant, number):
             try:
                 make(args, arch, variant, path)
                 if pool: run([args.ref_embed, path, args.ids, ref + '.new', pool[1], '1', 'f32'])
-                else: run([args.ref, path, args.ids, ref + '.new', '32', '1', 'f32'])
+                # (it holds the picture tokens of Chameleon back in the first scores of a batch only)
+                else: run([args.ref, path, args.ids, ref + '.new', '1' if arch == 'chameleon' else '32', '1', 'f32'])
                 os.replace(ref + '.new', ref)
             except RuntimeError as e:
                 note = 'llama.cpp cannot make or load it: ' + ' '.join(str(e).split())[:160]
@@ -552,6 +574,7 @@ def main():
     p.add_argument('--exe', default='bin/freedom.exe')
     p.add_argument('--work', default='.')
     p.add_argument('--variant', action='append', help='instead of the ones in the table')
+    p.add_argument('--also', default='', help='more words for every variant')
     p.add_argument('--batch', type=int, default=40)
     p.add_argument('--count', type=int, default=100)
     p.add_argument('--limit', type=float, default=1e-4)
@@ -571,7 +594,7 @@ def main():
         x = (x * 1103515245 + 12345) % 2**31
         ids.append(x // 65536 % 128)
     with open(args.ids, 'w') as f: f.write(' '.join(map(str, ids)))
-    work = [(a, v, i) for a in args.names or TESTS for i, v in enumerate(args.variant or TESTS.get(a, ['']))]
+    work = [(a, f'{v} {args.also}'.strip(), i) for a in args.names or TESTS for i, v in enumerate(args.variant or TESTS.get(a, ['']))]
     bad = 0
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
         for label, state, note in pool.map(lambda w: one(args, *w), work):

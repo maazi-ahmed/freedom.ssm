@@ -170,6 +170,7 @@ su_granite_switch:
         add     ebp, [at_vw]
         GSLOT   S_QKV, r12d, ebp
         call    g_run
+        call    attn_apart
         ; switched LoRA deltas on Q, K, V (from B_T)
         mov     esi, REF(B_T, 0)
         mov     edx, r12d
@@ -178,16 +179,13 @@ su_granite_switch:
         mov     r9d, [at_qraw]
         call    gsw_add_lora
         mov     esi, REF(B_T, 0)
-        mov     edx, r12d
-        add     edx, [at_qraw]
+        mov     edx, [at_rk]
         mov     ecx, 2                  ; attn_k
         mov     r8d, ebx
         mov     r9d, [at_kw]
         call    gsw_add_lora
         mov     esi, REF(B_T, 0)
-        mov     edx, r12d
-        add     edx, [at_qraw]
-        add     edx, [at_kw]
+        mov     edx, [at_rv]
         mov     ecx, 4                  ; attn_v
         mov     r8d, ebx
         mov     r9d, [at_vw]
