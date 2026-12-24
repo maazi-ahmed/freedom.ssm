@@ -514,6 +514,21 @@ vocab_kind:
         LSTR    rdx, ecx, "t5"
         call    str_eq
         je      .ugm
+        mov     rdi, r12
+        mov     esi, r13d
+        LSTR    rdx, ecx, "rwkv"
+        call    str_eq
+        je      .rwkv
+        mov     rdi, r12
+        mov     esi, r13d
+        LSTR    rdx, ecx, "plamo2"
+        call    str_eq
+        je      .plamo2
+        mov     rdi, r12
+        mov     esi, r13d
+        LSTR    rdx, ecx, "plamo3"
+        call    str_eq
+        je      .plamo3
         mov     dword [tok_bos], -1
         mov     dword [tok_eos], -1
         mov     dword [tok_unk], -1
@@ -536,8 +551,36 @@ vocab_kind:
         mov     rdi, r12
         mov     esi, r13d
         call    out_str
-        PRINT   "', which is not supported (only llama, gpt2, gemma4, bert and t5 are)"
+        PRINT   "', which is not supported (only llama, gpt2, gemma4, bert, t5, rwkv, plamo2 and plamo3 are)"
         jmp     fail_end
+.rwkv:
+        mov     dword [vt_kind], VK_RWKV
+        mov     dword [tok_bos], -1
+        mov     dword [tok_eos], -1
+        mov     dword [tok_unk], -1
+        mov     dword [tok_sep], -1
+        mov     dword [add_bos], 0
+        mov     dword [add_eos], 0
+        mov     dword [add_sep], 0
+        mov     dword [add_space], 0
+        mov     dword [esc_ws], 0
+        jmp     .ret
+.plamo3:
+        mov     dword [vt_kind], VK_PLAMO3
+        jmp     .plamo_def
+.plamo2:
+        mov     dword [vt_kind], VK_PLAMO2
+.plamo_def:
+        mov     dword [tok_bos], 1
+        mov     dword [tok_eos], 2
+        mov     dword [tok_unk], 0
+        mov     dword [tok_sep], -1
+        mov     dword [add_bos], 0
+        mov     dword [add_eos], 0
+        mov     dword [add_sep], 0
+        mov     dword [add_space], 0
+        mov     dword [esc_ws], 0
+        jmp     .ret
 .ugm:
         mov     dword [vt_kind], VK_UGM
         mov     dword [tok_bos], -1
@@ -1380,6 +1423,12 @@ tok_encode:
         cmp     ecx, VK_WPM
         je      .call_enc
         lea     rax, [ugm_encode]
+        cmp     ecx, VK_UGM
+        je      .call_enc
+        lea     rax, [rwkv_encode]
+        cmp     ecx, VK_RWKV
+        je      .call_enc
+        lea     rax, [plamo_encode]
 .call_enc:
         call    rax
         mov     dword [tk_prev_sp], 0
@@ -1875,6 +1924,8 @@ piece_at:                               ; the same with other room for the text:
         mov     r9d, [r8+rdi*4]
         cmp     r9d, 2000
         ja      .ret
+        cmp     dword [vt_kind], VK_RWKV
+        je      .rwkv
         cmp     ecx, TT_BYTE
         je      .byte
         cmp     ecx, TT_NORMAL
@@ -1884,6 +1935,20 @@ piece_at:                               ; the same with other room for the text:
         mov     rax, rsi
         mov     edx, r9d
 .ret:
+        ret
+.rwkv:
+        cmp     ecx, TT_UNKNOWN
+        je      .ret
+        cmp     ecx, TT_CONTROL
+        je      .ret
+        push    rax
+        mov     rdi, rsi
+        mov     esi, r9d
+        mov     rdx, rax
+        mov     ecx, 2000
+        call    rwkv_unescape
+        mov     edx, eax
+        pop     rax
         ret
 .byte:                                  ; <0xAB>
         cmp     r9d, 6
@@ -1902,13 +1967,28 @@ piece_at:                               ; the same with other room for the text:
         sub     ecx, '0'
         cmp     ecx, 9
         jbe     .ret
-        sub     ecx, 'A'-'0'-10
+        cmp     ecx, 'a' - '0'
+        jb      .val_up
+        sub     ecx, 'a' - '0' - 10
+        ret
+.val_up:
+        sub     ecx, 'A' - '0' - 10
         ret
 .normal:
         test    r9d, r9d
         jz      .ret
-        cmp     dword [vt_kind], VK_BYTES
+        mov     ecx, [vt_kind]
+        cmp     ecx, VK_BYTES
         je      .bytes
+        cmp     ecx, VK_PLAMO2
+        je      .verbatim
+        cmp     ecx, VK_PLAMO3
+        je      .verbatim
+        jmp     .char
+.verbatim:
+        mov     rax, rsi
+        mov     edx, r9d
+        ret
 .char:                                  ; U+2581 back to a space
         cmp     r9d, 3
         jb      .copy

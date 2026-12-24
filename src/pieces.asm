@@ -33,14 +33,23 @@ ugm_repl_n      resd 1                  ; bytes in replacement strings blob
 ugm_has_byte_fb resd 1                  ; 1 if vocab has all 256 TT_BYTE tokens
         alignb  4
 ugm_min_f       resd 1
+plamo_sc        resq 1                  ; i32 array: round(score*1e4) or INVALID_SCORE
+plamo_bytes     resd 256                ; token id for each <0xXX> byte token, -1 = none
+
+PLAMO_INVALID   equ -20000000
+PLAMO_UNKNOWN   equ -10000000
 
 section .rdata
         align   8, db 0
 d_neg_dbl_max   dq 0xFFEFFFFFFFFFFFFF
+d_plamo_inf     dq 0x1000000000000000   ; 1LL << 60
+d_plamo_scale   dq 10000.0
+d_half          dq 0.5
 f_ten           dd 10.0
 f_flt_max       dd 0x7F7FFFFF
 utf8_lens       db 1,1,1,1,1,1,1,1,1,1,1,1,2,2,3,4
 utf8_fffd       db 0xEF, 0xBF, 0xBD
+plamo_pfx       dd '<','|','p','l','a','m','o',':'
 
 section CODE
 
@@ -967,10 +976,24 @@ pieces_load:
         je      .wpm
         cmp     eax, VK_UGM
         je      .ugm
+        cmp     eax, VK_RWKV
+        je      .rwkv
+        cmp     eax, VK_PLAMO2
+        je      .plamo
+        cmp     eax, VK_PLAMO3
+        je      .plamo
         RESTORE rbx, r12
         ret
 .ugm:
         call    ugm_load
+        RESTORE rbx, r12
+        ret
+.rwkv:
+        call    rwkv_load
+        RESTORE rbx, r12
+        ret
+.plamo:
+        call    plamo_load
         RESTORE rbx, r12
         ret
 .wpm:
@@ -1741,6 +1764,687 @@ ugm_encode:
         call    plat_free
 .free_norm:
         mov     rdi, r12
+        call    plat_free
+        RESTORE rbx, rbp, r12, r13, r14, r15
+.empty:
+        ret
+
+; ---- RWKV loader, unescaper and encoder ------------------------------
+
+; Unescapes an RWKV token string (matches upstream llama_unescape_rwkv_token).
+; rdi = src, esi = src_len, rdx = dst, ecx = dst_cap -> eax = out_len
+rwkv_unescape:
+        xor     eax, eax                ; out_len
+        xor     r8d, r8d                ; escaping
+        xor     r9d, r9d                ; hex_remaining
+        xor     r10d, r10d              ; hex_acc
+        xor     r11d, r11d              ; i
+.next:
+        cmp     r11d, esi
+        jae     .done
+        push    rcx
+        movzx   ecx, byte [rdi+r11]
+        inc     r11d
+        test    r9d, r9d
+        jz      .not_hex
+        cmp     cl, 'a'
+        jb      .hex_num
+        sub     cl, 'a' - 10
+        jmp     .hex_add
+.hex_num:
+        sub     cl, '0'
+.hex_add:
+        shl     r10d, 4
+        add     r10d, ecx
+        dec     r9d
+        jnz     .pop_next
+        mov     ecx, r10d
+        xor     r10d, r10d
+        jmp     .emit
+.not_hex:
+        test    r8d, r8d
+        jz      .not_esc
+        xor     r8d, r8d
+        cmp     cl, 't'
+        jne     .e_n
+        mov     cl, 9
+        jmp     .emit
+.e_n:
+        cmp     cl, 'n'
+        jne     .e_r
+        mov     cl, 10
+        jmp     .emit
+.e_r:
+        cmp     cl, 'r'
+        jne     .e_x
+        mov     cl, 13
+        jmp     .emit
+.e_x:
+        cmp     cl, 'x'
+        jne     .emit
+        mov     r9d, 2
+        jmp     .pop_next
+.not_esc:
+        cmp     cl, '\'
+        jne     .emit
+        mov     r8d, 1
+        jmp     .pop_next
+.emit:
+        mov     r8d, r8d
+        xchg    rcx, [rsp]              ; rcx = dst_cap, [rsp] = byte
+        cmp     eax, ecx
+        jae     .skip_store
+        mov     rcx, [rsp]
+        mov     [rdx+rax], cl
+        inc     eax
+.skip_store:
+        add     rsp, 8
+        jmp     .next
+.pop_next:
+        pop     rcx
+        jmp     .next
+.done:
+        ret
+
+rwkv_load:
+        SAVE    rbx, rbp, r12, r13
+        mov     eax, [vt_n]
+        mov     esi, 1024
+.grow:
+        add     esi, esi
+        lea     ecx, [rax*4]
+        cmp     esi, ecx
+        jb      .grow
+        cmp     esi, 1 << 22
+        jbe     .cap_ok
+        mov     esi, 1 << 22
+.cap_ok:
+        lea     rdi, [pk_trie]
+        mov     edx, esi
+        shr     edx, 1
+        call    trie_init
+        mov     r12d, [vt_max_len]
+        add     r12d, 16
+        mov     edi, r12d
+        call    plat_alloc
+        mov     rbp, rax                ; temp unescape buffer
+        xor     ebx, ebx
+.tok:
+        cmp     ebx, [vt_n]
+        jae     .done
+        mov     rax, [vt_ptr]
+        mov     rdi, [rax+rbx*8]
+        mov     rax, [vt_len]
+        mov     esi, [rax+rbx*4]
+        mov     rdx, rbp
+        mov     ecx, r12d
+        call    rwkv_unescape
+        test    eax, eax
+        jz      .next
+        lea     rdi, [pk_trie]
+        mov     rsi, rbp
+        mov     edx, eax
+        mov     ecx, ebx
+        call    trie_insert
+.next:
+        inc     ebx
+        jmp     .tok
+.done:
+        mov     rdi, rbp
+        call    plat_free
+        lea     rdi, [pk_trie]
+        call    trie_finish
+        RESTORE rbx, rbp, r12, r13
+        ret
+
+; RWKV greedy longest-match encoder: rdi = text, esi = bytes
+rwkv_encode:
+        test    esi, esi
+        jz      .empty
+        SAVE    rbx, r12, r13
+        mov     r12, rdi
+        mov     r13d, esi
+        xor     ebx, ebx
+.loop:
+        cmp     ebx, r13d
+        jae     .done
+        lea     rdi, [pk_trie]
+        lea     rsi, [r12+rbx]
+        mov     edx, r13d
+        sub     edx, ebx
+        call    trie_longest
+        test    edx, edx
+        jz      .unk
+        add     ebx, edx
+        mov     edi, eax
+        call    tok_emit
+        jmp     .loop
+.unk:
+        inc     ebx
+        mov     edi, [tok_unk]
+        test    edi, edi
+        js      .loop
+        call    tok_emit
+        jmp     .loop
+.done:
+        RESTORE rbx, r12, r13
+.empty:
+        ret
+
+; ---- PLaMo-2 and PLaMo-3 loader and encoder --------------------------
+
+; edi = hex digit byte -> eax = 0..15, -1 if not hex
+plamo_hex:
+        lea     eax, [rdi-'0']
+        cmp     eax, 10
+        jb      .ret
+        lea     eax, [rdi-'A']
+        cmp     eax, 6
+        jb      .up
+        lea     eax, [rdi-'a']
+        cmp     eax, 6
+        jb      .up
+        mov     eax, -1
+        ret
+.up:
+        add     eax, 10
+.ret:
+        ret
+
+; float in [rdi] -> eax = int32(round(double(score) * 1e4)) or PLAMO_INVALID
+plamo_score_i32:
+        mov     eax, [rdi]
+        mov     ecx, eax
+        and     ecx, 0x7F800000
+        cmp     ecx, 0x7F800000         ; Inf or NaN?
+        je      .invalid
+        cvtss2sd xmm0, [rdi]
+        mulsd   xmm0, [d_plamo_scale]
+        ; round half away from zero (matches std::round)
+        pxor    xmm1, xmm1
+        comisd  xmm0, xmm1
+        jb      .neg
+        addsd   xmm0, [d_half]
+        cvttsd2si eax, xmm0
+        ret
+.neg:
+        subsd   xmm0, [d_half]
+        cvttsd2si eax, xmm0
+        ret
+.invalid:
+        mov     eax, PLAMO_INVALID
+        ret
+
+plamo_load:
+        SAVE    rbx, rbp, r12, r13, r14, r15
+        lea     rdi, [plamo_bytes]
+        mov     ecx, 256
+        mov     eax, -1
+        rep     stosd
+        mov     r13d, [vt_n]
+        mov     edi, r13d
+        shl     rdi, 2
+        call    mem_alloc
+        mov     [plamo_sc], rax
+        mov     r14, rax                ; precomputed i32 scores
+
+        ; size trie
+        mov     esi, 1024
+.grow:
+        add     esi, esi
+        lea     ecx, [r13*4]
+        cmp     esi, ecx
+        jb      .grow
+        cmp     esi, 1 << 22
+        jbe     .cap_ok
+        mov     esi, 1 << 22
+.cap_ok:
+        lea     rdi, [pk_trie]
+        mov     edx, esi
+        shr     edx, 1
+        call    trie_init
+
+        xor     ebx, ebx
+.tok:
+        cmp     ebx, r13d
+        jae     .done
+        mov     rax, [vt_type]
+        mov     ecx, [rax+rbx*4]
+        mov     rax, [vt_ptr]
+        mov     rsi, [rax+rbx*8]
+        mov     rax, [vt_len]
+        mov     edx, [rax+rbx*4]
+        cmp     ecx, TT_BYTE
+        jne     .normal
+        ; <0xXX>
+        cmp     edx, 6
+        jne     .next
+        cmp     byte [rsi], '<'
+        jne     .next
+        cmp     byte [rsi+1], '0'
+        jne     .next
+        cmp     byte [rsi+2], 'x'
+        jne     .next
+        cmp     byte [rsi+5], '>'
+        jne     .next
+        movzx   edi, byte [rsi+3]
+        call    plamo_hex
+        test    eax, eax
+        js      .next
+        mov     r12d, eax
+        shl     r12d, 4
+        movzx   edi, byte [rsi+4]
+        call    plamo_hex
+        test    eax, eax
+        js      .next
+        or      r12d, eax
+        lea     rcx, [plamo_bytes]
+        mov     [rcx+r12*4], ebx
+        jmp     .next
+.normal:
+        ; precompute score
+        xor     eax, eax
+        mov     rdi, [vt_score]
+        test    rdi, rdi
+        jz      .have_sc
+        lea     rdi, [rdi+rbx*4]
+        push    rsi
+        push    rdx
+        call    plamo_score_i32
+        pop     rdx
+        pop     rsi
+.have_sc:
+        mov     [r14+rbx*4], eax
+        test    edx, edx
+        jz      .next
+        lea     rdi, [pk_trie]
+        mov     ecx, ebx
+        call    trie_insert
+.next:
+        inc     ebx
+        jmp     .tok
+.done:
+        lea     rdi, [pk_trie]
+        call    trie_finish
+        ; verify all 256 byte tokens exist
+        lea     rdx, [plamo_bytes]
+        xor     ecx, ecx
+.chk_b:
+        cmp     ecx, 256
+        jae     .ok
+        cmp     dword [rdx+rcx*4], 0
+        jl      kv_array.bad
+        inc     ecx
+        jmp     .chk_b
+.ok:
+        RESTORE rbx, rbp, r12, r13, r14, r15
+        ret
+
+; Encodes one codepoint slice for PLaMo-2/3 via backwards DP.
+; rdi = u32* cpts, esi = count
+plamo_encode_cpts:
+        test    esi, esi
+        jz      .empty
+        SAVE    rbx, rbp, r12, r13, r14, r15
+        mov     r12, rdi                ; cpts
+        mov     r13d, esi               ; n
+        ; encode cpts to UTF-8 and record cp_off[0..n]
+        lea     rdi, [r13*4+16]
+        call    plat_alloc
+        mov     r14, rax                ; utf8 buf
+        lea     edi, [r13d+1]
+        shl     rdi, 2
+        call    plat_alloc
+        mov     r15, rax                ; cp_off[0..n]
+        mov     rdi, r14
+        xor     ecx, ecx
+.enc_cp:
+        cmp     ecx, r13d
+        jae     .enc_done
+        mov     rax, rdi
+        sub     rax, r14
+        mov     [r15+rcx*4], eax
+        mov     eax, [r12+rcx*4]
+        push    rcx
+        call    utf8_put
+        pop     rcx
+        inc     ecx
+        jmp     .enc_cp
+.enc_done:
+        mov     rax, rdi
+        sub     rax, r14
+        mov     [r15+r13*4], eax        ; total_bytes
+
+        ; DP arrays: scores[n+1] (i64), path[n+1] (i32 len, i32 tok_id = 8 bytes)
+        lea     edi, [r13d+1]
+        shl     rdi, 3
+        call    plat_alloc
+        mov     rbx, rax                ; scores (i64)
+        lea     edi, [r13d+1]
+        shl     rdi, 3
+        call    plat_alloc
+        mov     rbp, rax                ; path: [0]=len, [4]=tok_id
+        mov     rax, [d_plamo_inf]
+        xor     ecx, ecx
+.dp_init:
+        cmp     ecx, r13d
+        jae     .dp_start
+        mov     [rbx+rcx*8], rax
+        mov     qword [rbp+rcx*8], 0
+        inc     ecx
+        jmp     .dp_init
+.dp_start:
+        mov     qword [rbx+r13*8], 0
+        mov     qword [rbp+r13*8], 0
+
+        ; backwards DP: i = n-1 down to 0
+        mov     ecx, r13d
+.dp_loop:
+        dec     ecx
+        js      .decode
+        push    rcx
+        mov     r8d, [r15+rcx*4]        ; start byte offset
+        mov     r9d, [r15+r13*4]        ; total bytes
+        mov     r10d, ecx               ; next_cp index
+        xor     esi, esi                ; trie node
+        ; keep best candidate for i: best_s in r11 (init INF), best_len/best_tok on stack
+        mov     r11, [d_plamo_inf]
+        sub     rsp, 16
+        mov     dword [rsp], 0          ; best_len
+        mov     dword [rsp+4], -1       ; best_tok
+.walk:
+        cmp     r8d, r9d
+        jae     .walk_done
+        lea     rdi, [pk_trie]
+        movzx   edx, byte [r14+r8]
+        SAVE    r8, r9, r10, r11
+        call    trie_step
+        RESTORE r8, r9, r10, r11
+        test    eax, eax
+        jz      .walk_done
+        mov     esi, eax
+        inc     r8d
+        ; advance r10d while cp_off[r10d] < r8d
+.adv_cp:
+        cmp     r10d, r13d
+        jae     .adv_ok
+        cmp     [r15+r10*4], r8d
+        jae     .adv_ok
+        inc     r10d
+        jmp     .adv_cp
+.adv_ok:
+        cmp     [r15+r10*4], r8d
+        jne     .walk                   ; not on a codepoint boundary
+        mov     rax, [pk_trie+PKT.vals]
+        mov     eax, [rax+rsi*4]        ; tok_id
+        test    eax, eax
+        js      .walk
+        mov     rdx, [plamo_sc]
+        movsxd  rdx, dword [rdx+rax*4]  ; score_i32
+        cmp     rdx, PLAMO_INVALID
+        jle     .walk
+        ; s = scores[r10d] - score_i32
+        mov     rdi, [rbx+r10*8]
+        sub     rdi, rdx
+        ; tie-break: longest piece wins (matches upstream's descending table order)
+        mov     edx, r10d
+        sub     edx, [rsp+16]           ; piece_length = r10d - i
+        cmp     rdi, r11
+        jl      .take
+        jg      .walk
+        cmp     edx, [rsp]
+        jle     .walk
+.take:
+        mov     r11, rdi
+        mov     [rsp], edx
+        mov     [rsp+4], eax
+        jmp     .walk
+.walk_done:
+        ; sentinel row: piece_length = 1, tok_id = -1, score = PLAMO_UNKNOWN
+        mov     rcx, [rsp+16]           ; i
+        mov     rdi, [rbx+rcx*8+8]      ; scores[i+1]
+        sub     rdi, PLAMO_UNKNOWN      ; scores[i+1] + 10000000
+        cmp     rdi, r11
+        jge     .store_best
+        mov     r11, rdi
+        mov     dword [rsp], 1
+        mov     dword [rsp+4], -1
+.store_best:
+        mov     [rbx+rcx*8], r11
+        mov     eax, [rsp]
+        mov     [rbp+rcx*8], eax
+        mov     eax, [rsp+4]
+        mov     [rbp+rcx*8+4], eax
+        add     rsp, 16
+        pop     rcx
+        jmp     .dp_loop
+
+.decode:
+        xor     ecx, ecx                ; pos
+.dec_loop:
+        cmp     ecx, r13d
+        jae     .cleanup
+        mov     eax, [rbp+rcx*8+4]      ; tok_id
+        test    eax, eax
+        js      .dec_bytes
+        push    rcx
+        mov     edi, eax
+        call    tok_emit
+        pop     rcx
+        jmp     .dec_adv
+.dec_bytes:
+        ; emit UTF-8 byte tokens for cpts[rcx]
+        push    rcx
+        sub     rsp, 8
+        mov     rdi, rsp
+        mov     eax, [r12+rcx*4]
+        call    utf8_put
+        mov     r8, rdi
+        sub     r8, rsp                 ; byte count (1..4)
+        xor     r9d, r9d
+.emit_b:
+        cmp     r9d, r8d
+        jae     .emit_b_done
+        movzx   eax, byte [rsp+r9]
+        lea     rdx, [plamo_bytes]
+        mov     edi, [rdx+rax*4]
+        SAVE    r8, r9
+        call    tok_emit
+        RESTORE r8, r9
+        inc     r9d
+        jmp     .emit_b
+.emit_b_done:
+        add     rsp, 8
+        pop     rcx
+.dec_adv:
+        add     ecx, [rbp+rcx*8]
+        jmp     .dec_loop
+
+.cleanup:
+        mov     rdi, rbp
+        call    plat_free
+        mov     rdi, rbx
+        call    plat_free
+        mov     rdi, r15
+        call    plat_free
+        mov     rdi, r14
+        call    plat_free
+        RESTORE rbx, rbp, r12, r13, r14, r15
+.empty:
+        ret
+
+; PLaMo-2 and PLaMo-3 encoder: rdi = text, esi = bytes
+plamo_encode:
+        test    esi, esi
+        jz      .empty
+        SAVE    rbx, rbp, r12, r13, r14, r15
+        mov     r12, rdi
+        mov     r13d, esi
+        ; decode UTF-8 into u32 cpts[0..n)
+        lea     edi, [r13d+4]
+        shl     rdi, 2
+        call    plat_alloc
+        mov     rbx, rax                ; cpts
+        lea     r15, [r12+r13]
+        mov     rsi, r12
+        xor     ebp, ebp                ; n
+.dec:
+        cmp     rsi, r15
+        jae     .decoded
+        mov     rdx, r15
+        call    utf8_next
+        mov     [rbx+rbp*4], eax
+        inc     ebp
+        jmp     .dec
+.decoded:
+        cmp     dword [vt_kind], VK_PLAMO3
+        je      .plamo3
+        ; PLaMo-2: strip leading U+FEFF if present
+        mov     rdi, rbx
+        mov     esi, ebp
+        test    esi, esi
+        jz      .free_cpts
+        cmp     dword [rdi], 0xFEFF
+        jne     .p2_go
+        add     rdi, 4
+        dec     esi
+.p2_go:
+        call    plamo_encode_cpts
+        jmp     .free_cpts
+
+.plamo3:
+        ; PLaMo-3 pre-segmentation
+        lea     rdi, [rbp+4]
+        call    plat_alloc
+        mov     r12, rax                ; cut[0..n]
+        mov     rdi, rax
+        lea     ecx, [ebp+1]
+        xor     eax, eax
+        rep     stosb
+
+        ; pass 1: <|plamo:...|>, body < 64 cpts, no '|', no 0x1C..0x1F, no whitespace
+        xor     r13d, r13d              ; i
+        lea     r14, [plamo_pfx]
+.p1:
+        lea     eax, [r13d+8]
+        cmp     eax, ebp
+        ja      .p1_done
+        xor     ecx, ecx
+.p1_cmp:
+        cmp     ecx, 8
+        jae     .p1_body
+        lea     eax, [r13d+ecx]
+        mov     eax, [rbx+rax*4]
+        cmp     eax, [r14+rcx*4]
+        jne     .p1_next
+        inc     ecx
+        jmp     .p1_cmp
+.p1_body:
+        lea     r15d, [r13d+8]          ; j
+        lea     r8d, [r15d+64]          ; body limit
+.p1_scan:
+        cmp     r15d, ebp
+        jae     .p1_next
+        cmp     r15d, r8d
+        jae     .p1_close
+        mov     eax, [rbx+r15*4]
+        cmp     eax, '|'
+        je      .p1_close
+        lea     ecx, [rax-0x1C]
+        cmp     ecx, 4
+        jb      .p1_close
+        push    r8
+        mov     edi, eax
+        call    char_class
+        pop     r8
+        test    eax, UC_Z << 24
+        jnz     .p1_close
+        inc     r15d
+        jmp     .p1_scan
+.p1_close:
+        lea     eax, [r15d+1]
+        cmp     eax, ebp
+        jae     .p1_next
+        cmp     dword [rbx+r15*4], '|'
+        jne     .p1_next
+        cmp     dword [rbx+r15*4+4], '>'
+        jne     .p1_next
+        mov     byte [r12+r13], 1
+        lea     r13d, [r15d+2]
+        mov     byte [r12+r13], 1
+        jmp     .p1
+.p1_next:
+        inc     r13d
+        jmp     .p1
+.p1_done:
+        ; pass 2: runs of repeated chars (>= 4 except '\n') or spaces (>= 2)
+        xor     r13d, r13d
+.p2:
+        cmp     r13d, ebp
+        jae     .p2_done
+        mov     eax, [rbx+r13*4]        ; c
+        mov     r14d, 1                 ; run
+.p2_run:
+        lea     ecx, [r13d+r14d]
+        cmp     ecx, ebp
+        jae     .p2_chk
+        cmp     [rbx+rcx*4], eax
+        jne     .p2_chk
+        cmp     byte [r12+rcx], 0
+        jne     .p2_chk
+        inc     r14d
+        jmp     .p2_run
+.p2_chk:
+        cmp     eax, ' '
+        jne     .p2_rep
+        cmp     r14d, 2
+        jae     .p2_cut
+        jmp     .p2_adv
+.p2_rep:
+        cmp     eax, 10
+        je      .p2_adv
+        cmp     r14d, 4
+        jb      .p2_adv
+.p2_cut:
+        mov     byte [r12+r13], 1
+        lea     ecx, [r13d+r14d]
+        mov     byte [r12+rcx], 1
+.p2_adv:
+        add     r13d, r14d
+        jmp     .p2
+.p2_done:
+        ; split on cut[] and U+EE00 (U+EE00 itself is dropped)
+        xor     r14d, r14d              ; seg_start
+        xor     r15d, r15d              ; seg_end
+.seg:
+        cmp     r15d, ebp
+        ja      .seg_done
+        xor     r13d, r13d              ; is_boundary
+        cmp     r15d, ebp
+        je      .seg_cut
+        cmp     dword [rbx+r15*4], 0xEE00
+        sete    r13b
+        test    r13d, r13d
+        jnz     .seg_cut
+        cmp     byte [r12+r15], 0
+        je      .seg_next
+.seg_cut:
+        cmp     r14d, r15d
+        jae     .seg_after
+        lea     rdi, [rbx+r14*4]
+        mov     esi, r15d
+        sub     esi, r14d
+        call    plamo_encode_cpts
+.seg_after:
+        lea     r14d, [r15d+r13d]
+.seg_next:
+        inc     r15d
+        jmp     .seg
+.seg_done:
+        mov     rdi, r12
+        call    plat_free
+.free_cpts:
+        mov     rdi, rbx
         call    plat_free
         RESTORE rbx, rbp, r12, r13, r14, r15
 .empty:

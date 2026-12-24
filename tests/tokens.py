@@ -282,6 +282,94 @@ def kind_t5(args):
     return out
 
 
+def check_pieces_and_ends(args, path, work):
+    wrong = []
+    info = run(OURS, '-m', path, '--info').decode('utf-8', 'replace').splitlines()[-1]
+    ends = info.split(' ends at')[1].strip().split()[::2]
+    want = run(args.ref, path, '-', 'ends').decode().split()
+    if sorted(ends) != sorted(want):
+        wrong.append(f'tokens that end a reply: ours {ends}, llama.cpp {want}')
+    (work / 'ids.txt').write_text(' '.join(str(i) for i in range(int(info.split()[0]))))
+    ours, ref = run(OURS, '-m', path, '--detokenize', work / 'ids.txt'), run(args.ref, path, '-', 'pieces')
+    ref = re.sub(rb'\[UNK_BYTE_0x((?:[0-9a-f]{2})+)([^\[]*?)\]', lambda m: bytes.fromhex(m[1].decode()), ref)
+    if ours != ref:
+        at = next((i for i, (a, b) in enumerate(zip(ours, ref)) if a != b), min(len(ours), len(ref)))
+        wrong.append(f'text of the tokens at byte {at}: ours {ours[max(0,at-10):at+30]!r}, llama.cpp {ref[max(0,at-10):at+30]!r}')
+    return wrong
+
+
+def kind_rwkv(args):
+    """Artificial RWKV vocabulary testing escape sequences, greedy matching, unk fallback, raw bytes."""
+    work = args.work / 'kinds'
+    work.mkdir(parents=True, exist_ok=True)
+    # Include all ASCII/prefix single bytes (upstream loops forever on a partial prefix with no shorter token)
+    base_bytes = [f'\\x{b:02x}' for b in range(0x20)] + [chr(b) for b in range(0x20, 0x7f) if chr(b) != '\\'] + ['\\\\']
+    base_bytes += ['\\x80', '\\xc3', '\\xff']
+    toks = ['<unk>'] + base_bytes + ['ab', 'abc', '  ', '\\n', '\\t', '\\r', 'hello', ' world', 'he', 'll', 'o\\n', '\\xc3\\xa9', 'a\\tb']
+    # Deduplicate while preserving order
+    seen = set()
+    toks = [t for t in toks if not (t in seen or seen.add(t))]
+    ttypes = [2] + [1] * (len(toks) - 1)
+    path = work / 'rwkv.gguf'
+    write_gguf(path, {'general.architecture': 'rwkv6', 'tokenizer.ggml.model': 'rwkv',
+                      'tokenizer.ggml.tokens': toks, 'tokenizer.ggml.token_type': (5, ttypes),
+                      'tokenizer.ggml.unknown_token_id': 0}, {})
+    rng = random.Random('rwkv-kind')
+    blobs = [b'abcdef', b'hello world\n\t\r\\!\x00\x01\x80\xff', b'a\tb\tc', 'é'.encode('utf-8'),
+             b'   hello\n\n\t\\x00', b'abcd' * 100]
+    blobs += [t.encode('utf-8') for t in texts(rng, min(args.count, 300))]
+    blobs += [bytes(rng.choice(b'abcde \t\n\r\\\x00\x01\x80\xc3\xa9\xff') for _ in range(rng.randint(1, 24))) for _ in range(200)]
+    blobs = [b for b in blobs if b]
+    count, wrong = compare(args, path, work, 'rwkv', blobs)
+    wrong += check_pieces_and_ends(args, path, work)
+    path.unlink()
+    return [('rwkv', count, wrong)]
+
+
+def kind_plamo(args, model_name):
+    """Artificial PLaMo-2 / PLaMo-3 vocabulary testing DP, ties, byte fallback, BOM and pre-segmentation."""
+    work = args.work / 'kinds'
+    work.mkdir(parents=True, exist_ok=True)
+    # 0=unk, 1=bos, 2=eos, 3=pad, 4..259=<0x00>..<0xFF>
+    toks = ['<|plamo:unk|>', '<|plamo:bos|>', '<|plamo:eos|>', '<|plamo:pad|>'] + [f'<0x{b:02X}>' for b in range(256)]
+    scores = [0.0] * 4 + [0.0] * 256
+    ttypes = [2, 3, 3, 3] + [6] * 256
+    extra = [
+        ('a', -1.0), ('b', -1.0), ('ab', -2.0), ('abc', -3.0), ('bc', -1.5),  # tie: ab (-2.0) == a+b (-2.0) -> longest wins
+        ('aaaa', -0.5), ('aa', -0.8), ('  ', -0.2), ('   ', -0.1), ('\n\n\n\n', -0.1),
+        ('hello', -0.5), ('world', -0.6), ('\u2581a', -0.4), ('\ufeff', -0.3), ('\ufeffa', -0.1),
+        ('<|plamo:test|>', -0.2), ('<|plamo:|>', -0.2),
+        ('nan_tok', float('nan')), ('inf_tok', float('inf')),
+        ('caf\u00e9', -0.5), ('\u4e2d\u6587', -0.5), ('\ufffd', -1.2),
+        ('x' * 5, -0.5), ('x' * 4, -0.6),
+    ]
+    for w, s in extra:
+        toks.append(w)
+        scores.append(s)
+        ttypes.append(1)
+    path = work / f'{model_name}.gguf'
+    write_gguf(path, {'general.architecture': model_name, 'tokenizer.ggml.model': model_name,
+                      'tokenizer.ggml.tokens': toks, 'tokenizer.ggml.scores': (6, scores),
+                      'tokenizer.ggml.token_type': (5, ttypes),
+                      'tokenizer.ggml.bos_token_id': 1, 'tokenizer.ggml.eos_token_id': 2,
+                      'tokenizer.ggml.unknown_token_id': 0, 'tokenizer.ggml.padding_token_id': 3}, {})
+    rng = random.Random(model_name)
+    samples = [
+        '\ufeffabc', '\ufeffhello', 'abcd', 'aaaa', 'aaaaa', 'aaa', '  a   b    c',
+        '\n\n\n\n\n', '<|plamo:|>a', '<|plamo:test|>b', '<|plamo:' + 'x' * 63 + '|>c',
+        '<|plamo:' + 'x' * 64 + '|>c', '<|plamo:a b|>c', '<|plamo:a\x1cb|>c', '<|plamo:a|b|>c',
+        'aa\uee00aa', 'ab\uee00cd', '\u2581a', 'nan_tok inf_tok', 'caf\u00e9 \u4e2d\u6587',
+        'x' * 12, 'a' * 100, ' ' * 50,
+    ]
+    blobs = [t.encode('utf-8') for t in texts(rng, min(args.count, 350)) + samples]
+    blobs += [bytes(rng.choice(b'abc \n\x00\x1c\x80\xbf\xc3\xa9\xef\xbb\xbf') for _ in range(rng.randint(1, 20))) for _ in range(150)]
+    blobs = [b for b in blobs if b]
+    count, wrong = compare(args, path, work, model_name, blobs)
+    wrong += check_pieces_and_ends(args, path, work)
+    path.unlink()
+    return [(model_name, count, wrong)]
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('--tools', type=Path, required=True)
@@ -305,7 +393,9 @@ def main():
         source = (HERE.parent / 'src' / 'split.asm').read_text(encoding='utf-8')
         names = [n for part in re.findall(r'^ +NAMES +((?:.*\\\n)*.*)', source, re.M) for n in re.findall(r'"([^"]+)"', part)]
         names = [n for n in names if n not in ('gemma4', 'granite-embed-multi-311m', 'sarvam-moe', 'domyn-small')]     # not in bytes
-    kind_fns = {'bert': kind_bert, 't5': kind_t5}
+    kind_fns = {'bert': kind_bert, 't5': kind_t5, 'rwkv': kind_rwkv,
+                'plamo2': lambda a: kind_plamo(a, 'plamo2'),
+                'plamo3': lambda a: kind_plamo(a, 'plamo3')}
     kind_names = args.kinds or []
     bad = 0
     results = []
