@@ -2,6 +2,8 @@
  * same thing in plain C.  The numbers in the packed weights are random.
  *   nasm -f win64 -O2 -I src/ tests/kernel_speed.asm -o kernels.obj
  *   gcc -O2 tests/kernel_check.c kernels.obj -o kernel_check.exe -Wl,--image-base=0x10000000,--disable-dynamicbase
+ * "kernel_check.exe speed" measures how long 32 weights take when a row meets one column: unpacked first,
+ * and as it lies in the file.
  */
 #include <math.h>
 #include <stdint.h>
@@ -9,7 +11,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <malloc.h>
-#include <xmmintrin.h>
+#include <time.h>
+#include <x86intrin.h>
 #define K __attribute__((sysv_abi))
 typedef uint8_t u8; typedef uint32_t u32;
 extern uint64_t arg_r10, arg_r11;
@@ -19,7 +22,8 @@ typedef K __m128 tile_fn(void *, void *, u32, void *, void *, void *);
 typedef K void panel_fn(void *, void *, void *, u32, u32, u32);
 typedef K void ptile_fn(void *, void *, u32, void *, void *, void *);
 typedef K __m128 dot_fn(void *, void *, u32, void *);
-dot_fn dot_q4k, dot_q4_0, dot_q4_1, dot_q5_0, dot_q5_1, dot_q8_0, dot_q1_0, dot_q2_0, dot_tq2_0, dot_ptq1_0, dot_pq2_0;
+dot_fn dot_q2k, dot_q3k, dot_q4k, dot_q5k, dot_q6k, dot_q4_0, dot_q4_1, dot_q5_0, dot_q5_1, dot_q8_0, dot_q1_0, dot_q2_0, dot_tq2_0, dot_ptq1_0, dot_pq2_0,
+       dot_iq4_nl, dot_iq4_xs, dot_mxfp4, dot_iq2_xxs, dot_iq3_xxs, dot_iq3_s, dot_iq2_s, dot_iq2_xs, dot_iq1_s, dot_iq1_m, dot_tq1_0;
 unpack_fn unpack_q2k, unpack_q3k, unpack_q4k, unpack_q5k, unpack_q6k, unpack_q4_0, unpack_q4_1, unpack_q5_0, unpack_q5_1,
           unpack_q8_0, unpack_f32, unpack_f16, unpack_bf16, unpack_iq4_nl, unpack_iq4_xs, unpack_mxfp4, unpack_nvfp4,
           unpack_q1_0, unpack_q2_0, unpack_tq1_0, unpack_tq2_0, unpack_iq2_xxs, unpack_iq2_xs, unpack_iq2_s, unpack_iq3_xxs,
@@ -159,17 +163,17 @@ static struct { const char *name; char class; int bytes, weights, h1, h2, neg; d
     {"Q8_0", 'B', 34, 32, 0, -1, 1, q8_0, unpack_q8_0, .dot = dot_q8_0},
     {"Q4_1", 'O', 20,  32,  0,  2,  1, q4_1, unpack_q4_1, 0, panel_b8, ptile4b_4, ptile4b_1, dot_q4_1},
     {"Q5_1", 'O', 24,  32,  0,  2, 1, q5_1, unpack_q5_1, 0, panel_b16, ptile5b_4, ptile5b_1, dot_q5_1},
-    {"Q2_K", 'K', 84,  256, 80, 82, 0, q2k,  unpack_q2k, 16, panel_16, ptile2_4, ptile2_1}, {"Q3_K", 'K', 110, 256, 108, -1, 1, q3k, unpack_q3k, 16, panel_16, ptile2_4, ptile2_1},
-    {"Q4_K", 'K', 144, 256, 0,  2,  0, q4k,  unpack_q4k, 32, panel_32, ptile4_4, ptile4_1, dot_q4k}, {"Q5_K", 'K', 176, 256, 0,   2, 0, q5k, unpack_q5k, 32, panel_32, ptile5_4, ptile5_1},
-    {"Q6_K", 'K', 210, 256, 208, -1, 1, q6k, unpack_q6k, 16, panel_16, ptile6_4, ptile6_1},
-    {"IQ4_NL", 'B', 18, 32, 0, -1, 1, iq4_nl, unpack_iq4_nl}, {"IQ4_XS", 'B', 136, 256, 0, -1, 1, iq4_xs, unpack_iq4_xs},
-    {"MXFP4", 'B', 17, 32, -1, -1, 0, mxfp4, unpack_mxfp4, 0, panel_b16, ptile5b_4, ptile5b_1}, {"NVFP4", 'F', 36, 64, -1, -1, 0, nvfp4, unpack_nvfp4},
+    {"Q2_K", 'K', 84,  256, 80, 82, 0, q2k,  unpack_q2k, 16, panel_16, ptile2_4, ptile2_1, dot_q2k}, {"Q3_K", 'K', 110, 256, 108, -1, 1, q3k, unpack_q3k, 16, panel_16, ptile2_4, ptile2_1, dot_q3k},
+    {"Q4_K", 'K', 144, 256, 0,  2,  0, q4k,  unpack_q4k, 32, panel_32, ptile4_4, ptile4_1, dot_q4k}, {"Q5_K", 'K', 176, 256, 0,   2, 0, q5k, unpack_q5k, 32, panel_32, ptile5_4, ptile5_1, dot_q5k},
+    {"Q6_K", 'K', 210, 256, 208, -1, 1, q6k, unpack_q6k, 16, panel_16, ptile6_4, ptile6_1, dot_q6k},
+    {"IQ4_NL", 'B', 18, 32, 0, -1, 1, iq4_nl, unpack_iq4_nl, .dot = dot_iq4_nl}, {"IQ4_XS", 'B', 136, 256, 0, -1, 1, iq4_xs, unpack_iq4_xs, .dot = dot_iq4_xs},
+    {"MXFP4", 'B', 17, 32, -1, -1, 0, mxfp4, unpack_mxfp4, 0, panel_b16, ptile5b_4, ptile5b_1, .dot = dot_mxfp4}, {"NVFP4", 'F', 36, 64, -1, -1, 0, nvfp4, unpack_nvfp4},
     {"Q1_0", 'B', 18, 128, 0, -1, 1, q1_0, unpack_q1_0, 0, panel_b8, ptile4b_4, ptile4b_1, dot_q1_0}, {"Q2_0", 'B', 18, 64, 0, -1, 1, q2_0, unpack_q2_0, 0, panel_b8, ptile4b_4, ptile4b_1, dot_q2_0},
-    {"TQ1_0", 'B', 54, 256, 52, -1, 1, tq1_0, unpack_tq1_0, 0, panel_b8, ptile4b_4, ptile4b_1}, {"TQ2_0", 'B', 66, 256, 64, -1, 1, tq2_0, unpack_tq2_0, 0, panel_b8, ptile4b_4, ptile4b_1, dot_tq2_0},
-    {"IQ2_XXS", 'B', 66, 256, 0, -1, 1, iq2_xxs, unpack_iq2_xxs, 0, panel_b64, ptile7b_4, ptile7b_1}, {"IQ2_XS", 'K', 74, 256, 0, -1, 1, iq2_xs, unpack_iq2_xs, 16, panel_16, ptile7_4, ptile7_1},
-    {"IQ2_S", 'K', 82, 256, 0, -1, 1, iq2_s, unpack_iq2_s, 16, panel_16, ptile7_4, ptile7_1}, {"IQ3_XXS", 'B', 98, 256, 0, -1, 1, iq3_xxs, unpack_iq3_xxs, 0, panel_b64, ptile7b_4, ptile7b_1},
-    {"IQ3_S", 'B', 110, 256, 0, -1, 1, iq3_s, unpack_iq3_s, 0, panel_b16, ptile5b_4, ptile5b_1}, {"IQ1_S", 'K', 50, 256, 0, -1, 1, iq1_s, unpack_iq1_s, 16, panel_16, ptile2_4, ptile2_1},
-    {"IQ1_M", 'K', 56, 256, -1, -1, 1, iq1_m, unpack_iq1_m, 16, panel_16, ptile2_4, ptile2_1},
+    {"TQ1_0", 'B', 54, 256, 52, -1, 1, tq1_0, unpack_tq1_0, 0, panel_b8, ptile4b_4, ptile4b_1, .dot = dot_tq1_0}, {"TQ2_0", 'B', 66, 256, 64, -1, 1, tq2_0, unpack_tq2_0, 0, panel_b8, ptile4b_4, ptile4b_1, dot_tq2_0},
+    {"IQ2_XXS", 'B', 66, 256, 0, -1, 1, iq2_xxs, unpack_iq2_xxs, 0, panel_b64, ptile7b_4, ptile7b_1, .dot = dot_iq2_xxs}, {"IQ2_XS", 'K', 74, 256, 0, -1, 1, iq2_xs, unpack_iq2_xs, 16, panel_16, ptile7_4, ptile7_1, .dot = dot_iq2_xs},
+    {"IQ2_S", 'K', 82, 256, 0, -1, 1, iq2_s, unpack_iq2_s, 16, panel_16, ptile7_4, ptile7_1, .dot = dot_iq2_s}, {"IQ3_XXS", 'B', 98, 256, 0, -1, 1, iq3_xxs, unpack_iq3_xxs, 0, panel_b64, ptile7b_4, ptile7b_1, .dot = dot_iq3_xxs},
+    {"IQ3_S", 'B', 110, 256, 0, -1, 1, iq3_s, unpack_iq3_s, 0, panel_b16, ptile5b_4, ptile5b_1, .dot = dot_iq3_s}, {"IQ1_S", 'K', 50, 256, 0, -1, 1, iq1_s, unpack_iq1_s, 16, panel_16, ptile2_4, ptile2_1, .dot = dot_iq1_s},
+    {"IQ1_M", 'K', 56, 256, -1, -1, 1, iq1_m, unpack_iq1_m, 16, panel_16, ptile2_4, ptile2_1, .dot = dot_iq1_m},
     {"PTQ1_0", 'B', 28, 128, 26, -1, 1, ptq1_0, unpack_ptq1_0, 0, panel_b8, ptile4b_4, ptile4b_1, dot_ptq1_0}, {"PQ2_0", 'B', 34, 128, 0, -1, 1, q2_0, unpack_pq2_0, 0, panel_b8, ptile4b_4, ptile4b_1, dot_pq2_0},
     {"F8_E4M3", 'F', 16, 16, -1, -1, 0, f8_e4m3, unpack_f8_e4m3},
 };
@@ -215,8 +219,59 @@ static void check_transform(int avx) {
     printf("%s transform of Walsh and Hadamard, largest error %.1e\n", avx ? "AVX2 " : "SSSE3", most);
 }
 
-int main(void) {
+static void random_blocks(int t, u8 *p, int blocks, int round) {
+    char k = types[t].class; int per = types[t].weights;
+    for (int i = 0; i < blocks * types[t].bytes; i++) p[i] = rnd() >> 11;
+    for (int u = 0; u < blocks; u++) {
+        u8 *b = p + u * types[t].bytes;
+        if (types[t].h1 >= 0) put_half(b + types[t].h1, types[t].neg);
+        if (types[t].h2 >= 0) put_half(b + types[t].h2, types[t].neg);
+        if (types[t].decode == mxfp4) b[0] = round % 9 ? 110 + b[0] % 16 : b[0] % 3;
+        if (types[t].decode == iq1_m) { u8 h[2]; put_half(h, 1); for (int j = 0; j < 4; j++) b[49 + 2 * j] = (b[49 + 2 * j] & 15) | (read16(h) >> 4 * j & 15) << 4; }
+        for (int i = 0; k == 'F' && per == 16 && i < 16; i++) {
+            float f = ((int)(rnd() % 20001) - 10000) / 100000.0f;
+            if (types[t].decode == f8_e4m3) continue;      /* every number is one */
+            if (types[t].bytes == 64) memcpy(b + 4 * i, &f, 4);
+            else if (types[t].decode == bf16) memcpy(b + 2 * i, (u8 *)&f + 2, 2);
+            else put_half(b + 2 * i, 1);
+        }
+    }
+}
+
+/* Clock cycles for 32 weights: many short runs, each between two measurements of the clock (a chain of
+ * additions takes one cycle each); of them the one that 1 of 100 beats. */
+static uint64_t clock_ticks(void) {
+    uint64_t n = 1500, x = 0, from = __rdtsc();
+    __asm__ volatile("1: add $1,%0\n add $1,%0\n add $1,%0\n add $1,%0\n add $1,%0\n add $1,%0\n add $1,%0\n add $1,%0\n dec %1\n jnz 1b" : "+r"(x), "+r"(n));
+    return __rdtsc() - from;
+}
+static int by_size(const void *a, const void *b) { double p = *(double *)a, q = *(double *)b; return (p > q) - (p < q); }
+#define TICKS(result, call) do { \
+    static double c[400]; \
+    for (int r = 0; r < 400; r++) { \
+        uint64_t before = clock_ticks(), from = __rdtsc(); \
+        for (int i = 0; i < 40; i++) { call; } \
+        from = __rdtsc() - from; uint64_t after = clock_ticks(); \
+        c[r] = (double)from * 12000 / (before < after ? before : after) / 40 / (N / 32); } \
+    qsort(c, 400, sizeof *c, by_size); result = c[4]; } while (0)
+static void speed(int avx) {
+    printf("%s, clock cycles for 32 weights\n%-8s %8s %8s\n", avx ? "AVX2" : "SSSE3", "", "unpacked", "whole");
+    for (int t = 0; t < (int)(sizeof types / sizeof *types); t++) {
+        char k = types[t].class; int units = N / (k == 'K' ? 256 : k == 'F' ? 16 : 32), blocks = N / types[t].weights; double a, b = 0;
+        random_blocks(t, packed[0], blocks, 1);
+        for (int i = 0; i < N; i++) x[0][i] = ((int)(rnd() % 20001) - 10000) / 3000.0f;
+        if (k == 'K') quant_k(x[0], qk[0], 0, N); else quant_b(x[0], qb[0], qb[0] + N, N);
+        u8 *col = k == 'F' ? (u8 *)x[0] : k == 'K' ? qk[0] : qb[0]; arg_r11 = N;
+        tile_fn *one = k == 'K' ? tile_k1 : k == 'B' ? tile_b1 : k == 'O' ? tile_o1 : tile_f1;
+        TICKS(a, types[t].unpack(packed[0], w[0], rec[0], blocks); one(w[0], rec[0], units, col, 0, 0));
+        if (types[t].dot) TICKS(b, types[t].dot(packed[0], 0, units, col));
+        printf("%-8s %8.1f %8.1f\n", types[t].name, a, b);
+    }
+}
+
+int main(int count, char **args) {
     for (int avx = 1; avx >= 0; avx--) {
+        if (count > 1 && !strcmp(args[1], "speed")) { use_kernels(avx); speed(avx); continue; }
         use_kernels(avx);
         check_transform(avx);
         for (int t = 0; t < (int)(sizeof types / sizeof *types); t++) {
@@ -243,21 +298,7 @@ int main(void) {
                 int shift = rnd() & 1;                                  /* the file does not align rows */
                 for (int r = 0; r < ROWS; r++) {
                     u8 *p = packed[r] + shift;
-                    for (int i = 0; i < blocks * types[t].bytes; i++) p[i] = rnd() >> 11;
-                    for (int u = 0; u < blocks; u++) {
-                        u8 *b = p + u * types[t].bytes;
-                        if (types[t].h1 >= 0) put_half(b + types[t].h1, types[t].neg);
-                        if (types[t].h2 >= 0) put_half(b + types[t].h2, types[t].neg);
-                        if (types[t].decode == mxfp4) b[0] = round % 9 ? 110 + b[0] % 16 : b[0] % 3;
-                        if (types[t].decode == iq1_m) { u8 h[2]; put_half(h, 1); for (int j = 0; j < 4; j++) b[49 + 2 * j] = (b[49 + 2 * j] & 15) | (read16(h) >> 4 * j & 15) << 4; }
-                        for (int i = 0; k == 'F' && per == 16 && i < 16; i++) {
-                            float f = ((int)(rnd() % 20001) - 10000) / 100000.0f;
-                            if (types[t].decode == f8_e4m3) continue;      /* every number is one */
-                            if (types[t].bytes == 64) memcpy(b + 4 * i, &f, 4);
-                            else if (types[t].decode == bf16) memcpy(b + 2 * i, (u8 *)&f + 2, 2);
-                            else put_half(b + 2 * i, 1);
-                        }
-                    }
+                    random_blocks(t, p, blocks, round);
                     for (int c = 0; c < COLS; c++) true_sum[r][c] = 0, size[r][c] = 1e-30;
                     for (int i = 0; i < n; i++) {
                         double v = types[t].decode(p + i / per * types[t].bytes, i % per);
@@ -297,6 +338,6 @@ int main(void) {
             printf("%s %-7s largest error %.1e\n", avx ? "AVX2 " : "SSSE3", types[t].name, worst);
         }
     }
-    printf(bad ? "%d WRONG\n" : "all good\n", bad);
+    if (count == 1) printf(bad ? "%d WRONG\n" : "all good\n", bad);
     return !!bad;
 }

@@ -1372,6 +1372,13 @@ class Translator:
                 e(E.ins_lane_v(d, 0, XMM[s.reg], 0, LOG2[size]))
             return True
 
+        if name == "movhps" and d is not None:
+            if len(ops) == 3 and XMM[ops[1].reg] != d:
+                raise SystemExit(f"{m} at {ins.address:#x}")
+            self.move(V0, self.ref(ins, ops[-1].mem, 8), 8, vector=True)
+            e(E.ins_lane_v(d, 1, V0, 0, 3))
+            return True
+
         if name in PACKED or name in SPECIAL:
             data = self.constant(ins, ops[-1])
             a = XMM[ops[-2].reg]
@@ -1612,7 +1619,7 @@ for _names, _make in (("andps andpd pand", E.and_v), ("orps orpd por", E.orr_v),
 for _name, _make, _log in (
         ("paddb", E.add_v, 0), ("paddw", E.add_v, 1), ("paddd", E.add_v, 2), ("psubb", E.sub_v, 0), ("psubw", E.sub_v, 1), ("psubd", E.sub_v, 2),
         ("pcmpeqb", E.cmeq_v, 0), ("pcmpeqd", E.cmeq_v, 2), ("pcmpgtd", E.cmgt_v, 2), ("pmaxub", E.umax_v, 0),
-        ("psubusb", E.uqsub_v, 0), ("pavgb", E.urhadd_v, 0), ("phaddw", E.addp_v, 1),
+        ("psubusb", E.uqsub_v, 0), ("pavgb", E.urhadd_v, 0), ("phaddw", E.addp_v, 1), ("pmullw", E.mul_v, 1),
         ("punpcklbw", E.zip1_v, 0), ("punpcklwd", E.zip1_v, 1), ("punpckldq", E.zip1_v, 2), ("punpcklqdq", E.zip1_v, 3),
         ("punpckhbw", E.zip2_v, 0), ("punpckhwd", E.zip2_v, 1), ("punpckhdq", E.zip2_v, 2), ("punpckhqdq", E.zip2_v, 3),
         ("unpcklps", E.zip1_v, 2), ("unpckhps", E.zip2_v, 2)):
@@ -1652,10 +1659,10 @@ def _psadbw(t, d, a, b, data):
     t.emit(E.uabd_v(V1, a, b, 0), E.uaddlp_v(V1, V1, 0), E.uaddlp_v(V1, V1, 1), E.uaddlp_v(d, V1, 2))
 
 
-def _pack(log):
+def _pack(log, narrow=E.sqxtn_v):
     def make(t, d, a, b, data):
         to = d if d != b else V1
-        t.emit(E.sqxtn_v(to, a, log), E.sqxtn_v(to, b, log, 1))
+        t.emit(narrow(to, a, log), narrow(to, b, log, 1))
         if to != d:
             t.emit(E.mov_v(d, to))
     return make
@@ -1671,7 +1678,7 @@ def _half(to, frm):
 
 SPECIAL = {
     "pmaddwd": _pmaddwd, "pmaddubsw": _pmaddubsw, "pshufb": _pshufb, "psignb": _psignb, "psadbw": _psadbw,
-    "packssdw": _pack(1), "packsswb": _pack(0), "movhlps": _half(0, 1), "movlhps": _half(1, 0),
+    "packssdw": _pack(1), "packsswb": _pack(0), "packuswb": _pack(0, E.sqxtun_v), "movhlps": _half(0, 1), "movlhps": _half(1, 0),
 }
 
 

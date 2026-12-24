@@ -236,14 +236,15 @@ KN(dot_tq2_0):                                  ; two bits for each of 256, arra
         FEW_END 8, 66, 64
 
 ; ---- blocks of 256 ---------------------------------------------------
-; Q4_K: value = d * scale * w - dmin * offset, with one 6-bit scale and offset for
-; every 32 weights, see K_SCALES in kmacros.inc.
+; The scales are whole numbers, and so is the sum over a block: only at its end it
+; becomes a float, times d and the scale of the activations.
 
-KN(dot_q4k):
-        LDA     v7, [c_0f]
-        ZERO    v12, v13
-        lea     rsi, [c_scale32]
-.block:
+%ifndef DOT_K
+%define DOT_K
+
+; Eight scales of 6 bits at [rdi+4] as words in v6, and the sum of the activations times
+; the eight offsets that follow them as floats in xmm5: Q4_K and Q5_K, see K_SCALES
+%macro SCALES32 0
         mov     eax, [rdi+4]                    ; the eight scales in rax, the eight offsets in r8
         mov     r8d, [rdi+8]
         mov     r9d, [rdi+12]
@@ -282,29 +283,10 @@ KN(dot_q4k):
         pmaddwd xmm5, [rcx+XB_SUMS32]
         cvtdq2ps xmm5, xmm5
   %endif
-        ZERO    v4
-  %assign i 0
-  %rep 4                                        ; 64 weights: 32 low nibbles, then 32 high ones
-    %assign j 0
-    %rep 32/VSZ
-        LDU     v0, [rdi + 16 + i*32 + j*VSZ]
-        SHIFT   psrlw, v1, v0, 4
-        PAND    v0, v0, v7
-        PAND    v1, v1, v7
-        PMADDUBSW v0, v0, [rcx + i*64 + j*VSZ]
-        PMADDUBSW v1, v1, [rcx + i*64 + 32 + j*VSZ]
-      %if j == 0
-        PSHUFB  v2, v6, [rsi + i*64]
-        PSHUFB  v3, v6, [rsi + i*64 + 32]
-      %endif
-        PMADDWD v0, v0, v2
-        PMADDWD v1, v1, v3
-        PADDD   v4, v4, v0
-        PADDD   v4, v4, v1
-      %assign j j+1
-    %endrep
-    %assign i i+1
-  %endrep
+%endmacro
+
+; The end of such a block of %1 bytes: v12 += v4 * d, xmm13 -= xmm5 * dmin
+%macro K_BLOCK32 1
         OP2     cvtdq2ps, v4, v4
   %if AVX
         vmovd   xmm0, [rdi]                     ; d and dmin, times the scale of the activations
@@ -329,10 +311,292 @@ KN(dot_q4k):
         addps   xmm12, xmm4
         subps   xmm13, xmm5
   %endif
-        add     rdi, 144
+        add     rdi, %1
         add     rcx, XB_SIZE
         dec     edx
         jnz     .block
+        ADDPS   v12, v12, v13
+        HSUM    12, 13
+        LDA     xmm0, xmm12
+        VRET
+%endmacro
+
+; v0 and v1: 32 weights each, the part %2 of the numbers %1 and %1+1.  v4 += scale * w * x
+%macro K_PAIR32 2
+        PMADDUBSW v0, v0, [rcx + (%1)*32 + (%2)*VSZ]
+        PMADDUBSW v1, v1, [rcx + (%1)*32 + 32 + (%2)*VSZ]
+  %if %2 == 0
+        PSHUFB  v2, v6, [rsi + (%1)*32]
+        PSHUFB  v3, v6, [rsi + (%1)*32 + 32]
+  %endif
+        PMADDWD v0, v0, v2
+        PMADDWD v1, v1, v3
+        PADDD   v4, v4, v0
+        PADDD   v4, v4, v1
+%endmacro
+
+; Sixteen scales in the bytes of xmm%1, one for 16 weights: as words in v6 and v7, eight in every
+; 128 bits.  v9 = the sum of the scales times the activations (%2 = 0: not wanted)
+%macro SCALES16 2
+  %if AVX
+        vpmovsxbw ymm7, xmm%1
+  %else
+        movdqa  xmm7, xmm%1
+        punpcklbw xmm6, xmm%1
+        punpckhbw xmm7, xmm7
+        psraw   xmm6, 8
+        psraw   xmm7, 8
+  %endif
+        SCALE_WORDS %2
+%endmacro
+%macro SCALE_WORDS 1                            ; the same with words in ymm7 (SSSE3: xmm6 and xmm7)
+  %if AVX
+    %if %1
+        vpmaddwd ymm9, ymm7, [rcx+XB_SUMS]
+    %endif
+        vpermq  ymm6, ymm7, 0x44
+        vpermq  ymm7, ymm7, 0xEE
+  %else
+    %if %1
+        movdqa  xmm9, [rcx+XB_SUMS]
+        movdqa  xmm2, [rcx+XB_SUMS+16]
+        pmaddwd xmm9, xmm6
+        pmaddwd xmm2, xmm7
+        paddd   xmm9, xmm2
+    %endif
+  %endif
+%endmacro
+
+; v4 += scale * v%3, which are the products of the weights %1*32 + %2*VSZ and so on.  v%4 is changed
+%macro K_TIMES16 4
+  %if AVX
+    %assign HALF_NUMBER 2*(%1)
+  %else
+    %assign HALF_NUMBER 2*(%1) + (%2)
+  %endif
+  %assign FROM 6 + HALF_NUMBER/8
+        PSHUFB  v%4, v %+ FROM, [KN(sc_shuf) + (HALF_NUMBER & 7)*16]
+        PMADDWD v%3, v%3, v%4
+        PADDD   v4, v4, v%3
+%endmacro
+%macro K_ROW16 3                                ; the weights in v%3 are number %1*32 + %2*VSZ
+        PMADDUBSW v%3, v%3, [rcx + (%1)*32 + (%2)*VSZ]
+        K_TIMES16 %1, %2, %3, 1
+%endmacro
+
+; The end of a block of %1 bytes with d at %2: v12 += d * (v4 - v9 * 2^%3)
+%macro K_BLOCK16 3
+  %if %3
+        SHIFT   pslld, v9, v9, %3
+        OP3     psubd, 0, v4, v4, v9
+  %endif
+        HALF    0, [rdi + %2]
+        MULSS   xmm0, xmm0, [rcx+XB_D]
+        BC4R    0, 0
+        OP2     cvtdq2ps, v4, v4
+        FMA3    v12, v4, v0, v1
+        add     rdi, %1
+        add     rcx, XB_SIZE
+        dec     edx
+        jnz     .block
+%endmacro
+%endif ; DOT_K
+
+KN(dot_q4k):                                    ; value = d * scale * w - dmin * offset
+        LDA     v7, [c_0f]
+        ZERO    v12, v13
+        lea     rsi, [c_scale32]
+.block:
+        SCALES32
+        ZERO    v4
+  %assign i 0
+  %rep 4                                        ; 64 weights: 32 low nibbles, then 32 high ones
+    %assign j 0
+    %rep 32/VSZ
+        LDU     v0, [rdi + 16 + i*32 + j*VSZ]
+        SHIFT   psrlw, v1, v0, 4
+        PAND    v0, v0, v7
+        PAND    v1, v1, v7
+        K_PAIR32 2*i, j
+      %assign j j+1
+    %endrep
+    %assign i i+1
+  %endrep
+        K_BLOCK32 144
+
+KN(dot_q5k):                                    ; the same with a fifth bit
+        LDA     v7, [c_0f]
+        LDA     v8, [c_10]
+        ZERO    v12, v13
+        lea     rsi, [c_scale32]
+.block:
+        SCALES32
+        ZERO    v4
+        LDU     v10, [rdi+16]
+  %if AVX == 0
+        movdqu  xmm11, [rdi+32]
+  %endif
+  %assign i 0
+  %rep 4
+    %assign j 0
+    %rep 32/VSZ
+        LDU     v0, [rdi + 48 + i*32 + j*VSZ]
+        SHIFT   psrlw, v1, v0, 4
+        PAND    v0, v0, v7
+        PAND    v1, v1, v7
+      %assign n 10 + j
+      %if i < 2                                 ; bit 2i of these bytes to bit 4, and bit 2i+1
+        SHIFT   psllw, v9, v %+ n, 4 - 2*i
+        PAND    v9, v9, v8
+        POR     v0, v0, v9
+        SHIFT   psllw, v9, v %+ n, 3 - 2*i
+      %elif i == 2
+        PAND    v9, v8, v %+ n
+        POR     v0, v0, v9
+        SHIFT   psrlw, v9, v %+ n, 1
+      %else
+        SHIFT   psrlw, v9, v %+ n, 2
+        PAND    v9, v9, v8
+        POR     v0, v0, v9
+        SHIFT   psrlw, v9, v %+ n, 3
+      %endif
+        PAND    v9, v9, v8
+        POR     v1, v1, v9
+        K_PAIR32 2*i, j
+      %assign j j+1
+    %endrep
+    %assign i i+1
+  %endrep
+        K_BLOCK32 176
+
+KN(dot_q6k):                                    ; value = d * scale * (w - 32)
+        LDA     v10, [c_0f]
+        LDA     v11, [c_30]
+        ZERO    v12
+.block:
+        LDU     xmm0, [rdi+192]
+        SCALES16 0, 1
+        ZERO    v4
+  %assign i 0
+  %rep 2                                        ; 128 weights: 64 bytes of low nibbles, 32 of upper bits
+    %assign j 0
+    %rep 32/VSZ
+        LDU     v5, [rdi + 128 + i*32 + j*VSZ]
+        LDU     v2, [rdi + i*64 + j*VSZ]
+        LDU     v3, [rdi + i*64 + 32 + j*VSZ]
+        SHIFT   psllw, v1, v5, 4
+        PAND    v0, v2, v10
+        PAND    v1, v1, v11
+        POR     v0, v0, v1
+        K_ROW16 4*i, j, 0
+        SHIFT   psllw, v1, v5, 2
+        PAND    v0, v3, v10
+        PAND    v1, v1, v11
+        POR     v0, v0, v1
+        K_ROW16 4*i + 1, j, 0
+        SHIFT   psrlw, v2, v2, 4
+        PAND    v1, v5, v11
+        PAND    v2, v2, v10
+        POR     v2, v2, v1
+        K_ROW16 4*i + 2, j, 2
+        SHIFT   psrlw, v3, v3, 4
+        SHIFT   psrlw, v1, v5, 2
+        PAND    v3, v3, v10
+        PAND    v1, v1, v11
+        POR     v3, v3, v1
+        K_ROW16 4*i + 3, j, 3
+      %assign j j+1
+    %endrep
+    %assign i i+1
+  %endrep
+        K_BLOCK16 210, 208, 5
+        HSUM    12, 13
+        LDA     xmm0, xmm12
+        VRET
+
+KN(dot_q3k):                                    ; value = d * scale * (w - 4)
+        LDA     v10, [c_03]
+        LDA     v11, [c_04]
+        ZERO    v12
+.block:
+        Q3_SCALES
+        SCALES16 0, 1
+        ZERO    v4
+  %assign i 0
+  %rep 2                                        ; 128 weights: 32 bytes of bit pairs, and a bit in each
+    %assign j 0                                 ;   of the first 32 bytes
+    %rep 32/VSZ
+        LDU     v5, [rdi + 32 + i*32 + j*VSZ]
+        LDU     v3, [rdi + j*VSZ]
+      %assign n 0
+      %rep 4
+        %if n
+        SHIFT   psrlw, v0, v5, 2*n
+        PAND    v0, v0, v10
+        %else
+        PAND    v0, v5, v10
+        %endif
+        %assign b 4*i + n                       ; bit b goes to bit 2
+        %if b < 2
+        SHIFT   psllw, v1, v3, 2 - b
+        PAND    v1, v1, v11
+        %elif b == 2
+        PAND    v1, v3, v11
+        %else
+        SHIFT   psrlw, v1, v3, b - 2
+        PAND    v1, v1, v11
+        %endif
+        POR     v0, v0, v1
+        K_ROW16 b, j, 0
+        %assign n n+1
+      %endrep
+      %assign j j+1
+    %endrep
+    %assign i i+1
+  %endrep
+        K_BLOCK16 110, 108, 2
+        HSUM    12, 13
+        LDA     xmm0, xmm12
+        VRET
+
+KN(dot_q2k):                                    ; value = d * scale * w - dmin * offset
+        LDA     v10, [c_03]
+        LDA     xmm11, [c_0f]
+        ZERO    v12, v13
+.block:
+        LDU     xmm3, [rdi]
+        SHIFT   psrlw, xmm0, xmm3, 4
+        PAND    xmm3, xmm3, xmm11
+        PAND    xmm0, xmm0, xmm11
+        SCALES16 0, 1                           ; only for the offsets
+        OP2     cvtdq2ps, v9, v9
+        HALF    0, [rdi+82]
+        MULSS   xmm0, xmm0, [rcx+XB_D]
+        BC4R    0, 0
+        FNMA3   v13, v9, v0, v1
+        SCALES16 3, 0
+        ZERO    v4
+  %assign i 0
+  %rep 2
+    %assign j 0
+    %rep 32/VSZ
+        LDU     v5, [rdi + 16 + i*32 + j*VSZ]
+      %assign n 0
+      %rep 4
+        %if n
+        SHIFT   psrlw, v0, v5, 2*n
+        PAND    v0, v0, v10
+        %else
+        PAND    v0, v5, v10
+        %endif
+        K_ROW16 4*i + n, j, 0
+        %assign n n+1
+      %endrep
+      %assign j j+1
+    %endrep
+    %assign i i+1
+  %endrep
+        K_BLOCK16 84, 80, 0
         ADDPS   v12, v12, v13
         HSUM    12, 13
         LDA     xmm0, xmm12

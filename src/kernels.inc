@@ -690,41 +690,7 @@ KN(unpack_q2k):
 ; bytes, d.  value = d * (scale - 32) * (w - 4), so off = scale - 32 and dm = 4 d.
 KN(unpack_q3k):
 .block:
-        mov     rax, [rdi+96]                   ; the lower 4 bits of scales 0-7, and of 8-15
-        mov     r8d, [rdi+104]                  ; their upper 2 bits: of scales 0-3, 4-7, ...
-        mov     r10, 0x0F0F0F0F0F0F0F0F
-        mov     r9, rax
-        shr     r9, 4
-        and     rax, r10
-        and     r9, r10
-        mov     r10d, r8d
-        and     r10d, 0x03030303
-        shl     r10d, 4
-        mov     r11d, r8d
-        shr     r11d, 2
-        and     r11d, 0x03030303
-        shl     r11, 36
-        or      rax, r10
-        or      rax, r11
-        mov     r10d, r8d
-        shr     r10d, 4
-        and     r10d, 0x03030303
-        shl     r10d, 4
-        shr     r8d, 6
-        and     r8d, 0x03030303
-        shl     r8, 36
-        or      r9, r10
-        or      r9, r8
-  %if AVX
-        vmovq   xmm0, rax
-        vmovq   xmm1, r9
-        vpunpcklqdq xmm0, xmm0, xmm1
-  %else
-        movq    xmm0, rax
-        movq    xmm1, r9
-        punpcklqdq xmm0, xmm1
-  %endif
-        PSUBB   xmm0, xmm0, [c_20]
+        Q3_SCALES
         LDA     xmm1, xmm0
         STORE_WIDE 0, rdx+DS_SC, 2
         STORE_WIDE 1, rdx+DS_OFF, 2

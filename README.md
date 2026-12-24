@@ -146,7 +146,7 @@ The program for ARM64 is made from the same source: a tool translates it, instru
 | `jinja.asm`, `jfuncs.asm` | an interpreter for chat templates |
 | `arch.asm` | what makes each architecture different: a table and small functions |
 | `build.asm`, `plan.asm` | the calculation as a list of operations, made when a model is loaded, and its execution |
-| `mul.asm`, `kernels.inc`, `formats.inc`, `panels.inc`, `rows.inc` | matrices of weights; the inner loops are assembled twice, for AVX2 and for SSSE3 |
+| `mul.asm`, `kernels.inc`, `formats.inc`, `panels.inc`, `rows.inc`, `gridrows.inc` | matrices of weights; the inner loops are assembled twice, for AVX2 and for SSSE3 |
 | `grids.asm` | the tables of the weight types IQ1, IQ2 and IQ3 |
 | `attn.asm`, `mla.asm`, `moe.asm`, `recur.asm`, `mamba.asm`, `rwkv.asm` | attention, experts, short convolutions, state space layers, RWKV |
 | `gemma.asm`, `gemma3n.asm`, `qwen4.asm`, `deepseek.asm`, `kimi.asm`, `inkling.asm`, `nemochonk.asm`, `plamo2.asm`, `hrm.asm`, `chameleon.asm`, `graniteswitch.asm`, `zaya1.asm`, `variants.asm` | what only some families have |

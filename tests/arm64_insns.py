@@ -145,7 +145,7 @@ def cases():
         both(op, kind="f")
         if op != "cmpltps":
             three(op, "f")
-    for op in "paddb paddw paddd psubb pcmpeqb pcmpeqd pcmpgtd pmaxub psubusb pavgb phaddw psadbw pmaddwd pmaddubsw psignb packssdw packsswb pand por pxor pandn pshufb".split() + [
+    for op in "paddb paddw paddd psubb pcmpeqb pcmpeqd pcmpgtd pmaxub psubusb pavgb phaddw psadbw pmaddwd pmaddubsw pmullw psubw psubd psignb packssdw packsswb packuswb pand por pxor pandn pshufb".split() + [
             "punpck" + x for x in "lbw hbw lwd hwd ldq hdq lqdq hqdq".split()]:
         both(op)
         three(op)
@@ -170,10 +170,11 @@ def cases():
         add(f"psrldq xmm1, {n}")
     for op in ("pabsb", "cvtdq2ps", "movaps", "movdqu", "movups"):
         both(op)
-    both("cvtps2dq", kind="s")
+    for form in ("xmm0, xmm1", "xmm2, xmm2", "xmm3, oword [rsi+32]"):       # (not with numbers beyond 2^31, see UNARY)
+        add(f"cvtps2dq {form}", 0, "s")
     for code in ("movss xmm0, xmm1", "movss xmm0, [rsi+4]", "movss [rsi+5], xmm1", "movsd xmm0, xmm1", "movsd xmm0, [rsi]", "movsd [rdi+3], xmm1", "movd xmm0, eax",
                  "movq xmm0, rax", "movd eax, xmm1", "movq rax, xmm1", "movq xmm0, xmm1", "movd xmm0, [rsi+4]", "movq xmm0, [rsi+4]", "movd [rsi+4], xmm1", "movq [rsi+4], xmm1",
-                 "movhlps xmm0, xmm1", "movlhps xmm0, xmm1", "movhlps xmm1, xmm1", "movups [rdi+r8*4], xmm3", "movaps [rsi+16], xmm9", "movups xmm8, [rdi+r8*4+80]",
+                 "movhlps xmm0, xmm1", "movlhps xmm0, xmm1", "movhlps xmm1, xmm1", "movhps xmm0, [rsi+5]", "movhps xmm9, [rsi+r8*8]", "movups [rdi+r8*4], xmm3", "movaps [rsi+16], xmm9", "movups xmm8, [rdi+r8*4+80]",
                  "vbroadcastss xmm0, xmm1", "vbroadcastss xmm0, [rsi+4]", "vbroadcastss xmm0, [rsi]", "xorps xmm0, [rel signs]", "andps xmm0, [rel nosign]", "xorpd xmm0, [rel signs2]",
                  "andpd xmm0, [rel nosign2]", "vxorps xmm3, xmm1, [rel signs]", "addps xmm1, [rel ones]", "addps xmm1, [rel half]", "pand xmm1, [rel nibbles]", "paddd xmm1, [rel sevens]",
                  "pshufb xmm1, [rel nibbles]", "pshufb xmm1, [rel order]", "movaps xmm1, [rel big]", "cvtsi2ss xmm0, ebx", "cvtsi2ss xmm0, rbx", "cvtsi2sd xmm0, rbx", "cvtsi2sd xmm0, dword [rsi]",

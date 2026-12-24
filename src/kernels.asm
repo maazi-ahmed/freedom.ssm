@@ -13,6 +13,7 @@
 %include "vectors.inc"
 %include "panels.inc"
 %include "rows.inc"
+%include "gridrows.inc"
 %endif
         SIMD    ssse3
 %include "kernels.inc"
@@ -20,6 +21,7 @@
 %include "vectors.inc"
 %include "panels.inc"
 %include "rows.inc"
+%include "gridrows.inc"
 
 ; KERNEL_LIST macro: calls it with every name
 %macro KERNEL_LIST 1
@@ -96,7 +98,11 @@
         %1      unpack_f16
         %1      unpack_bf16
         %1      unpack_f8_e4m3
+        %1      dot_q2k
+        %1      dot_q3k
         %1      dot_q4k
+        %1      dot_q5k
+        %1      dot_q6k
         %1      dot_q4_0
         %1      dot_q4_1
         %1      dot_q5_0
@@ -107,6 +113,17 @@
         %1      dot_pq2_0
         %1      dot_tq2_0
         %1      dot_ptq1_0
+        %1      dot_iq4_nl
+        %1      dot_iq4_xs
+        %1      dot_mxfp4
+        %1      dot_iq2_xxs
+        %1      dot_iq3_xxs
+        %1      dot_iq3_s
+        %1      dot_iq2_s
+        %1      dot_iq2_xs
+        %1      dot_iq1_s
+        %1      dot_iq1_m
+        %1      dot_tq1_0
         %1      tile_k4                 ; a pair for every class, in the order of CL_*
         %1      tile_k1
         %1      tile_b4

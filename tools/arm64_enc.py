@@ -1227,6 +1227,11 @@ def sqxtn_v(vd, vn, sz, q=0):
     return (q << 30) | 0x0E214800 | (sz << 22) | (vn << 5) | vd
 
 
+def sqxtun_v(vd, vn, sz, q=0):
+    # the same from signed to unsigned numbers
+    return (q << 30) | 0x2E212800 | (sz << 22) | (vn << 5) | vd
+
+
 def xtn_v(vd, vn, sz, q=0):
     return (q << 30) | 0x0E212800 | (sz << 22) | (vn << 5) | vd
 

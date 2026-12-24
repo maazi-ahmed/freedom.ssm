@@ -64,6 +64,46 @@
   %endif
 %endmacro
 
+; Q3_K: the sixteen scales of 6 bits in 12 bytes at [rdi+96], less 32, as bytes in xmm0.  Changes
+; rax, r8-r11, xmm1
+%macro Q3_SCALES 0
+        mov     rax, [rdi+96]                   ; the lower 4 bits of scales 0-7, and of 8-15
+        mov     r8d, [rdi+104]                  ; their upper 2 bits: of scales 0-3, 4-7, ...
+        mov     r10, 0x0F0F0F0F0F0F0F0F
+        mov     r9, rax
+        shr     r9, 4
+        and     rax, r10
+        and     r9, r10
+        mov     r10d, r8d
+        and     r10d, 0x03030303
+        shl     r10d, 4
+        mov     r11d, r8d
+        shr     r11d, 2
+        and     r11d, 0x03030303
+        shl     r11, 36
+        or      rax, r10
+        or      rax, r11
+        mov     r10d, r8d
+        shr     r10d, 4
+        and     r10d, 0x03030303
+        shl     r10d, 4
+        shr     r8d, 6
+        and     r8d, 0x03030303
+        shl     r8, 36
+        or      r9, r10
+        or      r9, r8
+  %if AVX
+        vmovq   xmm0, rax
+        vmovq   xmm1, r9
+        vpunpcklqdq xmm0, xmm0, xmm1
+  %else
+        movq    xmm0, rax
+        movq    xmm1, r9
+        punpcklqdq xmm0, xmm1
+  %endif
+        PSUBB   xmm0, xmm0, [c_20]
+%endmacro
+
 ; VSZ floats at [rdi+rax*4], times v6, rounded to bytes at [rsi+rax]; eax moves
 ; on.  Changes v0-v3.  AVX2: ymm5 = c_packd
 %macro F2B 0
@@ -105,6 +145,9 @@
 ; The half-precision number at an address as a float in xmm%1.  Changes eax, r11.
 %macro HALF 2
         movzx   eax, word %2
+        HALF_EAX %1
+%endmacro
+%macro HALF_EAX 1                               ; the one in eax
   %if AVX
         vmovd   xmm%1, eax
         vcvtph2ps xmm%1, xmm%1

@@ -166,37 +166,37 @@ section .rdata
 %endmacro
         align   16, db 0
 kernel_tab:
-        KERNELS T_F32,     f32,     0,    0,   0
-        KERNELS T_F16,     f16,     0,    0,   0
-        KERNELS T_Q4_0,    q4_0,    q4_0, b8,  4b
-        KERNELS T_Q4_1,    q4_1,    q4_1, b8,  4b
-        KERNELS T_Q5_0,    q5_0,    q5_0, b16, 5b
-        KERNELS T_Q5_1,    q5_1,    q5_1, b16, 5b
-        KERNELS T_Q8_0,    q8_0,    q8_0, 0,   0
-        KERNELS T_Q2_K,    q2k,     0,    16,  2
-        KERNELS T_Q3_K,    q3k,     0,    16,  2
-        KERNELS T_Q4_K,    q4k,     q4k,  32,  4
-        KERNELS T_Q5_K,    q5k,     0,    32,  5
-        KERNELS T_Q6_K,    q6k,     0,    16,  6
-        KERNELS T_IQ2_XXS, iq2_xxs, 0,    b64, 7b
-        KERNELS T_IQ2_XS,  iq2_xs,  0,    16,  7
-        KERNELS T_IQ3_XXS, iq3_xxs, 0,    b64, 7b
-        KERNELS T_IQ1_S,   iq1_s,   0,    16,  2
-        KERNELS T_IQ4_NL,  iq4_nl,  0,    0,   0
-        KERNELS T_IQ3_S,   iq3_s,   0,    b16, 5b
-        KERNELS T_IQ2_S,   iq2_s,   0,    16,  7
-        KERNELS T_IQ4_XS,  iq4_xs,  0,    0,   0
-        KERNELS T_IQ1_M,   iq1_m,   0,    16,  2
-        KERNELS T_BF16,    bf16,    0,    0,   0
-        KERNELS T_TQ1_0,   tq1_0,   0,    b8,  4b
-        KERNELS T_TQ2_0,   tq2_0,   tq2_0, b8, 4b
-        KERNELS T_MXFP4,   mxfp4,   0,    b16, 5b
-        KERNELS T_NVFP4,   nvfp4,   0,    0,   0
-        KERNELS T_Q1_0,    q1_0,    q1_0, b8,  4b
-        KERNELS T_Q2_0,    q2_0,    q2_0, b8,  4b
-        KERNELS T_F8_E4M3, f8_e4m3, 0,    0,   0
-        KERNELS T_PTQ1_0,  ptq1_0,  ptq1_0, b8, 4b
-        KERNELS T_PQ2_0,   pq2_0,   pq2_0, b8, 4b
+        KERNELS T_F32,     f32,     0,       0,   0
+        KERNELS T_F16,     f16,     0,       0,   0
+        KERNELS T_Q4_0,    q4_0,    q4_0,    b8,  4b
+        KERNELS T_Q4_1,    q4_1,    q4_1,    b8,  4b
+        KERNELS T_Q5_0,    q5_0,    q5_0,    b16, 5b
+        KERNELS T_Q5_1,    q5_1,    q5_1,    b16, 5b
+        KERNELS T_Q8_0,    q8_0,    q8_0,    0,   0
+        KERNELS T_Q2_K,    q2k,     q2k,     16,  2
+        KERNELS T_Q3_K,    q3k,     q3k,     16,  2
+        KERNELS T_Q4_K,    q4k,     q4k,     32,  4
+        KERNELS T_Q5_K,    q5k,     q5k,     32,  5
+        KERNELS T_Q6_K,    q6k,     q6k,     16,  6
+        KERNELS T_IQ2_XXS, iq2_xxs, iq2_xxs, b64, 7b
+        KERNELS T_IQ2_XS,  iq2_xs,  iq2_xs,  16,  7
+        KERNELS T_IQ3_XXS, iq3_xxs, iq3_xxs, b64, 7b
+        KERNELS T_IQ1_S,   iq1_s,   iq1_s,   16,  2
+        KERNELS T_IQ4_NL,  iq4_nl,  iq4_nl,  0,   0
+        KERNELS T_IQ3_S,   iq3_s,   iq3_s,   b16, 5b
+        KERNELS T_IQ2_S,   iq2_s,   iq2_s,   16,  7
+        KERNELS T_IQ4_XS,  iq4_xs,  iq4_xs,  0,   0
+        KERNELS T_IQ1_M,   iq1_m,   iq1_m,   16,  2
+        KERNELS T_BF16,    bf16,    0,       0,   0
+        KERNELS T_TQ1_0,   tq1_0,   tq1_0,   b8,  4b
+        KERNELS T_TQ2_0,   tq2_0,   tq2_0,   b8,  4b
+        KERNELS T_MXFP4,   mxfp4,   mxfp4,   b16, 5b
+        KERNELS T_NVFP4,   nvfp4,   0,       0,   0
+        KERNELS T_Q1_0,    q1_0,    q1_0,    b8,  4b
+        KERNELS T_Q2_0,    q2_0,    q2_0,    b8,  4b
+        KERNELS T_F8_E4M3, f8_e4m3, 0,       0,   0
+        KERNELS T_PTQ1_0,  ptq1_0,  ptq1_0,  b8,  4b
+        KERNELS T_PQ2_0,   pq2_0,   pq2_0,   b8,  4b
 section CODE
 
 ; rdi = TN, r10 = 0 the kernel that unpacks it, 1 for whole rows, 2 for panels, 3 = the pair for them
