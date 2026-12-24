@@ -84,7 +84,7 @@ curl http://127.0.0.1:8137/v1/chat/completions -d "{\"messages\":[{\"role\":\"us
 
 Programs made for one of these services need only another address: `OPENAI_BASE_URL=http://127.0.0.1:8137/v1`, or `ANTHROPIC_BASE_URL=http://127.0.0.1:8137`.
 
-A request can name another model that is on the computer; it is loaded for it. When a conversation goes on, only its new part is read; conversations that take turns are put aside in memory and taken up again (`--cache-ram`, an eighth of the memory). Several requests are answered at the same time (`--parallel`, 4 if the memory is enough): the model calculates the tokens of all of them together, and a long prompt does not stop the others. With `--model-draft` a small model guesses the next tokens, or with `--spec-type ngram-simple` (and others) the text itself does; the model then checks several tokens in one calculation. The replies stay the same. The server listens only to your own computer unless you say `--host 0.0.0.0`; then set `--api-key` too.
+A request can name another model that is on the computer; it is loaded for it. When a conversation goes on, only its new part is read; conversations that take turns are put aside in memory and taken up again (`--cache-ram`, an eighth of the memory). Several requests are answered at the same time (`--parallel`, 4 if the memory is enough): the model calculates the tokens of all of them together, and a long prompt does not stop the others. With `--model-draft` a small model guesses the next tokens, or with `--spec-type ngram-simple` (and others) the text itself does; the model then checks several tokens in one calculation. The replies stay the same. LoRA adapters (`--lora`, `--lora-scaled`) are calculated beside the weights, which can be of any type; every request can say how much of each it wants (`"lora": [{"id": 0, "scale": 0.5}]`), also when several are answered at once. The server listens only to your own computer unless you say `--host 0.0.0.0`; then set `--api-key` too.
 
 **Tools:** send `tools` as with OpenAI, and the calls of the model come back as `tool_calls`, in streams too. How a model writes its calls is learned from its chat template, so there is no list of models that work: if the template knows tools, they work. Names and arguments can only become what the tools allow, because a grammar is made from them; `tool_choice` (`required`, one tool, some tools) and `parallel_tool_calls` are obeyed in the same way.
 
@@ -185,6 +185,7 @@ The program for ARM64 is made from the same source: a tool translates it, instru
 | `http.asm`, `server.asm`, `json.asm` | the server |
 | `seats.asm`, `batch.asm` | several replies at the same time: who waits for whom; tokens of several texts in one calculation |
 | `draft.asm` | tokens that a small model or the text itself guesses, checked together |
+| `lora.asm` | LoRA adapters: small matrices beside the large ones |
 | `many.asm` | requests for several replies (`n`, `best_of`, lists of prompts), `echo` |
 | `tape.asm` | streams that outlive their connection, orders for replies, news about models |
 | `apis.asm` | the forms of Anthropic (Messages) and OpenAI (Responses) |

@@ -549,6 +549,8 @@ def headed(m, arch, tensors, words):
     return m, out
 
 
+# what an adapter does not change: tables, and what is no multiplication with a vector
+NOT_ADAPTED = r'norm|position_embd|token_types|rope|rel_b|tid2eid|conv|_ape|per_layer_token_embd|altup_proj|_clip'
 FOLDED = re.compile(r'^(output|blk\.\d+\.(attn_(q|k|v|qkv|gate|qkv_gate|output)|ffn_(gate|up|down|gate_up)(_exps|_shexp)?|ssm_out|shortconv\.(in|out)_proj))\.weight$')
 
 
@@ -577,6 +579,26 @@ def scaled(tensors, words):
         n = size[0] * (size[1] if len(size) > 1 else 1)
         out.append((name.removesuffix('weight') + 'scale', size, 0, struct.pack(f'<{n}f', *(rng.uniform(0.5, 1.5) for _ in range(n)))))
     return out
+
+
+def adapter(path, arch, words):
+    """An adapter for every matrix of the model: path.lora, and the model with all of them added to its weights: path.full"""
+    import numpy as np
+    rng, rank, alpha = np.random.default_rng(5), 3, 4.0
+    meta, tensors = read_gguf(path)
+    pairs, full = [], []
+    for name, dims, kind, data in tensors:
+        if kind == 0 and min(dims[:2]) > 1 and name.endswith('.weight') and not re.search(NOT_ADAPTED, name) and not ('turned' in words and re.search(r'^token_embd|_exps', name)):
+            w = np.frombuffer(data, np.float32).reshape(-1, dims[1], dims[0])
+            a = rng.standard_normal((len(w), rank, dims[0])).astype(np.float32) * 0.3
+            b = rng.standard_normal((len(w), dims[1], rank)).astype(np.float32) * float(np.std(w)) * 0.5
+            data = (w + alpha / rank * (b @ a)).astype(np.float32).tobytes()
+            if name == 'token_embd.weight': a, b = b, a.transpose(0, 2, 1)
+            more = dims[2:]
+            pairs += [(name + '.lora_a', [a.shape[2], a.shape[1], *more], 0, a.tobytes()), (name + '.lora_b', [b.shape[2], b.shape[1], *more], 0, b.tobytes())]
+        full.append((name, dims, kind, data))
+    write_gguf(path + '.lora', {'general.type': 'adapter', 'general.architecture': arch, 'adapter.type': 'lora', 'adapter.lora.alpha': alpha}, pairs)
+    write_gguf(path + '.full', meta, full)
 
 
 def make(args, arch, variant, path):
@@ -620,6 +642,7 @@ def make(args, arch, variant, path):
         if {'rows', 'ones', 'experts'} & {*words}: tensors = scaled(tensors, words)
         m, tensors = headed(m, arch, tensors, words)
         write_gguf(path, m, tensors)
+    if 'lora' in words: adapter(path, arch, words)
     if kind:
         run([args.quantize, '--allow-requantize', path, path + '.q', kind, '2'])
         os.replace(path + '.q', path)
@@ -651,6 +674,7 @@ def one(args, arch, variant, number):
     # another batch size as well, and 22 layers make much of it
     rough = arch in GELU or '=gelu' in variant
     pool = re.search(r'\bpool=(\w+)', variant)      # vectors instead of scores
+    lora = 'lora' in variant.split()                # with an adapter; llama.cpp gets a model with the changes in its weights
     count = 2 * args.count if 'long' in variant.split() else args.count
     ids = args.ids + ('2' if 'long' in variant.split() else '')
     limit = args.limit * (200 if arch == 'gemma3n' and not re.search(r'block_count=\d\b', variant) else 20 if fast and re.search(r'types=\S*0', variant) else 10 if rough else 1)
@@ -659,23 +683,26 @@ def one(args, arch, variant, number):
         if not (args.cache and os.path.exists(ref)):
             try:
                 make(args, arch, variant, path)
-                if pool: run([args.ref_embed, path, args.ids, ref + '.new', pool[1], '1', 'f32'])
+                direct = lora and {'turned', 'rows', 'ones', 'experts', *FILES} & {*variant.split()}     # there the changes are beside a scale or a turned vector
+                full = path + '.full' if lora and not direct else path
+                if pool: run([args.ref_embed, full, args.ids, ref + '.new', pool[1], '1', 'f32'])
                 # (it holds the picture tokens of Chameleon back in the first scores of a batch only)
-                else: run([tool, path, ids, ref + '.new', '1' if arch == 'chameleon' else str(count) if arch in DIFFUSE else '32', '1', 'f32'])
+                else: run([tool, full, ids, ref + '.new', '1' if arch == 'chameleon' else str(count) if arch in DIFFUSE else '32', '1', 'f32'] + ['0', path + '.lora'] * bool(direct))
                 os.replace(ref + '.new', ref)
             except RuntimeError as e:
                 note = 'llama.cpp cannot make or load it: ' + ' '.join(str(e).split())[:160]
                 if args.cache: open(skip, 'w', encoding='utf-8').write(note)
                 return label, 'skip', note
+        more = args.more + ['--lora', path + '.lora'] * lora
         if args.together:   # several texts in one batch, and each of them alone
             if pool: return label, 'skip', 'no scores'
             try: said = run([args.exe, '-m', path, '--ids', args.ids, '--seats-test', '5', '--kv', args.kv, '-b', str(args.batch),
-                             '-t', str(args.threads), '-c', '256'] + ['--rough-gelu'] * rough + args.more)
+                             '-t', str(args.threads), '-c', '256'] + ['--rough-gelu'] * rough + more)
             except RuntimeError as e: return label, 'FAIL', str(e)
             d, top = map(float, re.search(r'largest difference (\S+) of (\S+)', said.decode()).groups())
             return label, 'ok' if d < limit * top else 'FAIL', f'largest difference {d:.2e} of {top:.2f}'
         try: run([args.exe] + (['embed', '--pooling', pool[1]] if pool else []) + ['-m', path, '--ids', ids, '--dump', own, '--kv', args.kv, '-b', str(args.batch),
-                  '-t', str(args.threads), '-c', '256'] + ['--rough-gelu'] * rough + args.more)
+                  '-t', str(args.threads), '-c', '256'] + ['--rough-gelu'] * rough + more)
         except RuntimeError as e: return label, 'FAIL', str(e)
         a, b = floats(ref), floats(own)
         if len(a) != len(b): return label, 'FAIL', f'{len(b)} scores instead of {len(a)}'
@@ -688,7 +715,7 @@ def one(args, arch, variant, number):
     finally:
         if not args.keep:
             if os.path.exists(own): os.remove(own)
-            for end in ('.meta', '.q') if args.cache and os.path.exists(ref) else ('', '.ref', '.meta', '.q'):
+            for end in ('.meta', '.q', '.full') if args.cache and os.path.exists(ref) else ('', '.ref', '.meta', '.q', '.full', '.lora'):
                 if os.path.exists(path + end): os.remove(path + end)
 
 

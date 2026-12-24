@@ -48,7 +48,10 @@ engine_init:                            ; after model_load; n_ctx, n_batch, n_th
         mov     [n_past], eax
         mov     [n_high], eax
 .plan:
+        call    lora_fit
         call    plan_build
+        call    lora_used
+        jne     .plan
         call    gpu_choose
 .size:
         xor     edi, edi

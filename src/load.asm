@@ -74,6 +74,7 @@ model_open:
         inc     dword [pool_running]
         call    pool_start
 .small:
+        mov     dword [lora_must], 0    ; adapters may not fit another model
         jmp     draft_open
 .ret:
         ret

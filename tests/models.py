@@ -61,8 +61,35 @@ def vocabulary():
     return pieces, kinds
 
 
-def model(seed=1, embd=64, ff=128, heads=4, layers=2, context=2048, parts=1, more=None, tensors=None):
-    """-> the bytes of the file, or a list with those of every part"""
+def changes(seed, embd=64, ff=128, layers=2, rank=5, **_):
+    """The matrices of a LoRA adapter: name -> (A, B, how much B A counts), W + B A * that is the changed matrix"""
+    rng, out = np.random.default_rng(seed), {}
+    sizes = {'token_embd': (WORDS, embd), 'output': (WORDS, embd)}
+    for i in range(layers):
+        sizes.update({f'blk.{i}.attn_{k}': (embd, embd) for k in ('q', 'v', 'output')})
+        sizes.update({f'blk.{i}.ffn_gate': (ff, embd), f'blk.{i}.ffn_down': (embd, ff)})
+    for name, (rows, cols) in sizes.items():
+        a, b = (rng.standard_normal(x).astype(np.float32) for x in ((rank, cols), (rows, rank)))
+        out[name + '.weight'] = a * 0.3 / np.sqrt(cols).astype(np.float32), b, 2 * rank / rank
+    return out
+
+
+def adapter(seed, meta=None, drop=(), extra=None, kind=np.float32, **size):
+    """-> the bytes of the file, with alpha = 2 * rank"""
+    t = {}
+    for name, (a, b, _) in changes(seed, **size).items():
+        if name.startswith('token_embd'):       # the rows of the words are taken from this one, not multiplied
+            a, b = b, a.T
+        t[name + '.lora_a'], t[name + '.lora_b'] = (np.ascontiguousarray(x) for x in (a, b))
+    t.update(extra or {})
+    return gguf({'general.type': 'adapter', 'general.architecture': 'llama', 'adapter.type': 'lora',
+                 'adapter.lora.alpha': 2.0 * size.get('rank', 5), 'adapter.lora.task_name': f'task {seed}', **(meta or {})},
+                {k: v for k, v in t.items() if k not in drop})
+
+
+def model(seed=1, embd=64, ff=128, heads=4, layers=2, context=2048, parts=1, more=None, tensors=None, changed=(), without={}):
+    """-> the bytes of the file, or a list with those of every part.  changed: pairs of (seed of an adapter, scale);
+    without: seed -> a tensor that it leaves alone"""
     rng = np.random.default_rng(seed)
 
     def matrix(rows, cols):
@@ -96,6 +123,10 @@ def model(seed=1, embd=64, ff=128, heads=4, layers=2, context=2048, parts=1, mor
         t[b + 'ffn_down.weight'] = matrix(embd, ff)
     t['output.weight'][:263] *= 0.1     # control tokens and single bytes stay rare
     t.update(tensors or {})
+    for other, scale in changed:
+        for name, (a, b, much) in changes(other, embd=embd, ff=ff, layers=layers).items():
+            if name != without.get(other):
+                t[name] = (t[name] + b @ a * (much * scale)).astype(np.float32)
     if parts == 1:
         return gguf(meta, t)
     names = list(t)

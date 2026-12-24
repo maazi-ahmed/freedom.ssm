@@ -94,6 +94,7 @@ seat_parts:
         PART    pb_rows, pb_piece
         PART    stop_flag, stop_flag + 4
         PART    steer_wish, steer_wish + 4
+        PART    lora_wish, lora_wish_end
         PART    rq_echo, rq_many_end
         PART    spec_vars, spec_vars_end
         dd      0

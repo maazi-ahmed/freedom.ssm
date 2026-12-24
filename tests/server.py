@@ -10,6 +10,7 @@ import json
 import math
 import os
 import re
+import random
 import shutil
 import socket
 import socketserver
@@ -1159,7 +1160,7 @@ def taking_turns():
         for name, data in {'empty': b'', 'cut': good[:-64], 'long': good + bytes(64), 'no image': bytes(5000), 'half a head': good[:50],
                            'too many tokens': good[:32] + struct.pack('<I', 5000) + good[36:], 'none': good[:32] + bytes(4) + good[36:],
                            'high': good[:36] + b'\xff\xff\xff\xff' + good[40:], 'snapshots': good[:44] + b'\xff\xff\xff\x0f' + good[48:],
-                           'another shape': good[:16] + b'12345678' + good[24:], 'unknown token': good[:128] + b'\xff' * 4 + good[132:]}.items():
+                           'another shape': good[:16] + b'12345678' + good[24:], 'unknown token': good[:192] + b'\xff' * 4 + good[196:]}.items():
             (saved / 'bad.bin').write_bytes(data)
             status, d = act('restore', {'filename': 'bad.bin'})
             check(f'a file that is wrong: {name}', status == 400 and d['error']['type'] == 'invalid_request_error', (status, d))
@@ -1489,6 +1490,133 @@ def tapes():
         check('the program did not end', s.end(), s.log[-900:])
 
 
+COUNTS = ('timings', 'id_slot', 'tokens_cached', 'created', 'id', 'generation_settings', 'prompt_tokens_details')
+
+
+def heart(a):
+    if isinstance(a, dict):
+        return {k: heart(v) for k, v in a.items() if k not in COUNTS}
+    return [heart(x) for x in a] if isinstance(a, list) else a
+
+
+def same(a, b):                             # the last digits depend on how many tokens are calculated together
+    if isinstance(a, float) and isinstance(b, float):
+        return abs(a - b) < 1e-2
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(same(a[k], b[k]) for k in a)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(map(same, a, b))
+    return a == b
+
+
+def differ(a, b):
+    if not isinstance(a, dict):
+        return a
+    return {k: [(i, x, y) for i, (x, y) in enumerate(zip(a.get(k), b.get(k))) if x != y][:2] if isinstance(a.get(k), (list, str)) and isinstance(b.get(k), (list, str))
+            and len(a[k]) == len(b[k]) else (a.get(k), b.get(k)) for k in {*a, *b} if a.get(k) != b.get(k)}
+
+
+def adapters():
+    """LoRA: a reply is that of a model whose weights have the changes in them; every request says how much of each adapter it wants."""
+    folder = WORK / 'adapters'
+    folder.mkdir()
+    size = {'layers': 3}
+    mixes = {'none': (0, 0), 'one': (1, 0), 'two': (0, 1), 'both': (1, 0.5), 'against': (-0.7, 2)}
+    (folder / 'plain.gguf').write_bytes(models.model(3, **size))
+    (folder / 'small.gguf').write_bytes(models.model(4))
+    (folder / 'first.lora').write_bytes(models.adapter(21, **size))
+    (folder / 'second.lora').write_bytes(models.adapter(22, drop=['output.weight.lora_a', 'output.weight.lora_b'], **size))
+    loras = [str(folder / 'first.lora'), str(folder / 'second.lora')]
+    text = ' '.join(f'w{300 + i % 13}' for i in range(40))
+    think = {'chat_template_kwargs': {'enable_thinking': False}}
+    asks = [('/completion', {'prompt': text, 'n_predict': 40, 'temperature': 0, 'ignore_eos': True, 'n_probs': 2}),
+            ('/completion', {'prompt': text[:77], 'n_predict': 30, 'temperature': 0.7, 'seed': 3, 'ignore_eos': True}),
+            ('/v1/chat/completions', {'messages': [{'role': 'user', 'content': text}], 'max_tokens': 20, 'temperature': 0, 'n': 2, **think})]
+    want, vectors = {}, {}
+    for name, (a, b) in mixes.items():
+        (folder / 'mixed.gguf').write_bytes(models.model(3, changed=[(21, a), (22, b)], without={22: 'output.weight'}, **size))
+        s = Server(folder, 'mixed', '-c', 1024, '-np', 1, '--kv', 'f32', '--alias', 'plain')
+        try:
+            want[name] = [heart(s.post(p, **x)[1]) for p, x in asks]
+            vectors[name] = s.post('/embeddings', content=text)[1]
+        finally:
+            s.end()
+    check('they change something', len({json.dumps(x[0]['content']) for x in want.values()}) == len(mixes), [x[0]['content'][:60] for x in want.values()])
+
+    def lora(name):
+        return [{'id': i, 'scale': x} for i, x in enumerate(mixes[name]) if x]
+    for more in ([], ['-md', 'small', '--draft-max', 4], ['--spec-type', 'ngram-cache', '-b', 20]):
+        s = Server(folder, 'plain', '-c', 4096, '-np', 4, '--kv', 'f32', '--lora', loras[0], '--lora-scaled', loras[1] + ':0.5', '--slot-save-path', folder, *more)
+        try:
+            check('the list', [(x['id'], x['path'], x['scale'], x['task_name'], x['prompt_prefix']) for x in s.get('/lora-adapters')]
+                  == [(0, loras[0], 1, 'task 21', ''), (1, loras[1], 0.5, 'task 22', '')], s.get('/lora-adapters'))
+            work = [(name, k) for _ in range(2) for name in mixes for k in range(len(asks))]
+            random.Random(5).shuffle(work)
+
+            def one(item):
+                name, k = item
+                p, x = asks[k]
+                a = heart(s.post(p, **x, **({} if name == 'both' else {'lora': lora(name)}))[1])
+                check(f'adapters {name} {k}', same(a, want[name][k]), differ(a, want[name][k]))
+            side_by_side(one, work)
+            a = s.post(asks[0][0], **asks[0][1], lora=lora('against'))[1]
+            check('settings of the reply', [(x['id'], round(x['scale'], 3)) for x in a['generation_settings']['lora']] == [(0, -0.7), (1, 2)], a['generation_settings'])
+            check('vectors', same(s.post('/embeddings', content=text)[1], vectors['both']))
+            for body in ([{'id': 5, 'scale': 1}], [{'id': -1, 'scale': 1}], [{'id': 0}], [{'scale': 1}], [3], [{'id': 0, 'scale': 'x'}], {'id': 0, 'scale': 1}):
+                status, _, d = s.ask('POST', '/lora-adapters', body)
+                check(f'bad list {body}', status == 400 and json.loads(d)['error'], d)
+                check(f'bad list {body} in a request', s.post('/completion', prompt='w300', n_predict=1, lora=body)[0] == 400)
+            check('nothing has changed', [x['scale'] for x in s.get('/lora-adapters')] == [1, 0.5])
+            status, _, d = s.ask('POST', '/lora-adapters', lora('two'))
+            check('others for all', status == 200 and json.loads(d) == {'success': True} and [x['scale'] for x in s.get('/lora-adapters')] == [0, 1], d)
+            a = heart(s.post(asks[0][0], **asks[0][1])[1])
+            check('they count at once', same(a, want['two'][0]), differ(a, want['two'][0]))
+            check('for vectors too', same(s.post('/embeddings', content=text)[1], vectors['two']))
+            # a file with a conversation knows with which adapters it was read
+            slot = s.post(asks[0][0], **asks[0][1], lora=lora('one'))[1]['id_slot']
+            check('saved', s.post(f'/slots/{slot}?action=save', filename='x.bin')[0] == 200)
+            for name in ('none', 'one'):
+                s.post(f'/slots/{slot}?action=erase')
+                check('restored', s.post(f'/slots/{slot}?action=restore', filename='x.bin')[0] == 200)
+                a = s.post(asks[0][0], **asks[0][1], lora=lora(name), id_slot=slot)[1]
+                check(f'after it: {name}', same(heart(a), want[name][0]) and (a['timings']['cache_n'] > 50 or name == 'none'), a['timings'])
+            # another model, for which the adapters are not made
+            a = s.post('/completion', prompt='w300', n_predict=5, model='small', lora=lora('one'))
+            check('another model', a[0] == 200 and b'without adapters' in bytes(s.log), a)
+            a = heart(s.post(asks[0][0], **asks[0][1], model='plain', lora=lora('one'))[1])
+            check('and back', same(a, want['one'][0]), differ(a, want['one'][0]))
+        finally:
+            check('the program did not end', s.end(), s.log[-900:])
+    s = Server(folder, 'plain', '-c', 1024, '-np', 1, '--kv', 'f32', '--lora', ','.join(loras), '--lora-init-without-apply')
+    try:
+        a = heart(s.post(asks[0][0], **asks[0][1])[1])
+        check('they wait', same(a, want['none'][0]) and [x['scale'] for x in s.get('/lora-adapters')] == [0, 0], a)
+    finally:
+        s.end()
+    told = run(folder, 'run', 'mixed', '-p', text, '-n', 30, '--temp', 0)       # (the last of the mixes)
+    for args in (['--lora-scaled', f'{loras[0]}:-0.7,{loras[1]}:2'], ['--lora-scaled', f'{loras[0]}:-0.7', '--lora-scaled', f'{loras[1]}:2.0']):
+        code, got, err = run(folder, 'run', 'plain', '-p', text, '-n', 30, '--temp', 0, *args)
+        check('in the terminal', code == 0 and got == told[1] and got.strip(), (got, told[1], err))
+    good = models.adapter(21, **size)
+    strange = models.np.zeros((4, 4), models.np.float32)
+    for name, data, words in (('no file', None, ''), ('empty', b'', ''), ('cut', good[:3000], ''), ('cut2', good[:-900], ''), ('a model', models.model(1), 'no LoRA adapter'),
+                              ('other kind', models.adapter(21, {'general.architecture': 'gemma'}, **size), 'another kind of model'),
+                              ('other type', models.adapter(21, {'adapter.type': 'vera'}, **size), 'no LoRA adapter'),
+                              ('from words', models.adapter(21, {'adapter.alora.invocation_tokens': [5, 6]}, **size), 'aLoRA'),
+                              ('nothing', models.gguf({'general.type': 'adapter', 'adapter.type': 'lora', 'general.architecture': 'llama'}, {}), 'nothing in this adapter'),
+                              ('no b', models.adapter(21, drop=['blk.1.attn_q.weight.lora_b'], **size), 'half of a pair'),
+                              ('no a', models.adapter(21, drop=['blk.1.attn_q.weight.lora_a'], **size), 'half of a pair'),
+                              ('more layers', models.adapter(21, layers=4), 'does not have'), ('other size', models.adapter(21, embd=32, layers=3), 'another size'),
+                              ('other rank', models.adapter(21, extra={'blk.1.attn_q.weight.lora_a': strange}, **size), 'cannot be'),
+                              ('unknown', models.adapter(21, extra={'blk.1.attn_q.weight': strange}, **size), 'not known'),
+                              ('for a norm', models.adapter(21, extra={'blk.1.attn_norm.weight.lora_a': strange, 'blk.1.attn_norm.weight.lora_b': strange}, **size), 'another size')):
+        if data is not None:
+            (folder / 'bad.lora').write_bytes(data)
+        code, _, err = run(folder, 'run', 'plain', '-p', 'w300', '-n', 2, '--lora', folder / ('bad.lora' if data is not None else 'nowhere.lora'))
+        check('refused: ' + name, code == 1 and 'error' in err and words in err, (code, err))
+    check('refused: no number', 'FILE:NUMBER' in run(folder, 'run', 'plain', '-p', 'w300', '-n', 2, '--lora-scaled', loras[0] + ':x')[2])
+
+
 def guesses():
     """Speculative decoding: the replies are the same as without, whoever guesses, and however bad the guesses are."""
     folder = WORK / 'guesses'
@@ -1508,27 +1636,6 @@ def guesses():
             ('/v1/chat/completions', {'messages': [{'role': 'user', 'content': text}], 'max_tokens': 60, 'temperature': 0, 'n': 2, **think}),
             ('/v1/chat/completions', {'messages': [{'role': 'user', 'content': 'w400'}], 'max_tokens': 80, 'temperature': 0, 'stop': ['w33', 'w41', 'w5'], **think}),
             ('/completion', {'prompt': [1] + [310, 311, 312] * 40, 'n_predict': 300, 'temperature': 0, 'ignore_eos': True})]
-    counts = ('timings', 'id_slot', 'tokens_cached', 'created', 'id', 'generation_settings', 'prompt_tokens_details')
-
-    def heart(a):
-        if isinstance(a, dict):
-            return {k: heart(v) for k, v in a.items() if k not in counts}
-        return [heart(x) for x in a] if isinstance(a, list) else a
-
-    def same(a, b):                             # the last digits depend on how many tokens are calculated together
-        if isinstance(a, float) and isinstance(b, float):
-            return abs(a - b) < 1e-2
-        if isinstance(a, dict) and isinstance(b, dict):
-            return a.keys() == b.keys() and all(same(a[k], b[k]) for k in a)
-        if isinstance(a, list) and isinstance(b, list):
-            return len(a) == len(b) and all(map(same, a, b))
-        return a == b
-
-    def differ(a, b):
-        if not isinstance(a, dict):
-            return a
-        return {k: [(i, x, y) for i, (x, y) in enumerate(zip(a.get(k), b.get(k))) if x != y][:2] if isinstance(a.get(k), (list, str)) and isinstance(b.get(k), (list, str))
-                and len(a[k]) == len(b[k]) else (a.get(k), b.get(k)) for k in {*a, *b} if a.get(k) != b.get(k)}
     s = Server(folder, 'large', '-c', 2048, '-np', 1)
     try:
         want = [heart(s.post(p, **b)[1]) for p, b in asks]
@@ -1707,7 +1814,7 @@ def manager():
 if __name__ == '__main__':
     start = time.time()
     try:
-        steps = {'downloads': downloads, 'terminal': terminal, 'interface': interface, 'apis': apis, 'vectors': vectors, 'extras': extras, 'turns': taking_turns, 'together': together, 'choices': choices, 'tapes': tapes, 'guesses': guesses, 'with_key': with_key, 'manager': manager}
+        steps = {'downloads': downloads, 'terminal': terminal, 'interface': interface, 'apis': apis, 'vectors': vectors, 'extras': extras, 'turns': taking_turns, 'together': together, 'choices': choices, 'tapes': tapes, 'guesses': guesses, 'adapters': adapters, 'with_key': with_key, 'manager': manager}
         if {'interface', 'apis', 'with_key'} & set(sys.argv):
             terminal()
         for name, step in steps.items():

@@ -1,5 +1,5 @@
 /* Reference for the tests: the raw scores of llama.cpp for given tokens.
- *   ref_logits MODEL IDS_FILE OUT_FILE [batch] [threads] [f16|bf16|f32 cache] [repack 0|1]
+ *   ref_logits MODEL IDS_FILE OUT_FILE [batch] [threads] [f16|bf16|f32 cache] [repack 0|1] [LoRA adapter]
  * With -DFAST the program is ref_fast: exact caches with the fast attention, which MiniMax M3 needs to choose blocks.
  * Writes one row of floats (the whole vocabulary) per token, like freedom --ids --dump.
  */
@@ -42,6 +42,10 @@ int main(int argc, char **argv) {
     }
     struct llama_context *ctx = llama_init_from_model(model, cp);
     if (!ctx) { fprintf(stderr, "no context\n"); return 1; }
+    if (argc > 8) {
+        struct llama_adapter_lora *lora = llama_adapter_lora_init(model, argv[8]); float one = 1;
+        if (!lora || llama_set_adapters_lora(ctx, &lora, 1, &one)) { fprintf(stderr, "cannot use the adapter\n"); return 1; }
+    }
     f = fopen(argv[3], "wb"); if (!f) return 1;
     struct llama_batch b = llama_batch_init(batch, 0, 1);
     for (int at = 0; at < n; at += batch) {

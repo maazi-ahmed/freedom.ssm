@@ -107,6 +107,7 @@
         SOURCE  "devices.asm"
         SOURCE  "meters.asm"
         SOURCE  "infill.asm"
+        SOURCE  "lora.asm"
         SOURCE  "keep.asm"
         SOURCE  "batch.asm"
         SOURCE  "seats.asm"

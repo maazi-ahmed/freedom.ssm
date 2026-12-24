@@ -66,6 +66,7 @@ OK_LONG         equ 5
 OK_ZERO         equ 6                   ; a flag that sets 0
 OK_SKIP         equ 7                   ; known to llama.cpp, without meaning here: a flag,
 OK_SKIP_VALUE   equ 8                   ;   or with a value
+OK_CALL         equ 9                   ; the function gets the value
 
 %macro OPT 3-*                          ; kind, variable, names
         dd      %1, %2
@@ -168,6 +169,9 @@ option_table:
         OPT     OK_ZERO,  opt_no_cache,    "--cache-prompt"
         OPT     OK_FLAG,  opt_spm_infill,  "--spm-infill"
         ; guesses that make writing faster
+        OPT     OK_CALL,  lora_option,     "--lora"
+        OPT     OK_CALL,  lora_scaled_option, "--lora-scaled"
+        OPT     OK_FLAG,  opt_lora_wait,   "--lora-init-without-apply"
         OPT     OK_TEXT,  opt_spec,        "--spec-type"
         OPT     OK_TEXT,  opt_draft,       "-md", "--model-draft", "--spec-draft-model"
         OPT     OK_TEXT,  opt_draft_hf,    "-hfd", "-hfrd", "--hf-repo-draft", "--spec-draft-hf"
@@ -276,6 +280,7 @@ help_text:
         db "  -hft, --hf-token TOKEN      for models with restricted access (or HF_TOKEN in the environment)", 10
         db "       --models-dir DIR       where models are kept (the folder models next to the program)", 10
         db "       --offline              never use the network", 10
+        db "       --lora FILE            an adapter that changes the model, or --lora-scaled FILE:NUMBER for a part of it", 10
         db "  -c,  --ctx-size N           tokens the model can keep in mind (0 = what fits into a quarter of the memory)", 10
         db "  -t,  --threads N            processor cores to use (all)", 10
         db "  -b,  --batch-size N         tokens read together (64)", 10, 10
@@ -474,6 +479,8 @@ read_options:
         je      .next
         cmp     r14d, OK_TEXT
         je      .text
+        cmp     r14d, OK_CALL
+        je      .call
         cmp     r14d, OK_FLOAT
         je      .float
         xor     ebp, ebp
@@ -508,6 +515,9 @@ read_options:
         jmp     .next
 .text:
         mov     [r13], rdi
+        jmp     .next
+.call:
+        call    r13
         jmp     .next
 .flag:
         mov     dword [r13], 1

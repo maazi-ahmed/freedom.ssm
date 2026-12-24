@@ -38,6 +38,8 @@ struc CN
   .body         resq 1                  ; memory of its own
   .body_n       resq 1
   .json         resq 1                  ; LS of the object in the body
+  .json_kind    resq 1                  ;   V_DICT, or V_LIST with R_LIST
+  .lists        resq 1                  ; 1 = a list is allowed there
   .came         resq 1                  ; when the request was there
   .seat         resq 1                  ; SEAT: it is a reply, and this thread has the engine for it
   .many         resq 1                  ; MN: it is one of the replies to a request (many.asm), and this is no connection
@@ -775,9 +777,17 @@ read_json:                              ; the body as an object -> .json, eax = 
         call    json_read
         call    desk_leave
         mov     [rbx+CN.json], rdx
+        mov     [rbx+CN.json_kind], rax
         cmp     eax, V_DICT
+        je      .good
+        cmp     eax, V_LIST
+        jne     .bad
+        cmp     dword [rbx+CN.lists], 0
+        je      .bad
+.good:
         mov     eax, 1
-        je      .ret
+        ret
+.bad:
         ERROR_ANSWER 400, "the request must be a JSON object"
         xor     eax, eax
 .ret:
@@ -1166,6 +1176,7 @@ R_OPEN          equ 1                   ; no key is needed
 R_JSON          equ 2                   ; the body is an object: .json
 R_DESK          equ 4                   ; the function runs with the desk; rax, rdx = the answer as JSON
 R_FRONT         equ 8                   ; more can follow this path
+R_LIST          equ 16                  ; with R_JSON: the body can be a list
 %macro ROUTE 4
         dd      %1, %3, %4
         db      %2, 0
@@ -1262,6 +1273,9 @@ route:
 .key_ok:
         test    dword [r12+8], R_JSON
         jz      .run
+        mov     eax, [r12+8]
+        and     eax, R_LIST
+        mov     [rbx+CN.lists], rax
         call    read_json
         test    eax, eax
         jz      .ret

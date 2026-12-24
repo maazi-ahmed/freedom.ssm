@@ -282,6 +282,8 @@ embed_run:
         xor     ebx, ebx                ; tokens read
         xor     edi, edi
         call    cache_rewind
+        mov     rax, [region_now]
+        call    lora_first
         cmp     dword [em_from], POOL_MEAN
         jne     .batch
         mov     rdi, [em_sum]

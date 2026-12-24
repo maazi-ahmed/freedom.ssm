@@ -592,6 +592,7 @@ moe_more:
         mov     ecx, r14d
         call    [k_mulv]
 .no_scale:
+        call    lora_slot
         mov     rax, [r13+SL.b]
         test    rax, rax
         jz      .ret
