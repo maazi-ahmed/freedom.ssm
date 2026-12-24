@@ -102,6 +102,13 @@ read_texts:
         lea     rcx, [opt_system_file]
         lea     rdx, [opt_system]
         call    .file
+        lea     rcx, [opt_grammar_file]
+        lea     rdx, [opt_grammar]
+        call    .file
+        lea     rcx, [opt_schema_file]
+        lea     rdx, [opt_schema]
+        call    .file
+        call    form_options
         mov     rdi, [opt_stop]
         test    rdi, rdi
         jz      .ret
@@ -135,7 +142,7 @@ read_texts:
 .file_ret:
         ret
 .bad:
-        DIE     "cannot read the file with the text"
+        DIE     "cannot read the file with the text, the grammar or the schema"
 
 ; search WORDS
 command_search:

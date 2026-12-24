@@ -3120,7 +3120,8 @@ put_grown:                              ; rdx = a text that grows, as JSON
 
 ; --replies FILE: a JSON list of {"template": file, "cases": [{"messages", "tools", "reply", "pieces", "cut"}]}.  For
 ; every case: the prompt, and the messages that such a reply becomes, once when all of it comes at once ("reply") and
-; once when it comes in the pieces; a list in place of a piece is a control token
+; once when it comes in the pieces; a list in place of a piece is a control token.  A case can also have a form like a
+; request, such as "response_format".  Then "fits" says whether the reply follows it: 2 = yes, 1 = its beginning, 0 = no
 section .bss
         alignb  8
 opt_replies     resq 1
@@ -3252,6 +3253,49 @@ replies_file:
         call    .put_error
         jmp     .case_end
 .prompt:
+        mov     rdi, r14
+        mov     rsi, r15
+        lea     rax, [.form]
+        call    try
+        test    ecx, ecx
+        jnz     .formed
+        mov     eax, [err_len]          ; -2 and less: an error
+        neg     eax
+        dec     eax
+.formed:
+        mov     [seen_fits], eax
+        lea     rax, [seen_arena]
+        mov     [ar_now], rax
+        SB_BEGIN
+        cmp     dword [seen_fits], -1
+        jge     .no_error
+        PUT     ',"form_error":'
+        lea     rdx, [err_text]
+        mov     esi, [err_len]
+        shl     rsi, 32
+        or      rsi, V_STR
+        call    json_text
+.no_error:
+        cmp     dword [seen_fits], 2
+        je      .fits_well
+        cmp     dword [seen_fits], -1
+        je      .no_fits
+        PUT     ',"grammar":'
+        mov     rdi, [gp_text]
+        call    str_len
+        mov     rsi, rax
+        shl     rsi, 32
+        or      rsi, V_STR
+        mov     rdx, rdi
+        call    json_text
+.fits_well:
+        PUT     ',"fits":'
+        mov     edi, [seen_fits]
+        call    put_int
+.no_fits:
+        SB_END
+        mov     [seen_form], rax
+        mov     [seen_form+8], rdx
         xor     ebp, ebp                ; all at once
         call    .reply
         mov     ebp, 1                  ; in pieces
@@ -3269,7 +3313,11 @@ replies_file:
         mov     rsi, [seen_message+VAL_size]
         mov     rdx, [seen_message+VAL_size+8]
         call    put_val
-        PUT     '},"format":{'
+        PUT     '}'
+        mov     rsi, [seen_form]
+        mov     rdx, [seen_form+8]
+        call    put_val
+        PUT     ',"format":{'
         call    put_format
         PUT     '}'
 .case_end:
@@ -3287,6 +3335,40 @@ replies_file:
 .template_end:
         PRINT   "]"
         ret
+.form:                                  ; rdi = LS of the case, rsi = LS of the variables -> eax
+        SAVE    r12, r13
+        mov     r12, rdi
+        mov     r13, rsi
+        call    form_fields
+        mov     rdi, r13
+        mov     rsi, [seen_prompt]
+        mov     rdx, [seen_prompt+8]
+        call    chat_form
+        or      eax, -1
+        cmp     dword [gr_ready], 0
+        je      .form_ret
+        mov     esi, V_DICT
+        mov     rdx, r12
+        FIELD   "reply"
+        call    .fits
+        cmp     eax, 2
+        je      .form_ret
+        push    rax
+        mov     esi, V_DICT             ; the same with the marks at its end
+        mov     rdx, r12
+        FIELD   "whole"
+        call    .fits
+        pop     rcx
+        cmp     eax, ecx
+        cmovl   eax, ecx
+.form_ret:
+        RESTORE r12, r13
+        ret
+.fits:
+        mov     rdi, rdx
+        shr     rax, 32
+        mov     esi, eax
+        jmp     grammar_fits
 .put_error:
         PUT     '"error":'
         lea     rdx, [err_text]
@@ -3372,6 +3454,8 @@ section .bss
         alignb  8
 seen_prompt     resb VAL_size
 seen_message    resb VAL_size * 2
+seen_form       resb VAL_size
+seen_fits       resd 1
 section .rdata
 format_names:   NAMES   "lead", "call", "last", "name_end", "key", "key_text", "key_raw", "val_end", "rest", \
                         "start", "start_2", "start_3", "start_4"
@@ -3394,6 +3478,20 @@ put_format:                             ; what calls_learn has found, as JSON wi
         PUT     ',"objects":'
         mov     edi, [ct_objects]
         call    put_int
+        PUT     ',"answer":['
+        lea     rbx, [an_begin]
+        mov     r12d, AN_TEXTS
+.answer:
+        mov     rsi, [rbx]
+        mov     rdx, [rbx+8]
+        add     rbx, VAL_size
+        call    json_text
+        dec     r12d
+        jz      .answer_end
+        PUT     ","
+        jmp     .answer
+.answer_end:
+        PUT     "]"
         lea     rbx, [fm_begin]
         lea     r14, [format_names]
 .next:

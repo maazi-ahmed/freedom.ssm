@@ -60,6 +60,16 @@ CASES = {
 }
 ASK = {'role': 'user', 'content': 'How is the weather in Paris?'}
 
+# replies in a given form: what a request says, and answers that follow it
+SCHEMA = {'type': 'json_schema', 'json_schema': {'name': 'x', 'schema': TOOLS[0]['function']['parameters']}}
+FORMS = {
+    'json': ({'response_format': SCHEMA}, answer('{"city": "Paris", "days": 2}')),
+    'json thoughts': ({'response_format': SCHEMA}, answer('{"city": "Paris"}', 'The user wants JSON.\nHere it is.')),
+    'json object': ({'response_format': {'type': 'json_object'}}, answer('{"a": [1, {"b": null}], "c": "d"}')),
+    'own grammar': ({'grammar': 'root ::= "yes" | "no"'}, answer('no')),
+}
+CASES.update({name: message for name, (_, message) in FORMS.items()})
+
 
 # conversations that have calls already: here the prompts are what matters
 WEATHER_2 = call('get_weather', {'city': 'Rome', 'unit': 'celsius'}, 2)
@@ -132,16 +142,25 @@ def reference(args, jobs, folder, number):
 def group(args, paths, number, folder):
     names = [n for n in CASES if not args.case or n == args.case]
     jobs = [{'template': p.replace('\\', '/'), 'bos': '<s>', 'eos': '</s>',
-             'cases': [{'messages': HISTORIES.get(n, [ASK]), 'tools': TOOLS, 'answer': CASES[n]} for n in names]} for p in paths]
+             'cases': [dict({'messages': HISTORIES.get(n, [ASK]), 'tools': [] if n in FORMS else TOOLS, 'answer': CASES[n]}, **FORMS.get(n, ({}, 0))[0])
+                       for n in names]} for p in paths]
     first = reference(args, jobs, folder, number)
     for job, answers in zip(jobs, first):
         for n, c, a in zip(names, job['cases'], answers):
             if n in HISTORIES: c['reply'] = CASES[n]['content']
-            elif 'reply' in a: c['reply'] = without_end(a['reply'])
+            elif 'reply' in a:
+                c['reply'] = without_end(a['reply'])
+                c['whole'] = a['reply'].rstrip()
+                if n in FORMS:      # nothing has to follow the answer
+                    content = CASES[n]['content']
+                    if content in a['reply']: c['whole'] = a['reply'][:a['reply'].rindex(content) + len(content)]
+                # sometimes the prompt has begun something, such as thoughts, that this reply does not go on with
+                c['skips'] = 'cut' in a or (re.search(r'(<think>|<thinking>|<\|think\|>)\s*$', a.get('prompt', '')) and '</' not in a['reply'])
     second = reference(args, jobs, folder, number)
     for job in jobs:
         for c in job['cases']:
-            c.setdefault('reply', '')
+            if c.setdefault('reply', None) is None: c.update(reply='', skips=True)
+            c['skips'] = bool(c.get('skips'))
             c['pieces'] = pieces(c['reply'])
     result = []
     for p, job, answers, own in zip(paths, jobs, second, [[None] * len(names)] * len(jobs) if args.raw else ours(args, jobs, folder, number)):
@@ -169,6 +188,7 @@ def same_ids(ref, own):
 
 def judge(name, case, ref, own):
     if 'error' in own: return 'both fail' if 'error' in ref else 'error'
+    if 'form_error' in own or (own.get('fits', 2) != 2 and not case.get('skips')): return 'does not fit'
     whole, parts = seen(own['message']), seen(own['pieces'])
     if whole != parts: return 'pieces differ'
     truth = seen(CASES[name])
@@ -224,12 +244,14 @@ def main():
         print('  theirs', a.get('error') or json.dumps(a['message'], ensure_ascii=False)[:600])
         for k in ('message', 'pieces'):
             if k in o and (k == 'message' or kind == 'pieces differ'): print('  ours  ', json.dumps(o[k], ensure_ascii=False)[:600])
+        if 'form_error' in o: print('  form  ', o['form_error'])
+        if kind == 'does not fit': print('  prompt', json.dumps(o['prompt'][-160:], ensure_ascii=False), *o.get('grammar', '').split('\n')[-3:], sep='\n         ')
         print('  format', o.get('error') or json.dumps(o['format'], ensure_ascii=False))
     if args.list:
         for (kind, path), cases in sorted(names.items()):
             if kind != 'same' and (not args.kind or args.kind == kind): print(f'{kind}: {path}: {", ".join(cases)}')
     print('replies:', dict(count), ' prompts:', dict(prompts))
-    return any(count[k] for k in ('only theirs', 'pieces differ', 'error'))
+    return any(count[k] for k in ('only theirs', 'pieces differ', 'error', 'does not fit'))
 
 
 if __name__ == '__main__': sys.exit(main())

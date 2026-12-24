@@ -1009,7 +1009,12 @@ grammar_read:                           ; rsi, rdx = text
 .no_line:
         GP_DIE  "this belongs to no rule"
 .all:
+        mov     rsi, [gr_start]
+        mov     rdx, [gr_start+8]
+        cmp     esi, V_STR
+        je      .start
         VTEXT_IN rsi, rdx, "root"
+.start:
         call    gp_rule_id
         mov     rcx, [gr_rules+LS.at]
         cmp     dword [rcx+rax*8+4], 0
@@ -1049,8 +1054,9 @@ grammar_read:                           ; rsi, rdx = text
         DIE     "the grammar has no rule with the name root"
 
 section .bss
-        alignb  4
-gr_root         resd 1
+        alignb  8
+gr_start        resb VAL_size           ; the rule that the reply begins with, V_UNDEF = root
+gr_root         resd 1                  ;   and its number
 section .text
 
 ; ---- is the grammar all right? ---------------------------------------
@@ -2265,6 +2271,23 @@ grammar_accept:
         mov     dword [gr_on], GR_OFF
         ret
 
+; A whole text: rdi, esi -> eax = 2: it is complete, 1: it can go on, 0: it does not fit
+grammar_fits:
+        SAVE    rdi, rsi
+        call    grammar_begin
+        RESTORE rdi, rsi
+        call    grammar_text
+        test    eax, eax
+        jz      .ret
+        mov     ecx, [gr_state]
+        shl     rcx, 5
+        add     rcx, [gs_at]
+        test    dword [rcx+GST.can], GC_END
+        jz      .ret
+        inc     eax
+.ret:
+        ret
+
 ; The bytes of a text one after the other: rdi = text, esi = bytes -> eax = 0: it does not fit
 grammar_text:
         SAVE    rbx, r12, r13
@@ -2918,21 +2941,11 @@ grammars_file:
 .text:
         dec     r14d
         js      .texts_end
-        call    grammar_begin
         mov     rdi, [r13+8]
         mov     esi, [r13+4]
         add     r13, 16
-        call    grammar_text
+        call    grammar_fits
         mov     edi, eax
-        test    eax, eax
-        jz      .text_put
-        mov     ecx, [gr_state]
-        shl     rcx, 5
-        add     rcx, [gs_at]
-        test    dword [rcx+GST.can], GC_END
-        jz      .text_put
-        inc     edi
-.text_put:
         call    put_int
         test    r14d, r14d
         jz      .text

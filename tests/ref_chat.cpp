@@ -57,7 +57,13 @@ int main(int argc, char ** argv) {
                     std::string a = params.prompt.str(), b = common_chat_templates_apply(tmpls.get(), more).prompt.str();
                     size_t n = 0;
                     while (n < a.size() && n < b.size() && a[n] == b[n]) n++;
-                    if (n < a.size()) out["cut"] = a.substr(n);
+                    if (n < a.size()) {     // the prompt goes on with something else: a reply begins with a whole mark
+                        size_t k = n;
+                        auto open = [&](size_t i) { return b[i] == '<' || b[i] == '['; };
+                        while (k > 0 && k < b.size() && n - k < 40 && !open(k) && (unsigned char) b[k - 1] > ' ' && b[k - 1] != '>' && b[k - 1] != ']') k--;
+                        if (k < b.size() && open(k)) n = k;
+                        out["cut"] = a.substr(n);
+                    }
                     reply = b.substr(n);
                 }
                 out["reply"] = reply;

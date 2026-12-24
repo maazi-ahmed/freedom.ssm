@@ -2099,36 +2099,10 @@ rq_common:
         jne     .able
         cmp     rdx, 1
         jg      .one_only
-.able:                                  ; what is not possible yet is refused, not passed over
-        mov     esi, V_DICT
-        mov     rdx, r12
-        FIELD   "grammar"
-        cmp     eax, V_STR
-        jne     .schema
-        shr     rax, 32
-        jnz     .no_grammar
-.schema:
-        mov     esi, V_DICT
-        mov     rdx, r12
-        FIELD   "json_schema"
-        cmp     eax, V_DICT
-        je      .no_grammar
-        mov     esi, V_DICT
-        mov     rdx, r12
-        FIELD   "response_format"
-        cmp     eax, V_DICT
-        jne     .scores
-        mov     esi, eax
-        FIELD   "type"
-        cmp     eax, V_STR
-        jne     .scores
-        mov     rcx, rax
-        mov     r8, rdx
-        VTEXT   "text"
-        mov     rsi, rax
-        call    same_text
-        jne     .no_grammar
-.scores:
+.able:
+        mov     rdi, r12
+        call    form_fields
+        ; what is not possible yet is refused, not passed over
         FLAG    r12, "logprobs", 0
         test    eax, eax
         jnz     .no_scores
@@ -2159,9 +2133,6 @@ rq_common:
         ret
 .one_only:
         DIE     "only one reply at a time is possible (n = 1)"
-.no_grammar:
-        mov     dword [rbx+CN.status], 501
-        DIE     "replies in a given form (response_format, json_schema, grammar) are not supported yet"
 .no_scores:
         mov     dword [rbx+CN.status], 501
         DIE     "logprobs and n_probs are not supported yet"
@@ -2169,20 +2140,30 @@ rq_common:
 ; Each of these makes tokens of a request: rdi = LS of it; with engine and desk
 ; -> rax, rdx = the text of the prompt, V_UNDEF: no thoughts are looked for
 chat_prepare:
-        push    rdi
+        SAVE    r12, r13, r14
+        mov     r12, rdi
         call    rq_common
-        pop     rdi
+        mov     rdi, r12
         call    chat_vars
+        mov     r12, rax
         mov     rdi, rax
         call    prompt_tokens
         cmp     eax, V_BAD
         je      fail_end                ; the message is there
+        mov     r13, rax
+        mov     r14, rdx
         mov     rcx, [rq_tools]
         mov     [call_tools], rcx
+        mov     rdi, r12
+        mov     rsi, rax
+        call    chat_form
+        mov     rax, r13
+        mov     rdx, r14
         cmp     dword [rq_plain], 0
         je      .ret
         xor     eax, eax
 .ret:
+        RESTORE r12, r13, r14
         ret
 
 text_prepare:
@@ -2240,6 +2221,7 @@ text_prepare:
         RESTORE rax, rdx
         call    .add
 .done:
+        call    text_form
         xor     eax, eax
         RESTORE r12, r13, r14
         ret

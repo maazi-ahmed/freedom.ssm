@@ -30,6 +30,7 @@ ct_developer    resd 1                  ; 1 = and messages of a developer
 ct_tools        resd 1                  ; 1 = it shows tools to the model
 ct_think        resd 1                  ; 1 = thinking can be switched with enable_thinking
 ct_marks        resd 1                  ; which of the think_marks can appear, a bit for each pair
+ct_opens        resd 1                  ;   and of which ones it knows both marks
 ct_objects      resd 1                  ; 1 = it wants the arguments of calls as objects, 0 = as texts
 ct_langs        resd 1                  ; 1 = it translates: every message says from which language into which
 ct_thoughts     resd 1                  ; TF_*: how it wants the thoughts of earlier replies
@@ -145,7 +146,7 @@ chat_load:                              ; when a model has been loaded: its temp
         call    template_use
 .ret:
         RESTORE rbx, r12
-        ret
+        jmp     form_check
 
 ; PROBE "json"         fills the template with these variables -> rax, rdx = the text
 %macro PROBE 1+
@@ -261,6 +262,7 @@ template_use:                           ; rdi, rsi = template -> ecx = 1; 0: it 
                 '{"role":"user","content":"@v@"}],"add_generation_prompt":true}'
         call    marks_choose
         call    calls_learn
+        call    answer_learn
         mov     ecx, 1
 .ret:
         RESTORE rbx, r12, r13
@@ -1510,6 +1512,7 @@ turn_run:
         mov     eax, GEN_STOP
         cmp     dword [stop_flag], 0
         jne     .over
+        call    reply_grammar
         call    generate
 .over:
         mov     ebx, eax
@@ -1669,6 +1672,7 @@ marks_choose:
         lea     r14, [think_table]
         xor     ebx, ebx
         xor     r13d, r13d
+        xor     r12d, r12d
 .next:
         call    next_mark
         jz      .done
@@ -1677,6 +1681,13 @@ marks_choose:
         mov     ecx, r13d
         shr     ecx, 1
         shl     eax, cl
+        mov     ecx, ebx                ; both of them, or only </think>
+        and     ecx, eax
+        test    r13d, 1
+        cmovz   ecx, r12d               ; (nothing new)
+        cmp     r13d, 1
+        cmove   ecx, eax
+        or      r12d, ecx
         or      ebx, eax
         inc     r13d
         jmp     .next
@@ -1686,7 +1697,9 @@ marks_choose:
         shr     r13d, 1
         dec     r13d
         bts     ebx, r13d
+        bts     r12d, r13d
 .chosen:
+        mov     [ct_opens], r12d
         test    ebx, ebx
         jnz     .set
         mov     ebx, 1                  ; <think> is always possible
@@ -1797,7 +1810,7 @@ mark_of:                                ; edi = control token -> rax, edx = its 
         ret
 
 reply_begin:                            ; rax, rdx = the text of the prompt, V_UNDEF: only text, no chat
-        SAVE    rbx, r12, r13, r14
+        SAVE    rbx, r12, r13
         mov     dword [rp_len], 0
         mov     dword [rp_trim], 0
         mov     dword [rp_state], RP_PLAIN
@@ -1834,8 +1847,20 @@ reply_begin:                            ; rax, rdx = the text of the prompt, V_U
         mov     dword [rp_buf], '>>>'
         mov     dword [rp_len], 3
 .no_name:
-        mov     rsi, r12                ; does the prompt end where thoughts have just begun?
+        mov     rsi, r12
         mov     rdx, r13
+        call    thoughts_open
+        jz      .ret
+        mov     [rp_close], rcx
+        mov     [rp_close+8], r8
+        mov     dword [rp_state], RP_THINK
+.ret:
+        RESTORE rbx, r12, r13
+        ret
+
+; Does the text rsi, rdx end where thoughts have just begun?  -> ZF clear: yes, rcx, r8 = the mark that ends them
+thoughts_open:
+        SAVE    rbx, r12, r13, r14
         mov     edi, 2
         xor     ecx, ecx
         call    strip
@@ -1844,7 +1869,7 @@ reply_begin:                            ; rax, rdx = the text of the prompt, V_U
         lea     r14, [think_table]
 .pair:
         call    next_mark
-        jz      .ret
+        jz      .own
         mov     rsi, r12
         mov     rdx, r13
         mov     ebx, 1
@@ -1853,12 +1878,27 @@ reply_begin:                            ; rax, rdx = the text of the prompt, V_U
         call    next_mark               ; the end of the pair
         popf
         jne     .pair
-        mov     [rp_close], rcx
-        mov     [rp_close+8], r8
-        mov     dword [rp_state], RP_THINK
+        or      eax, 1
 .ret:
         RESTORE rbx, r12, r13, r14
         ret
+.own:                                   ; without a mark of the usual kind, but the template shows it
+        cmp     dword [an_direct+4], 0
+        je      .ret
+        mov     rsi, r12
+        mov     rdx, r13
+        mov     rcx, [an_direct]
+        mov     r8, [an_direct+8]
+        mov     ebx, 1
+        call    at_end
+        mov     rcx, [an_close]
+        mov     r8, [an_close+8]
+        jne     .no
+        or      eax, 1
+        jmp     .ret
+.no:
+        xor     eax, eax
+        jmp     .ret
 
 next_mark:                              ; r14 = names -> rcx, r8 = the next one as a text, ZF set: that was all
         movzx   ecx, byte [r14]
@@ -2330,27 +2370,43 @@ reply_feed:
         jz      .ret
         mov     dword [rp_trim], 0
 .think_find:
-        call    buf_value
+        mov     dword [rp_half], 0
         mov     rcx, [rp_close]
         mov     r8, [rp_close+8]
-        xor     edi, edi
-        call    find_text
+        call    .think_mark
+        mov     r12, rax
+        mov     r13d, [rp_close+4]
+        mov     rcx, [an_lead]          ; the mark before an answer: perhaps the other one was left out
+        mov     r8, [an_lead+8]
+        mov     rax, rcx
+        shr     rax, 32
+        cmp     eax, 4
+        jb      .think_found
+        cmp     byte [r8], '<'
+        jne     .think_found
+        call    .think_mark
         test    rax, rax
+        js      .think_found
+        test    r12, r12
+        js      .think_lead
+        cmp     rax, r12
+        jae     .think_found
+.think_lead:
+        mov     r12, rax
+        mov     r13d, [an_lead+4]
+.think_found:
+        test    r12, r12
         js      .think_half
-        mov     r12d, eax               ; the thoughts end here
-        mov     esi, eax
+        mov     esi, r12d               ; the thoughts end here
         call    .without_white
         mov     edx, 1
         call    buf_tell
-        mov     eax, [rp_close+4]
-        add     eax, r12d
+        lea     eax, [r12+r13]
         call    reply_cut
         mov     dword [rp_state], RP_BEGIN
         mov     dword [rp_trim], 1
         jmp     .again
 .think_half:
-        call    half_mark
-        mov     [rp_half], eax
         ; Some models forget to end their thoughts before a call, others only think about one.
         ; So nothing goes on from here until the thoughts end, or the reply
         call    starts_find
@@ -2460,6 +2516,21 @@ reply_feed:
         RESTORE rbx, r12, r13, r14, r15
         ret
 
+.think_mark:                            ; rcx, r8 = mark -> rax = where it is, or < 0 and [rp_half]
+        call    buf_value
+        xor     edi, edi
+        call    find_text
+        test    rax, rax
+        jns     .think_ret
+        push    rax
+        call    half_mark
+        cmp     eax, [rp_half]
+        jbe     .think_less
+        mov     [rp_half], eax
+.think_less:
+        pop     rax
+.think_ret:
+        ret
 .skip_white:                            ; at the beginning of rp_buf -> ZF set: there is nothing else
         lea     rdx, [rp_buf]
         xor     eax, eax
@@ -2954,6 +3025,11 @@ talk_run:
         call    prompt_tokens
         cmp     eax, V_BAD
         je      .error
+        SAVE    rax, rdx
+        mov     rdi, rbx
+        mov     rsi, rax
+        call    chat_form
+        RESTORE rax, rdx
         lea     rcx, [talk_arena]
         mov     [rp_arena], rcx
         lea     rcx, [show_piece]
@@ -3087,6 +3163,7 @@ one_answer:                             ; --prompt
         call    turn_add
         cmp     dword [turn_count], 0
         je      .end
+        call    text_form
         lea     rax, [talk_arena]
         mov     [rp_arena], rax
         lea     rax, [show_piece]

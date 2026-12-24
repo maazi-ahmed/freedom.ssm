@@ -120,6 +120,10 @@ option_table:
         OPT     OK_FLOAT, opt_sp+SMP.miro_tau, "--mirostat-ent"
         OPT     OK_FLOAT, opt_sp+SMP.miro_eta, "--mirostat-lr"
         OPT     OK_FLAG,  opt_sp+SMP.no_eos, "--ignore-eos"
+        OPT     OK_TEXT,  opt_grammar,     "--grammar"
+        OPT     OK_TEXT,  opt_grammar_file, "--grammar-file"
+        OPT     OK_TEXT,  opt_schema,      "-j", "--json-schema"
+        OPT     OK_TEXT,  opt_schema_file, "-jf", "--json-schema-file"
         ; conversations
         OPT     OK_TEXT,  opt_template_text, "--chat-template"
         OPT     OK_TEXT,  opt_template,    "--chat-template-file"
@@ -222,6 +226,8 @@ help_text:
         db "       --reasoning-budget N   most tokens for thoughts (-1 = no limit)", 10
         db "  -r,  --reverse-prompt TEXT  the reply ends where this text appears", 10
         db "       --raw                  continues the text of -p instead of answering it", 10
+        db "  -j,  --json-schema JSON     the reply is JSON of this schema ({} = any object), or --json-schema-file FILE", 10
+        db "       --grammar GBNF         the reply follows this grammar, or --grammar-file FILE", 10
         db "       --chat-template-file FILE, --chat-template-kwargs JSON", 10, 10
         db "Choice of words", 10
         db "       --temp X               0 = always the most likely one (0.8)", 10

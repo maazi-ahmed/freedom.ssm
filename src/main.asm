@@ -37,6 +37,7 @@
 %include "calls.asm"
 %include "grammar.asm"
 %include "schema.asm"
+%include "forms.asm"
 %include "kernels.asm"
 %include "grids.asm"
 %include "threads.asm"
