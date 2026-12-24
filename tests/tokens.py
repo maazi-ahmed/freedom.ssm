@@ -1,6 +1,6 @@
 """Compares our tokens with those of llama.cpp, for all rules and kinds of vocabulary.
 
-    python tokens.py --tools FOLDER [--rules NAME ...] [--count N] VOCABULARY.gguf ...
+    python tokens.py --tools FOLDER [--exe PROGRAM] [--rules NAME ...] [--count N] VOCABULARY.gguf ...
 
 FOLDER holds ref_tokens.exe (tests/ref_tokens.c).  The files are models or files with only a vocabulary; for each
 of them the texts, the tokens that end a reply and the text of every token must be the same.  Files of llama.cpp
@@ -127,12 +127,15 @@ def rule(args, name):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('--tools', type=Path, required=True)
+    p.add_argument('--exe', type=Path, help='instead of bin/freedom.exe')
     p.add_argument('--work', type=Path)
     p.add_argument('--count', type=int, default=1500)
     p.add_argument('--jobs', type=int, default=6)
     p.add_argument('--rules', nargs='*', help='only these rules; without names: none')
     p.add_argument('files', nargs='*', type=Path)
     args = p.parse_args()
+    global OURS
+    OURS = str(args.exe.resolve()) if args.exe else OURS
     args.ref = args.tools / 'ref_tokens.exe'
     args.work = args.work or args.tools.parent / 'tokens'
     args.texts = [f.read_text(encoding='utf-8') for f in (HERE.parent / 'src' / 'vocab.asm', HERE / 'tokens.py')]
