@@ -239,4 +239,5 @@ struc LY                        ; a layer
   .follows      resd 1          ;   1 = it takes the ones that the layer before has chosen
   .extent       resd 1          ;   and how many distances these are
   .phys         resd 1          ; its number in the model file, where layers run several times
+                alignb 8        ; (whole layers are copied)
 endstruc
