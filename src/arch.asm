@@ -29,6 +29,7 @@ F_KEXPERT       equ F_KGATE | F_KNORM | F_KSCALE
 F_EMBDRMS       equ 0x80000             ; a norm without weights right after the embedding
 F_QGATE         equ 0x100000            ; the matrix of the queries gives gates for the result too
 F_BAREV         equ 0x200000            ; a norm without weights for every value
+F_BAREOUT       equ 0x400000            ;   and for the result of every head
 
 LAYERS_MAX      equ 512
 
@@ -64,6 +65,15 @@ rc_rope_kv      resq 1                  ; a list that says it for every layer, o
 rc_swa_plain    resd 1                  ; 1 = sliding window layers rotate without scaling
 rc_rope_first   resd 1                  ; the first layers that rotate in any case
 rc_vocab        resd 1                  ; tokens, if the matrices have rows for more
+rc_groups       resd 1                  ; the experts stand in this many groups,
+rc_groups_used  resd 1                  ;   and only those of the best ones are asked
+rc_value_used   resd 1                  ; experts that make the values of a token
+rc_norm_groups  resd 1                  ; the norms look at this many parts of a vector, one by one
+rc_gate_act     resd 1                  ; what the gates of attention go through: f(x),
+rc_gate_beta    resd 1                  ;   or f(b x) / b
+loop_count      resd 1                  ; all layers run so many times,
+loop_layers     resd 1                  ;   this many of them,
+loop_bare       resd 1                  ;   without a norm in between
 rc_situ         resd 4                  ; the numbers of ACT_SITU
 rc_clamp_act    resd 1                  ; ACT_CLAMPED or ACT_CLAMPED_IN: how the limits below work
 rc_limit_exp    resd LAYERS_MAX         ; limits for gate and up of the experts of a layer, 0 = none
@@ -214,6 +224,15 @@ arch_table:
   ARCH "qwen4exp",      F_MNORM,                        ACT_SILU,  GATE_SOFTMAX, su_qwen4
   ARCH "inkling2",      F_NOROPE | F_SWA | F_KSCALE,    ACT_SITU,  GATE_SIGMOID, su_inkling2
   ARCH "inkling2_loop", F_NOROPE | F_SWA | F_KSCALE,    ACT_SITU,  GATE_SIGMOID, su_inkling2_loop
+  ARCH "minicpm5_moe",  F_KEXPERT,                      ACT_SILU,  GATE_SIGMOID, 0
+  ARCH "nanbeige",      F_ADJ,                          ACT_SILU,  GATE_SOFTMAX, su_nanbeige
+  ARCH "k2-horizon",    F_KEXPERT,                      ACT_SILU,  GATE_SIGMOID, su_k2_horizon
+  ARCH "bailingmoe3",   F_ADJ | F_KEXPERT,              ACT_SILU,  GATE_SIGMOID, su_bailingmoe3
+  ARCH "kimi-linear",   F_NOROPE | F_MNORM | F_KGATE | F_KSCALE, ACT_SILU,  GATE_SIGMOID, su_kimi_linear
+  ARCH "flint",         F_SWA | F_KEXPERT,              ACT_SILU,  GATE_SIGMOID, su_flint
+  ARCH "aion",          F_SWA,                          ACT_SILU,  GATE_SOFTMAX, su_aion
+  ARCH "laguna",        F_SWA | F_DENSE1 | F_KEXPERT,   ACT_SILU,  GATE_SIGMOID, su_laguna
+  ARCH "muse-spark",    F_ADJ | F_SWA | F_EMBDRMS | F_BAREOUT | F_KEXPERT, ACT_SILU, GATE_SIGMOID, su_muse_spark
   ARCH "mamba",         0,                              ACT_SILU,  GATE_SOFTMAX, su_mamba
   ARCH "mamba2",        0,                              ACT_SILU,  GATE_SOFTMAX, su_mamba2
   ARCH "jamba",         F_NOROPE,                       ACT_SILU,  GATE_SOFTMAX, su_jamba
@@ -223,6 +242,7 @@ arch_table:
   ARCH "nemotron_h_moe", F_NOROPE | F_KNORM | F_KSCALE, ACT_RELU2, GATE_SIGMOID, su_nemotron_h
   ARCH "lfm2",          F_SWA,                          ACT_SILU,  GATE_SOFTMAX, su_lfm2
   ARCH "lfm2moe",       F_MNORM | F_KGATE,              ACT_SILU,  GATE_SOFTMAX, su_lfm2
+  ARCH "lfm3",          F_SWA,                          ACT_SILU,  GATE_SOFTMAX, su_lfm3
         dd      0, 0
         db      0, 0, 0
 
@@ -244,6 +264,7 @@ f_50:           dd 50.0
 f_256:          dd 256.0
 f_1p4:          dd 1.4
 f_0p1:          dd 0.1
+f_ln2:          dd 0.6931471805599453
 
 section .text
 
@@ -270,13 +291,20 @@ section .text
         mov     [%2], eax
 %endmacro
 
-; KEY_FLT "key", variable, address of the default
-%macro KEY_FLT 3
+; KEY_FLT "key", variable [, address of the default]
+%macro KEY_FLT 2-3
         LSTR    rdi, esi, %1
         call    kv_arch
+  %if %0 == 3
         movss   xmm0, [%3]
         test    rax, rax
         jz      %%set
+  %else
+        test    rax, rax
+        jnz     %%there
+        DIE     "the model file does not say ", %1
+%%there:
+  %endif
         mov     rdi, rax
         call    kv_flt
 %%set:
@@ -397,6 +425,7 @@ arch_load:                              ; after gguf_open: everything up to the 
         mov     [rc_embd_scale], eax
         mov     [rc_residual], eax
         mov     [rc_logit_scale], eax
+        mov     dword [rc_gate_act], ACT_SIGMOID
         SETFN   rc_shape, shape_std
         SETFN   rc_layer, layer_std
         SETFN   rc_attn, attn_std
@@ -490,8 +519,16 @@ arch_load:                              ; after gguf_open: everything up to the 
         ; experts
         test    dword [rc_flags], F_KGATE
         jz      .no_gate_key
-        KEY_INT ".expert_gating_func",          rc_gating, [rc_gating]
+        mov     ecx, [rc_gating]
+        push    rcx
+        KEY_INT ".expert_gating_func",          rc_gating, 0
+        pop     rcx
+        cmp     dword [rc_gating], 0
+        jne     .no_gate_key
+        mov     [rc_gating], ecx
 .no_gate_key:
+        KEY_INT ".expert_group_count",          rc_groups, 0
+        KEY_INT ".expert_group_used_count",     rc_groups_used, 0
         test    dword [rc_flags], F_KNORM
         jz      .no_norm_key
         KEY_INT ".expert_weights_norm",         rc_moe_norm, [rc_moe_norm]
@@ -1199,6 +1236,137 @@ su_muse_glimmer:
         SETF    rc_post_eps, f_1e_8
         KEY_FLT ".final_logit_softcapping", rc_final_cap, f_30
         jmp     su_command_r
+
+su_flint:                               ; a list says which layers rotate, all of them in the same way
+        mov     eax, [rope_base]
+        mov     [rope_base_swa], eax
+        LSTR    rdi, esi, ".attention.rope_pattern"
+        call    kv_arch
+        mov     [rc_rope_kv], rax
+        ret
+
+su_laguna:                              ; gates of attention that may be larger than 1
+        SWA_DEFAULT 0, 4
+        mov     dword [rc_gate_act], ACT_SOFTPLUS
+su_aion:
+        mov     dword [rc_swa_plain], 1
+        ret
+
+su_k2_horizon:
+        KEY_INT ".attention.group_norm_groups", rc_norm_groups, 1
+        KEY_INT ".attention.value_expert_used_count", rc_value_used, 0
+        mov     dword [rc_gate_act], ACT_SOFTPLUS
+        SETF    rc_gate_beta, f_ln2     ; log2(1 + 2^x)
+        ret
+
+su_nanbeige:                            ; all layers run several times, with caches of their own each time
+        KEY_INT ".num_loops", loop_count, 1
+        KEY_INT ".skip_loop_final_norm", loop_bare, 0
+        call    ink_number
+        mov     edx, [hp_layers]
+        mov     [loop_layers], edx
+        mov     eax, [loop_count]
+        dec     eax
+        cmp     eax, LAYERS_MAX
+        jae     .bad
+        inc     eax
+        imul    eax, edx
+        cmp     eax, LAYERS_MAX
+        ja      .bad
+        mov     [hp_layers], eax
+        mov     r8d, edx
+        xor     edx, edx
+.repeat:
+        lea     eax, [rdx+r8]
+        cmp     eax, [hp_layers]
+        jae     .repeated
+        call    layer_copy
+        inc     edx
+        jmp     .repeat
+.repeated:
+        SETFN   rc_shape, .shape
+        SETFN   rc_layer, .layer
+        ret
+.bad:
+        DIE     "the layers of this model run too often"
+.shape:
+        push    r14
+        mov     r14d, [r15+LY.phys]     ; what the file says about it
+        call    shape_std
+        pop     r14
+        ret
+.layer:
+        call    layer_std
+        lea     eax, [r14+1]
+        cmp     eax, [hp_layers]
+        je      .ret
+        cmp     dword [loop_bare], 0
+        jne     .ret
+        xor     edx, edx
+        div     dword [loop_layers]
+        test    edx, edx
+        jnz     .ret
+        lea     rdi, [model_slots + G_OUT_NORM]
+        jmp     plan_build.norm_x
+.ret:
+        ret
+
+su_muse_spark:                          ; x = x * alpha + part(x) * beta, with experts in every layer
+        mov     dword [rc_rope_when], ROPE_SWA
+        mov     dword [rc_swa_plain], 1
+        KEY_FLT ".post_norm_epsilon", rc_post_eps
+        KEY_FLT ".final_logit_softcapping", rc_final_cap, f_zero
+        KEY_FLT ".logit_scale", rc_logit_scale, f_one
+        SETFN   rc_layer, .layer
+        ret
+.layer:
+        NORM    S_ATTN_NORM, REF(B_T, 0), REF(B_X, 0), [hp_embd]
+        mov     esi, REF(B_T, 0)
+        mov     edx, REF(B_T, 0)
+        call    attn_std
+        call    .post_norm
+        mov     edi, S_ATTN_ALPHA
+        call    .mix
+        NORM    S_FFN_NORM, REF(B_T, 0), REF(B_X, 0), [hp_embd]
+        mov     esi, REF(B_T, 0)
+        mov     edx, REF(B_T, 0)
+        call    ffn_std
+        mov     edi, S_POST_FFN         ; here the weights come before the norm
+        mov     esi, REF(B_T, 0)
+        call    .times
+        call    .post_norm
+        mov     edi, S_FFN_ALPHA
+.mix:
+        push    rdi
+        mov     esi, REF(B_X, 0)
+        call    .times
+        pop     rdi
+        add     edi, S_ATTN_BETA - S_ATTN_ALPHA
+        mov     esi, REF(B_T, 0)
+        call    .times
+        mov     esi, REF(B_X, 0)
+        mov     edx, REF(B_T, 0)
+        mov     ecx, [hp_embd]
+        jmp     e_add
+.times:                                 ; esi *= the weights in the slot edi
+        lea     rdi, [r15+rdi]
+        mov     rdx, [rdi+SL.w]
+        test    rdx, rdx
+        jz      slot_missing
+        lea     rdi, [c_mulp]
+        mov     ecx, [hp_embd]
+        jmp     e_vector
+.post_norm:                             ; without weights
+        xor     edi, edi
+        mov     esi, REF(B_T, 0)
+        mov     edx, esi
+        mov     ecx, [hp_embd]
+        xor     r8d, r8d
+        xor     r9d, r9d
+        call    e_norm
+        mov     ecx, [rc_post_eps]
+        mov     [rax+OP.f], ecx
+        ret
 
 su_minicpm:
         KEY_FLT ".embedding_scale", rc_embd_scale, f_12

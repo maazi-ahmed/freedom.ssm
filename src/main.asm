@@ -51,6 +51,7 @@
 %include "inkling.asm"
 %include "gemma.asm"
 %include "mla.asm"
+%include "kimi.asm"
 %include "mamba.asm"
 %include "engine.asm"
 %include "load.asm"

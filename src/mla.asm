@@ -246,6 +246,7 @@ attn_mla:                               ; esi = input, edx = result
         mov     r13d, [rc_kv_rank]
         add     r13d, ebx
         GSLOT   S_KV_A, [rsp+4], r13d
+        call    attn_gate_in
         HAS     S_Q_A, .direct
         mov     rax, [r15+S_Q_A+SL.w]
         mov     r13d, [rax+TN.ne1]
@@ -264,6 +265,8 @@ attn_mla:                               ; esi = input, edx = result
         mov     r13d, [rc_kv_rank]
         NORM    S_KV_A_NORM, [rsp+4], [rsp+4], r13d
         ; the last floats of queries and keys rotate
+        cmp     qword [r15+LY.rope], 0
+        je      .no_rope
         lea     rdi, [c_rope]
         mov     esi, [rsp+4]
         add     esi, r13d
@@ -285,6 +288,7 @@ attn_mla:                               ; esi = input, edx = result
         call    col_op
         mov     rcx, [r15+LY.rope]
         mov     [rax+OP.p], rcx
+.no_rope:
         sub     ebp, ebx                ; floats that do not rotate
         HAS     S_K_B, .old
 
@@ -314,10 +318,26 @@ attn_mla:                               ; esi = input, edx = result
         mov     r9d, [hp_hv]
         mov     r10d, r9d
         call    e_heads_mul
+        mov     r12d, [at_gate]         ; a gate for every head
+        test    r12d, r12d
+        jz      .no_gate
+        cmp     r12d, [r15+LY.heads]
+        jne     not_supported
+        call    gate_act
+        lea     rdi, [c_heads_mul]
+        mov     esi, REF(B_W, 0)
+        mov     edx, REF(B_E, 0)
+        mov     ecx, [hp_hv]
+        mov     r8d, [r15+LY.heads]
+        xor     r9d, r9d
+        call    col_op
+.no_gate:
         mov     r12d, REF(B_W, 0)
         jmp     .out
 
 .old:                                   ; keys and values for every head
+        cmp     dword [at_gate], 0
+        jne     not_supported
         mov     r12d, [hp_hv]
         add     r12d, ebp
         mov     esi, [rsp+4]

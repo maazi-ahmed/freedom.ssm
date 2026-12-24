@@ -218,7 +218,7 @@ su_inkling2_loop:
         jbe     .repeat
         dec     edx
         lea     eax, [rdx+r10]
-        call    .copy
+        call    layer_copy
         jmp     .move
 .repeat:                                ; every layer that is added is like the one a core before it
         mov     edx, [ink_from]
@@ -227,10 +227,10 @@ su_inkling2_loop:
         jz      ink_settings
         dec     r10d
         lea     eax, [rdx+r9]
-        call    .copy
+        call    layer_copy
         inc     edx
         jmp     .layer
-.copy:                                  ; the layer edx becomes the layer eax too
+layer_copy:                             ; the layer edx becomes the layer eax too
         lea     rdi, [layers]
         mov     rsi, rdi
         imul    rax, rax, LY_size

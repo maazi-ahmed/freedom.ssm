@@ -94,10 +94,10 @@ MOE = set('''llama4 cohere2moe grok qwen2moe qwen3moe qwen3next qwen3vlmoe qwen3
     arctic deepseek deepseek2 deepseek32 dots3note deepseek4 glm4moe glm-dsa exaone-moe bailingmoe bailingmoe2
     bailingmoe3 dots1 afmoe ernie4_5-moe hunyuan-moe hy_v3 hy_v4 gpt-oss lfm2moe smallthinker llada-moe grovemoe
     minimax-01 minimax-m2 minimax-m3 rnd1 mimo2 kimi-linear kimi-k3 glm5-next step35 mistral4 mellum laguna
-    maple granitemoe inkling2 inkling2_loop'''.split())
+    maple granitemoe inkling2 inkling2_loop minicpm5_moe flint muse-spark'''.split())
 MLA = set('deepseek2 deepseek32 glm-dsa dots3note kimi-linear bailingmoe3 kimi-k3 glm5-next mistral4 hy_v4'.split())
-HYBRID = set('plamo2 jamba nemotron_h nemotron_h_moe granitehybrid lfm2 lfm2moe kimi-linear bailingmoe3 kimi-k3'.split())
-SWA_LIST = set('cohere2moe mimo2 step35 spark2_5 muse-glimmer granite_swa dots3note maple'.split())
+HYBRID = set('plamo2 jamba nemotron_h nemotron_h_moe granitehybrid lfm2 lfm2moe lfm3 kimi-linear bailingmoe3 kimi-k3'.split())
+SWA_LIST = set('cohere2moe mimo2 step35 spark2_5 muse-glimmer muse-spark granite_swa dots3note maple flint'.split())
 
 
 def meta(arch, moe):
@@ -107,13 +107,14 @@ def meta(arch, moe):
     if arch == 'gemma3n': embd, heads, ff, layers = 64, 1, 96, 22
     if arch == 'deepseek4': embd, heads, ff, layers = 512, 8, 1024, 4
     if arch in ('step35', 'laguna'): embd = 160
-    if arch in ('qwen3', 'muse-glimmer', 'afmoe'): heads = 4
+    if arch in ('qwen3', 'muse-glimmer', 'afmoe', 'minicpm5_moe'): heads = 4
+    if arch == 'aion': heads, layers = 6, 4
     if arch in MLA: embd, heads, ff = 128, 1, 192
-    if arch in ('nemotron_h', 'nemotron_h_moe'): layers = 3
+    if arch in ('nemotron_h', 'nemotron_h_moe', 'lfm3'): layers = 3
     if arch == 'smollm3' or arch == 'exaone4': layers = 5
     if arch in ('inkling2', 'inkling2_loop'): vocab, embd, heads, ff, layers = 130, 128, 4, 48, 6
-    kv_heads = {'qwen3': 1, 'muse-glimmer': 2, 'afmoe': 2, 'deepseek4': 1}.get(arch, heads)
-    head = embd // heads
+    kv_heads = {'qwen3': 1, 'muse-glimmer': 2, 'muse-spark': 2, 'afmoe': 2, 'deepseek4': 1, 'minicpm5_moe': 2, 'aion': 2}.get(arch, heads)
+    head = 64 if arch == 'aion' else embd // heads * (2 if arch == 'minicpm5_moe' else 1)
     m = {'vocab_size': vocab, 'context_length': ctx, 'embedding_length': embd, 'features_length': embd,
          'block_count': layers, 'leading_dense_block_count': 1, 'feed_forward_length': ff,
          'use_parallel_residual': False, 'logit_scale': 1.0, 'full_attention_interval': 2,
@@ -157,7 +158,18 @@ def meta(arch, moe):
                   'attention.key_length_swa': head, 'attention.value_length_swa': head,
                   'rope.freq_base_swa': 10000.0, 'attention.sliding_window_pattern': [i % 5 != 4 for i in range(layers)]})
     if arch in SWA_LIST: m['attention.sliding_window_pattern'] = [i % 2 for i in range(layers)]
+    if arch == 'lfm3': m.update({'attention.sliding_window_pattern': [0, 0, 1], 'rope.freq_base': 1000000.0, 'rope.freq_base_swa': 10000.0})
     if arch == 'maple': m['swiglu_clamp_exp'] = 7.0
+    if arch == 'flint': m['attention.rope_pattern'] = m['attention.sliding_window_pattern']
+    if arch in ('aion', 'minicpm5_moe'): m.update({'attention.key_length': head, 'attention.value_length': head})
+    if arch == 'aion':
+        m.update({'rope.dimension_count': head, 'attention.sliding_window_pattern': [1, 0, 1, 1], 'rope.freq_base': 32000.0, 'rope.freq_base_swa': 10000.0,
+                  'rope.scaling.type': 'yarn', 'rope.scaling.factor': 16.0, 'rope.scaling.original_context_length': 16})
+    if arch == 'muse-spark':
+        m.update({'post_norm_epsilon': 1e-5, 'rope.freq_base_swa': 10000.0, 'final_logit_softcapping': 30.0, 'moe_latent_size': embd // 2,
+                  'expert_weights_scale': 1.0, 'expert_weights_norm': True})
+    if arch == 'bailingmoe3':
+        m.update({'swiglu_clamp_exp': [4.0 * (i % 2) for i in range(layers)], 'swiglu_clamp_shexp': [5.0 * (i % 2) for i in range(layers)]})
     if arch in ('inkling2', 'inkling2_loop'):
         m.update({'vocab_size_unpadded': vocab - 2, 'attention.relative_length': 16, 'attention.relative_extent': 16, 'attention.qk_clip': 0.25,
                   'attention.relative_clip': 0.1, 'attention.log_scale_floor': 4, 'attention.log_scale_alpha': 0.1, 'attn_res.block_size': 2,
@@ -169,6 +181,9 @@ def meta(arch, moe):
         m.update({'expert_feed_forward_length': ff, 'expert_shared_feed_forward_length': ff // 2,
                   'expert_latent_length': ff, 'interleave_moe_layer_step': 2, 'expert_count': 2, 'expert_used_count': 2,
                   'expert_shared_count': 1, 'expert_gating_func': 2, 'expert_group_scale': 1.0, 'experts_per_group': 1})
+        if arch == 'flint': m['expert_weights_norm'] = True
+        if arch == 'minicpm5_moe': m.update({'expert_weights_scale': 3.66, 'expert_weights_norm': True})
+        if arch == 'k2-horizon': m.update({'attention.value_expert_count': 2, 'attention.value_expert_used_count': 2})
     return m
 
 
@@ -180,6 +195,7 @@ PLAIN = ['', '-bias', '-output.weight -rope']
 # some graphs of llama.cpp forget a bias that their files never have
 GELU = set('phi2 gpt2 starcoder starcoder2 codeshell falcon bloom mpt gemma4'.split())  # they use a rough table
 ONLY_PLAIN = ['-bias', '-bias -output.weight -rope']
+NO_QKV = ' -attn_q.bias -attn_k.bias -attn_v.bias'
 TEXT_VL = ' rope.dimension_sections=[24,20,20,0] rope.freq_base=5000000.0'  # the last pairs do not turn in llama.cpp
 TESTS = {
     'llama': PLAIN + ['moe expert_count=5 expert_used_count=3', 'attention.head_count=4 attention.head_count_kv=2 -rope',
@@ -209,11 +225,12 @@ TESTS = {
     'exaone4': ['', 'attention.sliding_window=0'], 'exaone-moe': [''],
     'bailingmoe': PLAIN, 'bailingmoe2': PLAIN, 'dots1': [''], 'arcee': PLAIN, 'afmoe': [''], 'ernie4_5-moe': ONLY_PLAIN,
     'hunyuan-dense': [''], 'hunyuan_vl': [''], 'hunyuan-moe': [''], 'hy_v3': ['-dense_too', '-expert_bias'], 'smollm3': PLAIN, 'gpt-oss': [''],
-    'lfm2': ['', '-output.weight', 'attention.sliding_window=0', 'shortconv.l_cache=7'], 'lfm2moe': [''], 'smallthinker': [''], 'seed_oss': PLAIN, 'apertus': ['-q_norm.bias -k_norm.bias', '-bias'],
+    'lfm2': ['', '-output.weight', 'attention.sliding_window=0', 'shortconv.l_cache=7'], 'lfm2moe': [''], 'lfm3': ['', '-output.weight -post_attention_norm -post_ffw_norm', 'shortconv.l_cache=7 attention.head_count=[4,0,4] attention.head_count_kv=[2,0,1]', 'attention.head_count=4 attention.head_count_kv=[2,0,2] attention.key_length=128 attention.value_length=128 attention.sliding_window=9'],
+    'smallthinker': [''], 'seed_oss': PLAIN, 'apertus': ['-q_norm.bias -k_norm.bias', '-bias'],
     'minimax-m2': [''], 'mimo2': [v + ' -attn_q.bias -attn_k.bias -attn_v.bias' for v in ('-dense_too', '-expert_bias')], 'step35': [''], 'spark2_5': PLAIN, 'maincoder': [''], 'muse-glimmer': [''],
     'mellum': [''], 'pangu-embedded': ['-rope', '-output.weight -rope'], 'llama4': ['', 'expert_count=5 expert_used_count=3', 'attention.sliding_window=8192 rope.freq_base_swa=5000.0', 'attention.rope_pattern=[1,0,0,1]'],
     'deci': PLAIN + ['-rope -attn_output.bias block_count=4 attention.head_count=[2,2,0,2] attention.head_count_kv=[2,0,0,1] feed_forward_length=[384,256,384,192]'], 'grok': [''],
-    'deepseek2': ['', 'expert_count=5 expert_used_count=3', 'attention.head_count=3 expert_gating_func=1',
+    'deepseek2': ['', 'expert_count=5 expert_used_count=3', 'expert_count=8 expert_used_count=3 expert_group_count=4 expert_group_used_count=2', 'expert_count=12 expert_used_count=4 expert_group_count=3 expert_group_used_count=1 expert_weights_scale=2.5 expert_weights_norm=true', 'attention.head_count=3 expert_gating_func=1',
                   'rope.scaling.type=yarn rope.scaling.factor=4.0 rope.scaling.original_context_length=64 rope.scaling.yarn_log_multiplier=0.0707',
                   'attention.key_length_mla=0 attention.value_length_mla=0 attention.key_length=96 attention.value_length=48 attention.head_count=4 attention.head_count_kv=4'],
     'mistral4': ['', 'attention.temperature_scale=0.1 attention.temperature_length=16',
@@ -233,6 +250,17 @@ TESTS = {
     'mamba': ['ssm.state_size=16', 'ssm.state_size=16 ssm.dt_b_c_rms=true'], 'mamba2': ['', '-output.weight', 'ssm.time_step_rank=8 ssm.group_count=1'],
     'jamba': ['ssm.state_size=16', 'ssm.state_size=16 moe expert_count=5 expert_used_count=3'], 'falcon-h1': ['-rope -attn_output.bias', '-rope -attn_output.bias ssm.time_step_rank=8'],
     'granitehybrid': ['', 'moe expert_count=5 expert_used_count=3', 'rope.scaling.finetuned=false'], 'nemotron_h': [''],
+    'minicpm5_moe': PLAIN + ['expert_count=5 expert_used_count=3', '-gate.weight'], 'flint': PLAIN + ['expert_count=5 expert_used_count=3', 'attention.sliding_window=9 attention.rope_pattern=[1,1]'],
+    'aion': PLAIN + ['rope.scaling.type=none', 'attention.sliding_window=9 attention.sliding_window_pattern=[0,1,1,0]'],
+    'laguna': ['', 'expert_count=5 expert_used_count=3 block_count=5 attention.head_count=[2,1,2,1,2] attention.head_count_kv=1'],
+    'nanbeige': PLAIN + ['num_loops=2', 'num_loops=3 skip_loop_final_norm=true -output.weight', 'num_loops=2 block_count=3 attention.head_count_kv=1 -rope'],
+    'k2-horizon': PLAIN + ['moe', 'moe expert_count=5 expert_used_count=3 attention.value_expert_count=4 attention.value_expert_used_count=2 expert_weights_norm=true expert_weights_scale=1.5',
+                           '-attn_gate -q_norm -k_norm attention.group_norm_groups=4', 'moe attention.value_expert_count=0 attention.value_expert_used_count=0 attention.head_count=4 attention.head_count_kv=2 -attn_v_gate.bias'],
+    'bailingmoe3': [v + NO_QKV for v in ('', 'expert_count=8 expert_used_count=3 expert_group_count=4 expert_group_used_count=2 expert_weights_norm=true expert_weights_scale=2.5',
+                                         'block_count=4 attention.head_count=2 attention.head_count_kv=[0,0,1,0] kda.head_dim=48 kda.gate_lower_bound=-3.0 ssm.conv_kernel=3 swiglu_clamp_exp=0.5 swiglu_clamp_shexp=0.25')],
+    'kimi-linear': [v + NO_QKV for v in ('', 'expert_count=5 expert_used_count=3 expert_weights_scale=2.446',
+                                         'block_count=4 attention.head_count=2 attention.head_count_kv=[0,0,1,0] kda.head_dim=48 ssm.conv_kernel=2')],
+    'muse-spark': ['', 'expert_count=5 expert_used_count=3 expert_weights_scale=1.5 logit_scale=0.5 post_norm_epsilon=0.1', 'attention.sliding_window=9 attention.sliding_window_pattern=[1,1] attention.head_count_kv=1'],
     'nemotron_h_moe': ['moe expert_count=5 expert_used_count=3', 'moe expert_count=5 expert_used_count=3 moe_latent_size=64 expert_weights_norm=true expert_weights_scale=2.5'], 'plamo2': [''],
 }
 FILES = {'q4_0': 2, 'q4_1': 3, 'q8_0': 7, 'q5_0': 8, 'q5_1': 9, 'q2_k': 10, 'q3_k_m': 12, 'q4_k_m': 15, 'q5_k_m': 17,

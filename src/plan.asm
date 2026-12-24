@@ -473,6 +473,83 @@ b_crop:                                 ; from here on only the last token matte
 
 ; ---- execution -------------------------------------------------------------
 
+%ifdef TRACE    ; for tests/trace.py: every operation of the first column and what came out (with -t 1)
+        [map symbols bin/trace.map]
+trace_op:
+        test    ebx, ebx
+        jnz     .ret
+        SAVE    rbx, rbp, r12, r13, r14
+        mov     rax, [r15+OP.fn]
+        lea     rcx, [b_mul]
+        cmp     rax, rcx
+        je      .matrices
+        mov     ebp, [r15+OP.to]
+        call    .line
+        jmp     .done
+.matrices:
+        mov     r12, [r15+OP.p]
+        mov     r13d, [r15+OP.m]
+.matrix:
+        mov     ebp, [r12+8]
+        call    .line
+        mov     rcx, [r12]
+        mov     rdi, [rcx+TN.name]
+        mov     esi, [rcx+TN.nlen]
+        call    out_str
+        add     r12, 16
+        dec     r13d
+        jnz     .matrix
+.done:
+        RESTORE rbx, rbp, r12, r13, r14
+.ret:
+        ret
+.line:                                  ; function, buffer, first float, n, m, floats
+        mov     edi, 10
+        call    out_char
+        mov     edi, '@'
+        call    out_char
+        mov     rdi, [r15+OP.fn]
+        lea     rax, [image_base]
+        sub     rdi, rax
+        call    out_hex
+        mov     edi, ebp
+        shr     edi, 24
+        call    .number
+        mov     edi, ebp
+        and     edi, 0xFFFFFF
+        call    .number
+        mov     edi, [r15+OP.n]
+        call    .number
+        mov     edi, [r15+OP.m]
+        call    .number
+        mov     eax, ebp
+        shr     eax, 24
+        jz      .empty
+        mov     eax, ebp
+        call    ref_at
+        mov     r14, rax
+        xor     ebx, ebx
+.float:
+        mov     edi, ' '
+        call    out_char
+        movss   xmm0, [r14+rbx*4]
+        mov     edi, 7
+        call    out_f32
+        inc     ebx
+        cmp     ebx, 6
+        jb      .float
+.empty:
+        xor     ebx, ebx
+        mov     edi, ' '
+        jmp     out_char
+.number:
+        push    rdi
+        mov     edi, ' '
+        call    out_char
+        pop     rdi
+        jmp     out_dec
+%endif
+
 job_columns:                            ; one chunk per column
         SAVE    rbx, rbp, r12, r13, r14, r15
         mov     r14d, edi
@@ -483,6 +560,9 @@ job_columns:                            ; one chunk per column
         mov     r15, [run_from]
 .op:
         call    [r15+OP.fn]
+%ifdef TRACE
+        call    trace_op
+%endif
         add     r15, OP_size
         cmp     r15, [run_to]
         jb      .op
@@ -535,6 +615,10 @@ decode:
 .alone:
         mov     r15, r12
         call    [r12+OP.fn]
+%ifdef TRACE
+        xor     ebx, ebx
+        call    trace_op
+%endif
         add     r12, OP_size
         jmp     .step
 .done:

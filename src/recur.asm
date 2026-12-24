@@ -392,7 +392,19 @@ not_supported:
 
 ; ---- short convolutions (LFM2) ------------------------------------------------------
 
+su_lfm3:                                ; the layers with a window rotate with other angles
+        mov     dword [rc_swa_plain], 1
+        jmp     su_lfm2.convolution
 su_lfm2:
+        SWA_DEFAULT 0, 0                ; if there is a window, then for every layer
+        mov     qword [hp_swa_kv], 0
+        lea     rax, [model_slots]
+        cmp     qword [rax+G_OUT_NORM+SL.w], 0
+        jne     .convolution
+        mov     rcx, [rax+G_EMBD_NORM+SL.w]     ; the name that the files really have
+        mov     [rax+G_OUT_NORM+SL.w], rcx
+        mov     qword [rax+G_EMBD_NORM+SL.w], 0
+.convolution:
         call    recur_settings
         KEY_INT ".shortconv.l_cache", rc_conv
         mov     eax, [rc_conv]
@@ -403,15 +415,6 @@ su_lfm2:
         jnz     not_supported
         SETFN   rc_shape, .shape
         SETFN   rc_attn, attn_conv
-        SWA_DEFAULT 0, 0                ; if there is a window, then for every layer
-        mov     qword [hp_swa_kv], 0
-        lea     rax, [model_slots]
-        cmp     qword [rax+G_OUT_NORM+SL.w], 0
-        jne     .ret
-        mov     rcx, [rax+G_EMBD_NORM+SL.w]     ; the name that the files really have
-        mov     [rax+G_OUT_NORM+SL.w], rcx
-        mov     qword [rax+G_EMBD_NORM+SL.w], 0
-.ret:
         ret
 .shape:                                 ; layers without heads for keys have a convolution
         mov     rdi, [hp_kvheads_kv]

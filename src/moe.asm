@@ -34,7 +34,8 @@ heads_mats      resd 1                  ; matrices of one multiplication if ever
 section .text
 
 ; The scores a (n of them) become choices.  m = experts per token, p = numbers added
-; for the choice only, i = GATE_*, j = 1: the weights add up to 1 (2: tiny ones too), f = scale of them
+; for the choice only, i = GATE_*, j = 1: the weights add up to 1 (2: tiny ones too), f = scale of them,
+; g = groups of experts, step = how many of them stay
 c_route:
         AT      r12, to
         mov     r13d, [moe_row]
@@ -83,6 +84,10 @@ c_route:
         inc     ecx
         cmp     ecx, [r15+OP.n]
         jb      .copy
+        cmp     dword [r15+OP.g], 1
+        jbe     .one_group
+        call    route_groups
+.one_group:
         ; the best ones, one after the other
         xor     edx, edx
 .choose:
@@ -144,6 +149,61 @@ c_route:
         addss   xmm0, [f_1e_20]
         jmp     .divide
 
+; Only the experts of the best groups may be chosen.  A group is as good as its two best experts
+; together.  r14 = what decides, a float per expert
+route_groups:
+        mov     eax, [r15+OP.n]
+        lea     r9, [r14+rax*4]         ; how good the groups are
+        xor     edx, edx
+        div     dword [r15+OP.g]
+        mov     r8d, eax                ; experts of a group
+        mov     rsi, r14
+        xor     r10d, r10d
+.group:
+        movss   xmm0, [f_minus_inf]     ; the best one
+        movaps  xmm1, xmm0              ;   and the second
+        xor     ecx, ecx
+.expert:
+        movss   xmm2, [rsi+rcx*4]
+        movaps  xmm3, xmm2
+        minss   xmm3, xmm0
+        maxss   xmm0, xmm2
+        maxss   xmm1, xmm3
+        inc     ecx
+        cmp     ecx, r8d
+        jb      .expert
+        addss   xmm0, xmm1
+        movss   [r9+r10*4], xmm0
+        lea     rsi, [rsi+r8*4]
+        inc     r10d
+        cmp     r10d, [r15+OP.g]
+        jb      .group
+        mov     r11d, [r15+OP.g]
+        sub     r11d, [r15+OP.step]
+.leave:                                 ; the worst of those that are left goes
+        xor     eax, eax
+        movss   xmm0, [r9]
+        mov     ecx, 1
+.look:
+        movss   xmm1, [r9+rcx*4]
+        ucomiss xmm1, xmm0
+        ja      .better
+        movaps  xmm0, xmm1
+        mov     eax, ecx
+.better:
+        inc     ecx
+        cmp     ecx, [r15+OP.g]
+        jb      .look
+        mov     dword [r9+rax*4], 0x7F800000
+        imul    eax, r8d
+        lea     rdi, [r14+rax*4]
+        mov     ecx, r8d
+        mov     eax, 0xFF800000
+        rep     stosd
+        dec     r11d
+        jnz     .leave
+        ret
+
 section .rdata
         align   4, db 0
 f_tiny_sum:     dd 6.103515625e-5
@@ -152,7 +212,8 @@ section .text
 
 ; a = the weighted sum of what the chosen experts make of b.  n = floats, m = experts per
 ; token, p = the layer, i = activation, q = its numbers, j = kinds of weights: of the matrices that go in
-; (bits 0-7) and out (bits 8-15), and MOE_FIRST in bit 16
+; (bits 0-7) and out (bits 8-15), and MOE_FIRST in bit 16;  f = epsilon of the norm of what each expert says;
+; step = floats that come out if the experts have only matrices that go in (0: they have both)
 b_moe:
         SAVE    r12, r13, r14
         mov     r12, [r15+OP.p]
@@ -237,7 +298,7 @@ b_moe:
         mov     r13, [r12+S_GATE_EXPS+SL.w]
         test    r13, r13
         jz      .only_up
-        call    .experts
+        call    .experts                ; (and then there is a matrix that goes out)
         mov     r14, [r12+S_DOWN_EXPS+SL.w]
         mov     r14d, [r14+TN.ne0]
         add     r14d, 15
@@ -250,6 +311,8 @@ b_moe:
         lea     rdi, [job_moe_act]
         mov     esi, [moe_slots]
         call    pool_run
+        cmp     dword [r15+OP.step], 0
+        jne     .sum
         ; and the one that goes out
         mov     eax, REF(B_MG, 0)
         call    .begin
@@ -258,6 +321,7 @@ b_moe:
         lea     rax, [bufs + B_MD*BF_size]
         call    .experts_to
         call    mm_run
+.sum:
         lea     rdi, [job_moe_sum]
         mov     esi, [d_cols]
         call    pool_run
@@ -420,6 +484,9 @@ job_moe_act:                            ; one chunk per slot: act(gate) * up, in
         SAVE    rbx, rbp, r12, r13, r14, r15
         mov     r15, [run_from]
         mov     r14, [r15+OP.p]
+        mov     ebp, [r15+OP.step]
+        test    ebp, ebp
+        jnz     .next
         mov     rax, [r14+S_DOWN_EXPS+SL.w]
         mov     ebp, [rax+TN.ne0]
 .next:
@@ -462,6 +529,8 @@ job_moe_act:                            ; one chunk per slot: act(gate) * up, in
 .only:
         call    act_plain
 .quant:
+        cmp     dword [r15+OP.step], 0
+        jne     .next
         mov     rax, [r14+S_DOWN_EXPS+SL.w]
         mov     r13, [rax+TN.turn]
         test    r13, r13
@@ -528,7 +597,7 @@ job_moe_sum:                            ; one chunk per column
         CHUNK   ebx, .done
         AT      r12, to
         mov     rdi, r12
-        mov     ecx, [r15+OP.n]
+        call    .floats
         add     ecx, 15
         and     ecx, -16
         xor     eax, eax
@@ -543,6 +612,10 @@ job_moe_sum:                            ; one chunk per column
         push    rbx
         mov     ebx, eax
         mov     eax, REF(B_MD, 0)
+        cmp     dword [r15+OP.step], 0
+        je      .out
+        mov     eax, REF(B_MG, 0)
+.out:
         call    ref_at
         push    rax
         mov     rdi, rax
@@ -550,16 +623,42 @@ job_moe_sum:                            ; one chunk per column
         add     rsi, S_DOWN_EXPS
         mov     ecx, [r15+OP.n]
         call    moe_more
+        movss   xmm0, [f_one]
+        mov     rax, [r15+OP.p]
+        mov     rax, [rax+S_EXP_NORM+SL.w]
+        test    rax, rax
+        jz      .no_norm
+        ; times weights, and then all have the same length
+        mov     rdi, [rsp]
+        mov     rsi, [rax+TN.data]
+        mov     ecx, [r15+OP.n]
+        call    [k_mulv]
+        mov     ecx, [r15+OP.n]
+        mov     rdi, [rsp]
+        lea     rdi, [rdi+rcx*4]
+        neg     ecx
+        and     ecx, 15
+        xor     eax, eax
+        rep     stosd
+        mov     rdi, [rsp]
+        mov     ecx, [r15+OP.n]
+        call    [k_sumsq]
+        cvtsi2ss xmm1, dword [r15+OP.n]
+        divss   xmm0, xmm1
+        addss   xmm0, [r15+OP.f]
+        sqrtss  xmm1, xmm0
+        movss   xmm0, [f_one]
+        divss   xmm0, xmm1
+.no_norm:
         pop     rsi
         pop     rbx
-        mov     rax, [moe_w]
-        movss   xmm0, [rax+r14*4]
         test    dword [r15+OP.j], MOE_FIRST << 16
-        jz      .weighted
-        movss   xmm0, [f_one]
+        jnz     .weighted
+        mov     rax, [moe_w]
+        mulss   xmm0, [rax+r14*4]
 .weighted:
         mov     rdi, r12
-        mov     ecx, [r15+OP.n]
+        call    .floats
         call    [k_axpy]
         inc     ebp
         cmp     ebp, [r15+OP.m]
@@ -567,6 +666,11 @@ job_moe_sum:                            ; one chunk per column
         jmp     .next
 .done:
         RESTORE rbx, rbp, r12, r13, r14, r15
+        ret
+.floats:                                ; -> ecx = floats of the result
+        mov     ecx, [r15+OP.step]
+        test    ecx, ecx
+        cmovz   ecx, [r15+OP.n]
         ret
 
 ; ---- activation functions by number -----------------------------------------
