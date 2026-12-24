@@ -90,6 +90,7 @@
         SOURCE  "server.asm"
         SOURCE  "apis.asm"
         SOURCE  "embed.asm"
+        SOURCE  "gpu.asm"
         SOURCE  "command.asm"
 
 TOKENS_MAX      equ CTX_MAX

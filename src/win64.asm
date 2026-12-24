@@ -141,8 +141,11 @@ ctrl_handler:                           ; Windows calls it: ecx = event
 crash_handler:                          ; Windows calls it: rcx = EXCEPTION_POINTERS
         mov     rax, [rcx]
         cmp     dword [rax], 0xC0000000
-        jae     .fatal
-        xor     eax, eax                ; not ours, keep searching
+        jb      .not_ours
+        cmp     dword [rax], 0xE06D7363 ; thrown inside a graphics driver, which catches it
+        jne     .fatal
+.not_ours:
+        xor     eax, eax                ; keep searching
         ret
 .fatal:
         mov     r12, rax

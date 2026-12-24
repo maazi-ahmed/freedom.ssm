@@ -51,7 +51,7 @@ freedom list | rm | bench
 freedom --help                                 all options
 ```
 
-The options have the names they have in llama.cpp, so its command lines work here too: `freedom -hf unsloth/Qwen3.5-4B-GGUF:Q4_K_M -c 8192 --temp 0.7`. Options for graphics cards are accepted and do nothing.
+The options have the names they have in llama.cpp, so its command lines work here too: `freedom -hf unsloth/Qwen3.5-4B-GGUF:Q4_K_M -c 8192 --temp 0.7`. Options for graphics cards are accepted and do nothing yet: models run on the processor. On Windows `freedom devices` shows the graphics processors that Vulkan finds, and tries a multiplication on each.
 
 The reply can be made to follow a form: `-j '{"type": "object", …}'` (a JSON schema) or `--grammar 'root ::= "yes" | "no"'` (GBNF, the grammars of llama.cpp).
 
@@ -151,6 +151,7 @@ The program for ARM64 is made from the same source: a tool translates it, instru
 | `attn.asm`, `mla.asm`, `moe.asm`, `recur.asm`, `mamba.asm`, `rwkv.asm` | attention, experts, short convolutions, state space layers, RWKV |
 | `gemma.asm`, `gemma3n.asm`, `qwen4.asm`, `deepseek.asm`, `kimi.asm`, `inkling.asm`, `nemochonk.asm`, `hyper.asm`, `steer.asm`, `plamo2.asm`, `hrm.asm`, `chameleon.asm`, `graniteswitch.asm`, `zaya1.asm`, `variants.asm` | what only some families have |
 | `sparse.asm`, `turn.asm` | attention that chooses what it looks at; matrices that were turned before they were rounded |
+| `gpu.asm`, `spirv.inc` | graphics processors through Vulkan, with their programs written as SPIR-V instructions; the beginning of it |
 | `threads.asm`, `engine.asm` | the processor cores, the memory |
 | `sample.asm`, `probs.asm` | the choice of the next token, and how likely it was |
 | `chat.asm`, `request.asm` | conversations and requests |

@@ -8,6 +8,8 @@ command:
         lea     rdi, [talk_arena]
         call    use_arena
         call    read_texts
+        cmp     dword [opt_devices], 0
+        jne     command_devices
         cmp     dword [opt_list], 0
         jne     command_list
         cmp     qword [opt_search], 0

@@ -33,6 +33,7 @@ opt_raw         resd 1
 opt_bench       resd 1
 opt_special     resd 1
 opt_list        resd 1
+opt_devices     resd 1
 opt_pull        resd 1
 opt_run         resd 1                  ; in this window, even without a model
 opt_serve       resd 1
@@ -202,6 +203,7 @@ word_table:
         COMMAND word_serve,  "serve", "server"
         COMMAND word_pull,   "pull", "download"
         COMMAND word_list,   "list", "ls", "models"
+        COMMAND word_devices, "devices"
         COMMAND word_search, "search"
         COMMAND word_remove, "rm", "remove"
         COMMAND word_embed,  "embed", "embedding"
@@ -220,7 +222,8 @@ help_text:
         db "  freedom serve [MODEL]                  chat page and API (OpenAI format) on http://127.0.0.1:8137", 10
         db "  freedom embed MODEL -p TEXT            the text as a vector, for models made for that", 10
         db "  freedom search WORDS                   looks for models on Hugging Face", 10
-        db "  freedom pull | list | rm | bench       downloads, shows, deletes, measures models", 10, 10
+        db "  freedom pull | list | rm | bench       downloads, shows, deletes, measures models", 10
+        db "  freedom devices                        shows and tries the graphics processors", 10, 10
         db "The options of llama.cpp work too:  freedom -hf USER/REPO:Q4_K_M -c 8192 --temp 0.7", 10, 10
         db "Model", 10
         db "  -m,  --model FILE           a GGUF file", 10
@@ -276,6 +279,9 @@ word_serve:
 word_pull:
         mov     dword [opt_pull], 1
         jmp     word_model
+word_devices:
+        mov     dword [opt_devices], 1
+        ret
 word_list:
         mov     dword [opt_list], 1
         ret
