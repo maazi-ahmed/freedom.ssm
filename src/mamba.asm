@@ -9,6 +9,7 @@ SCAN_GROUP      equ 64                  ; channels of one chunk of the older kin
 section .mbss
         alignb  4
 rc_mamba1       resd 1                  ; 1 = the older kind
+rc_ssm_eps      resd 1                  ; for the norm of the result, 0 = as for all norms
 rc_ssm_rms      resd 1                  ; 1 = its parts have norms without weights
 no_crop         resd 1                  ; 1 = another part of this layer still remembers something
 
@@ -542,7 +543,7 @@ attn_mamba:                             ; esi = input, edx = result
         mov     ecx, ebx
         call    buf_use
         call    plan_keeps
-        mov     edi, (1 << B_X) | (1 << B_A) | (1 << B_C)
+        mov     edi, (1 << B_X) | (1 << B_A) | (1 << B_C) | (1 << B_P)
         call    layer_crop
         mov     edi, ACT_SILU
         mov     esi, r12d
@@ -563,6 +564,10 @@ attn_mamba:                             ; esi = input, edx = result
         mov     r8d, [rc_group]
         mov     r9d, ecx
         call    e_norm
+        mov     ecx, [rc_ssm_eps]
+        test    ecx, ecx
+        jz      .no_norm
+        mov     [rax+OP.f], ecx
 .no_norm:
         mov     esi, REF(B_A, 0)
         mov     edx, ebx

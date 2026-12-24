@@ -1312,6 +1312,11 @@ attn_std:
         call    attn_gate_in
         call    blocks_in
         call    g_run
+        cmp     qword [rc_raw], 0
+        je      .not_raw
+        mov     edx, ebx
+        call    [rc_raw]
+.not_raw:
         call    attn_apart
         call    values_routed
         mov     esi, [at_vin]

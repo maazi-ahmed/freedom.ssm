@@ -104,6 +104,7 @@ rc_add          resq 1                  ; how the parts of a layer are added to 
 rc_ffn          resq 1                  ;   and its feed forward
 rc_more         resq 1                  ; or 0: more matrices with the input of attention,
 rc_gates        resq 1                  ;   what is done to the ecx gates of a dense network (B_G) first,
+rc_raw          resq 1                  ;   what is done to the queries, keys and values (edx floats, when one matrix made them),
 rc_values       resq 1                  ;   what else is done to the values,
 rc_heads        resq 1                  ;   to the results of the heads,
 rc_scores       resq 1                  ;   and to the scores of the tokens
@@ -303,6 +304,7 @@ arch_table:
   ARCH "nemochonk",     F_NOROPE | F_KEXPERT,           ACT_RELU2_SOFT, GATE_SIGMOID, su_nemochonk
   ARCH "dots3note",     F_ADJ | F_SWA | F_KEXPERT,      ACT_SILU,  GATE_SIGMOID, su_dots3note
   ARCH "mistral-large4", F_ADJ | F_KEXPERT,             ACT_SILU,  GATE_SOFTMAX, su_large4
+  ARCH "metis16",       F_NOROPE,                       ACT_SILU,  GATE_CHOSEN,  su_metis
   ARCH "hy_v4",         F_ADJ | F_KEXPERT,              ACT_SILU,  GATE_SIGMOID, su_hy_v4
   ARCH "hy_v4_flash",   F_ADJ | F_SWA | F_KEXPERT,      ACT_SILU,  GATE_SIGMOID, su_hy_v4_flash
   ARCH "glm5-next",     F_NOROPE | F_KEXPERT,           ACT_SILU,  GATE_SIGMOID, su_glm5next

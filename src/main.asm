@@ -89,6 +89,7 @@
         SOURCE  "chameleon.asm"
         SOURCE  "hrm.asm"
         SOURCE  "graniteswitch.asm"
+        SOURCE  "metis.asm"
         SOURCE  "zaya1.asm"
         SOURCE  "engine.asm"
         SOURCE  "load.asm"

@@ -95,7 +95,7 @@ MOE = set('''llama4 cohere2moe grok qwen2moe qwen3moe qwen3next qwen3vlmoe qwen3
     bailingmoe3 dots1 afmoe ernie4_5-moe hunyuan-moe hy_v3 hy_v4 hy_v4_flash gpt-oss lfm2moe smallthinker llada-moe grovemoe
     minimax-01 minimax-m2 minimax-m3 rnd1 mimo2 kimi-linear kimi-k3 kimi-k31 glm5-next step35 mistral4 mistral-large4 mellum laguna
     maple granitemoe inkling2 inkling2_loop minicpm5_moe flint muse-spark maion-coder bienenelfe1 kolibri1 ergo
-    beam nemochonk zaya1 raon1 xing4_0'''.split())
+    beam nemochonk zaya1 raon1 xing4_0 metis16'''.split())
 MLA = set('deepseek2 deepseek32 glm-dsa dots3note kimi-linear bailingmoe3 kimi-k3 kimi-k31 glm5-next mistral4 mistral-large4 hy_v4 hy_v4_flash raon1 xing4_0'.split())
 HYBRID = set('plamo2 jamba nemotron_h nemotron_h_moe granitehybrid lfm2 lfm2moe lfm3 kimi-linear bailingmoe3 kimi-k3 kimi-k31'.split())
 # llama.cpp lets it choose blocks only with the fast attention; that rounds the caches of layers without an index to F16
@@ -118,7 +118,7 @@ def meta(arch, moe):
     if arch in ('qwen3', 'muse-glimmer', 'afmoe', 'minicpm5_moe', 'maion-coder', 'beam', 'ricursive', 'limite'): heads = 4
     if arch == 'aion': heads, layers = 6, 4
     if arch in MLA: embd, heads, ff = 128, 1, 192
-    if arch in ('mistral-large4', 'hy_v4_flash'): layers = 4
+    if arch in ('mistral-large4', 'hy_v4_flash', 'metis16'): layers = 4
     if arch in ('nemotron_h', 'nemotron_h_moe', 'lfm3'): layers = 3
     if arch == 'smollm3' or arch == 'exaone4': layers = 5
     if arch in ('inkling2', 'inkling2_loop'): vocab, embd, heads, ff, layers = 130, 128, 4, 48, 6
@@ -179,6 +179,9 @@ def meta(arch, moe):
                   'attention.indexer.head_count': 2, 'attention.indexer.key_length': 96, 'ple.layers': [1], 'ple.ngram_size': 3, 'ple.heads_per_ngram': 2, 'embedding_length_per_layer_input': 32,
                   'ple.layer_multipliers': (U64, [3, 5, 7]), 'ple.head_offsets': (U64, [0, 7, 18, 31]), 'ple.head_vocab_sizes': (U64, [7, 11, 13, 17]),
                   'engram.pad_token_id': 1, 'engram.token_map': (I32, list(range(vocab))), 'expert_latent_length': 64})
+    if arch == 'metis16':
+        m.update({'attention.head_count_kv': [heads * (1 - i % 2) for i in range(layers)], 'metis.pass_count': 2, 'metis.memory_length': 64, 'metis.route_length': 32,
+                  'metis.continuation_logit_limit': 4.0, 'attention.pass_lora_rank': 8, 'hyper_connection.count': 4, 'ssm.norm_epsilon': 1e-5, 'moe_latent_size': embd // 2})
     if arch in ('hy_v4', 'hy_v4_flash'):
         m.update({'hyper_connection.count': 4, 'hyper_connection.epsilon': 1e-6, 'hyper_connection.magnitude': 2.0, 'swiglu_clamp_exp': 10.0,
                   'expert_weights_scale': 1.0, 'expert_weights_norm': True, 'attention.indexer.types': [1 - i % 2 for i in range(layers)]})
@@ -407,6 +410,8 @@ TESTS = {
                     'block_count=5 attention.sliding_window_pattern=[0,1,1,0,0] attention.indexer.types=[1,0,0,1,1] attention.head_count=[3,2,4,1,2] attention.sliding_window=7 attention.indexer.kpool=3 attention.indexer.top_k=9 attention.indexer.head_count=24 '
                     'attention.indexer.key_length=80 expert_count=5 expert_used_count=3 expert_weights_scale=2.5 swiglu_clamp_exp=0.5 hyper_connection.count=3 hyper_connection.magnitude=1.5 hyper_connection.epsilon=0.01 '
                     'rope.freq_base_swa=5000.0 -exp_probs_b expert_latent_length=0'],
+    'metis16': ['', 'attention.head_count=4 attention.head_count_kv=[0,2,0,2] ssm.norm_epsilon=0.1 metis.continuation_logit_limit=0.25', 'metis.pass_count=1', 'block_count=8 metis.pass_count=2 attention.head_count_kv=[1,1,0,0,1,1,0,0]',
+                'block_count=6 metis.pass_count=3 attention.head_count_kv=[0,1,0,1,0,1] hyper_connection.count=3 metis.memory_length=32 metis.route_length=48 expert_count=6 expert_used_count=3 ssm.group_count=1 attention.pass_lora_rank=16'],
     'xing4_0': ['', 'expert_count=5 expert_used_count=3 expert_weights_scale=2.5 expert_weights_norm=true attention.head_count=3 hyper_connection.sinkhorn_iterations=1',
                 'rope.scaling.type=yarn rope.scaling.factor=4.0 rope.scaling.original_context_length=64 rope.scaling.yarn_log_multiplier=0.0707 expert_gating_func=1 -output.weight',
                 'hyper_connection.sinkhorn_iterations=3 hyper_connection.epsilon=0.01 attention.layer_norm_rms_epsilon=0.001 leading_dense_block_count=0 -exp_probs_b'],
