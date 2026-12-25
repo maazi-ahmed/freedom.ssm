@@ -17,7 +17,6 @@
 HEAD_MAX        equ 65536               ; longest head of a request
 BODY_MAX        equ 64 << 20            ;   and what follows it
 OUT_ROOM        equ 16384
-SEND_PIECE      equ 4096                ; so much fits when a connection takes something at all
 CONN_MAX        equ 200                 ; connections at the same time
 CONN_REFUSED    equ 56                  ; above them, so many are told that it is too many
 REQUEST_TIME    equ 30000000            ; microseconds in which a request has to be there, and more for what is long:
@@ -129,18 +128,14 @@ send_now:                               ; rsi, edx = data
         test    r13d, r13d
         jz      .sent
         mov     rdi, [rbx+CN.sock]
-        call    plat_can_send
+        mov     rsi, r12
+        mov     edx, r13d
+        call    plat_send_now
         test    eax, eax
         jz      .slow
-        mov     rsi, r12
-        mov     edx, SEND_PIECE
-        cmp     edx, r13d
-        cmova   edx, r13d
-        add     r12, rdx
-        sub     r13d, edx
-        call    .send
-        cmp     dword [rbx+CN.gone], 0
-        je      .piece
+        add     r12, rax
+        sub     r13d, eax
+        jmp     .piece
 .sent:
         RESTORE r12, r13
         ret

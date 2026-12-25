@@ -37,6 +37,7 @@ SOCK_REUSE      equ 4                   ;   the port is free as soon as the prog
 SOCK_RECV_TIME  equ 0x1006
 SOCK_SEND_TIME  equ 0x1005
 SEND_QUIET      equ 0                   ; (the signal for a side that is gone is passed over)
+SEND_NOW        equ 0x80                ; do not wait when the buffer is full
 
 SIG_DISK        equ 10                  ; a file that is used as memory cannot be read
 CRASH_PLACE     equ 24                  ; where the address is that was wrong

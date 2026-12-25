@@ -743,18 +743,14 @@ plat_gone:                              ; rdi = socket -> eax = 1: the other sid
         RESTORE rbx
         ret
 
-plat_can_send:                          ; rdi = socket -> eax = 1: some thousand bytes can be sent without waiting
-        mov     eax, edi
-        bts     rax, 34                 ; POLLOUT
-        push    rax
-        mov     rdi, rsp
-        mov     esi, 1
-        xor     edx, edx
-        SYS     poll
-        test    eax, eax
-        setne   al                      ; (an error will be found while sending)
-        movzx   eax, al
-        pop     rcx
+plat_send_now:                          ; rdi = socket, rsi = data, edx = bytes -> eax = bytes sent without waiting, 0 = none
+        mov     r10d, SEND_QUIET | SEND_NOW
+        xor     r8d, r8d
+        xor     r9d, r9d
+        SYS     sendto
+        test    rax, rax
+        mov     ecx, 0
+        cmovle  eax, ecx
         ret
 
 plat_no_more:                           ; rdi = socket: nothing more will be sent

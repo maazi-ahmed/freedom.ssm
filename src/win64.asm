@@ -950,17 +950,33 @@ plat_gone:                              ; rdi = socket -> eax = 1: the other sid
         RESTORE rbx
         ret
 
-plat_can_send:                          ; rdi = socket -> eax = 1: some thousand bytes can be sent without waiting
+plat_send_now:                          ; rdi = socket, rsi = data, edx = bytes -> eax = bytes sent without waiting, 0 = none
+        SAVE    rbx, r12, r13
+        mov     rbx, rdi
+        mov     r12, rsi
+        mov     r13d, edx
         push    0x0010                  ; WSAPOLLFD: the socket, POLLWRNORM
-        push    rdi
+        push    rbx
         mov     rcx, rsp
         mov     edx, 1
         xor     r8d, r8d
         WCALL   WSAPoll
-        test    eax, eax
-        setne   al                      ; (an error will be found while sending)
-        movzx   eax, al
         add     rsp, 16
+        test    eax, eax
+        jle     .no
+        mov     r8d, 4096
+        cmp     r8d, r13d
+        cmova   r8d, r13d
+        mov     rcx, rbx
+        mov     rdx, r12
+        xor     r9d, r9d
+        WCALL   send
+        test    eax, eax
+        jg      .ret
+.no:
+        xor     eax, eax
+.ret:
+        RESTORE rbx, r12, r13
         ret
 
 plat_no_more:                           ; rdi = socket: nothing more will be sent
