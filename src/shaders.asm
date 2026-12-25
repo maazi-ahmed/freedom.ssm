@@ -2038,9 +2038,11 @@ AT_ROWS         equ 4                   ; cells that an invocation looks at toge
 %define an_cols     PAR(9)
 %define an_first    PAR(10)             ; the first column is this token of the batch
 %define an_cap      PAR(11)
+%define an_end      PAR(12)             ; word offset in PTR(4) of per-token see_end (J(7) = 3)
         GREG    %$c0
         GREG    %$qb, 8                  ; where the queries of a column begin
         GREG    %$pos, 8
+        GREG    %$end, 8
         GREG    %$acc, 32
         GREG    %$new, 32
         GREG    %$m, 8                   ; the largest score
@@ -2097,6 +2099,10 @@ AT_ROWS         equ 4                   ; cells that an invocation looks at toge
         gmad    R(%$qb, kc, 1), GROUP_X, an_hk, %$v
         gadd    %$t, %$t, an_first
         gadd    R(%$pos, kc, 1), %$u, %$t
+        jwhen   J(7), EQ, I(3)
+        gadd    %$v, an_end, %$t
+        gld     R(%$end, kc, 1), PTR(4), %$v
+        jfi
         jwhen   J(7), EQ, I(1)
         gldf    %$t, PTR(5), GROUP_X
         gvar    R(%$m, kc, 1), %$t
@@ -2217,7 +2223,11 @@ AT_ROWS         equ 4                   ; cells that an invocation looks at toge
         gsub    %$ago, %$last, %$ago       ; its position
         gadd    %$w, %$j, J(kr)
         jrep    kc, J(3)
+        jwhen   J(7), EQ, I(3)
+        gcmp    LE, %$see, %$ago, R(%$end, kc, 1)
+        jelse
         gcmp    LE, %$see, %$ago, R(%$pos, kc, 1)
+        jfi
         gand    %$see, %$see, %$ok
         jwhen   J(7), EQ, I(2)
         gdiv    %$u, R(%$pos, kc, 1), an_window
@@ -2402,6 +2412,7 @@ fa_t            equ 40                  ; which 64 floats
         GREG    %$c0
         GREG    %$col
         GREG    %$pos
+        GREG    %$end
         GREG    %$m
         GREG    %$mn
         GREG    %$l
@@ -2496,6 +2507,10 @@ fa_t            equ 40                  ; which 64 floats
         gmad    %$qb, GROUP_X, an_hk, %$v
         gadd    %$t, %$col, an_first
         gadd    %$pos, %$u, %$t
+        jwhen   J(7), EQ, I(3)
+        gadd    %$v, an_end, %$t
+        gld     %$end, PTR(4), %$v
+        jfi
         jwhen   J(7), EQ, I(1)
         gldf    %$t, PTR(5), GROUP_X
         gvar    %$m, %$t
@@ -2602,7 +2617,11 @@ fa_t            equ 40                  ; which 64 floats
         gcmp    LE, %$see, %$ago, %$last
         gand    %$ok, %$ok, %$see
         gsub    %$ago, %$last, %$ago
+        jwhen   J(7), EQ, I(3)
+        gcmp    LE, %$see, %$ago, %$end
+        jelse
         gcmp    LE, %$see, %$ago, %$pos
+        jfi
         gand    %$see, %$see, %$ok
         jwhen   J(7), EQ, I(2)
         gdiv    %$u, %$pos, an_window

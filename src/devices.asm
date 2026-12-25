@@ -48,6 +48,7 @@ gpu_all_can     resd 1                  ; 1 = what follows the layers can go
 gpu_wished      resd 1                  ; what gpu_wish said for this model
 gpu_first_ctx   resd 1                  ; the context before it was made smaller, 0 = it was not,
 gpu_ctx_kept    resd 1                  ;   1 = that does not help
+gpu_see_off     resd 1                  ; word offset of see_end[] in GH.batch (vs_square)
         alignb  8
 gpu_room        resq GPU_MOST           ; bytes that are free,
 gpu_part        resq GPU_MOST           ;   and that belong there
@@ -1131,6 +1132,16 @@ gpu_buffers:                            ; r12 = GD, r13 = GH: buffers, and what 
         dec     ebp
         jmp     .rope
 .ropes:
+        mov     dword [gpu_see_off], 0
+        cmp     dword [vs_square], 0
+        je      .batch_alloc
+        mov     rax, rsi
+        shr     rax, 2
+        mov     [gpu_see_off], eax
+        mov     eax, [n_batch]
+        shl     rax, 2
+        add     rsi, rax
+.batch_alloc:
         mov     rdi, r12
         mov     edx, GPU_BOTH
         lea     rcx, [r13+GH.batch]
@@ -2514,6 +2525,37 @@ piece_over:                             ; what this batch needs is put where the
         dec     r8d
         jmp     .rope
 .ropes_done:
+        cmp     dword [vs_square], 0
+        je      .see_done
+        mov     r8d, [gr_runs+GR.pos]   ; first cache position of this batch
+        mov     r9d, [gr_runs+GR.n]     ; tokens in this batch
+        mov     rsi, [cache_ids]
+        xor     ecx, ecx
+.see_tok:
+        cmp     ecx, r9d
+        jae     .see_done
+        lea     eax, [r8+rcx]
+        mov     edx, [rsi+rax*4]
+        cmp     edx, IMG_BASE
+        jb      .see_put
+        shr     edx, 16                 ; picture serial
+        lea     r10d, [rcx+1]
+.see_pic:
+        cmp     r10d, r9d
+        jae     .see_put
+        lea     r11d, [r8+r10]
+        mov     r11d, [rsi+r11*4]
+        shr     r11d, 16
+        cmp     r11d, edx
+        jne     .see_put
+        inc     eax
+        inc     r10d
+        jmp     .see_pic
+.see_put:
+        mov     [rdi+rcx*4], eax
+        inc     ecx
+        jmp     .see_tok
+.see_done:
         mov     rdi, [rbp+GH.up+GM.map]
         xor     edx, edx
 .up:
@@ -2909,6 +2951,8 @@ piece_program:                          ; r12 = GO: for all columns, or for ever
 .value:                                 ; eax = FX_* -> eax, 0 = none of them.  rbx = the text, 0 = all
         cmp     eax, FX_COLS
         je      .cols
+        cmp     eax, FX_SEE
+        je      .see_off
         test    rbx, rbx
         jz      .none
         cmp     eax, FX_CELLS
@@ -2917,6 +2961,9 @@ piece_program:                          ; r12 = GO: for all columns, or for ever
         je      .skipped
 .none:
         xor     eax, eax
+        ret
+.see_off:
+        mov     eax, [gpu_see_off]
         ret
 .cols:
         mov     eax, [gr_cols]

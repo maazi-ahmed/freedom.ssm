@@ -13,6 +13,7 @@ FX_COLS         equ 1                   ; columns that are calculated,
 FX_CELLS        equ 2                   ;   cells of the caches in use,
 FX_FIRST        equ 3                   ;   the token of the first column,
 FX_PICK         equ 4                   ;   and the one that is wanted
+FX_SEE          equ 5                   ;   word offset of see_end[] in SY_BATCH (vs_square)
 
 ; what an address stands for
 SY_BUF          equ 1                   ; a reference to a buffer,
@@ -623,6 +624,12 @@ g2_attn:
         jnz     .bad
         mov     al, 1
 .no_sinks:
+        cmp     dword [vs_square], 0
+        je      .no_square
+        test    eax, eax
+        jnz     .bad
+        mov     al, 3
+.no_square:
         mov     [rbx+GO.j1+28], eax
         mov     [rbx+GO.j2+28], eax
         mov     [rbx+GO.j3+28], eax
@@ -665,7 +672,7 @@ g2_attn:
         FIX     FX_COLS
         FIX     FX_FIRST
         NUM     [rc_softcap]
-        NUM     0
+        FIX     FX_SEE
         NUM     0
 .ret:
         RESTORE rbx, r12, r13
