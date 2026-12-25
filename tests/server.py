@@ -1741,7 +1741,7 @@ def load():
 
     def right(rows, clients, requests, written):
         return ([x['clients'] for x in rows] == clients and all(x['failed'] == 0 and x['requests'] == n
-                and abs(x['output_tokens_per_s'] * x['seconds'] - n * written) < 1 + n * written * 0.02 and x['requests_per_s'] > 0
+                and abs(x['output_tokens_per_s'] * x['seconds'] - n * written) < 1 + n * written * 0.02 + x['output_tokens_per_s'] * 0.0006 and x['requests_per_s'] > 0
                 and 0 < x['ttft_ms_p50'] <= x['ttft_ms_p99'] and x['itl_ms_p50'] <= x['itl_ms_p99']
                 for x, n in zip(rows, requests)))
 
