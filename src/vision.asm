@@ -8,7 +8,7 @@
 ; has, IMG_BASE | picture << 16 | vector.  Two different pictures never get
 ; the same numbers, so the cache is never taken for the wrong one.
 ;
-; Encoders: Gemma 3 (SigLIP) here, Qwen2-VL and Qwen2.5-VL in qwenvl.asm.
+; Encoders: Gemma 3 (SigLIP) here, Qwen2-VL, Qwen2.5-VL and Qwen3-VL in qwenvl.asm.
 ; They run on the processor, in floats; their matrices, the products of
 ; attention included, go through the job of mul.asm with a scratch memory
 ; of their own.
@@ -21,10 +21,11 @@ IMG_BASE        equ 0x40000000
 VK_GEMMA3       equ 0                   ; kinds of encoders
 VK_QWEN2        equ 1                   ; qwen2vl_merger
 VK_QWEN25       equ 2                   ; qwen2.5vl_merger
+VK_QWEN3        equ 3                   ; qwen3vl_merger
 VI_MOST         equ 64                  ; pictures that are kept
 VIS_ARGS        equ 16                  ; --image options
 VIS_LAYERS      equ 64
-VIS_TNS         equ VIS_LAYERS * 8 + 16
+VIS_TNS         equ VIS_LAYERS * 10 + 16
 VIS_SIDE        equ 2048
 VIS_CHUNK       equ 64                  ; queries whose scores are made at once
 VIS_SCR         equ 1 << 17             ; bytes of scratch for each thread
@@ -177,7 +178,7 @@ vis_key:                                ; rdi, esi = key -> rax = its value
 vis_bad:
         DIE     "the file of --mmproj lacks something or is not what it says"
 vis_other:
-        DIE     "this kind of --mmproj file is not supported yet (Gemma 3, Qwen2-VL and Qwen2.5-VL are)"
+        DIE     "this kind of --mmproj file is not supported yet (Gemma 3, Qwen2-VL, Qwen2.5-VL and Qwen3-VL are)"
 
 vis_three:                              ; rdi, esi = key, rdx = three floats
         SAVE    rbx
@@ -403,6 +404,12 @@ vis_begin:
         LSTR    rdx, ecx, "gemma3"
         call    str_eq
         je      .gemma
+        mov     ebx, VK_QWEN3
+        mov     rdi, r12
+        mov     esi, r13d
+        LSTR    rdx, ecx, "qwen3vl_merger"
+        call    str_eq
+        je      .qwen
         mov     ebx, VK_QWEN25
         mov     rdi, r12
         mov     esi, r13d
@@ -424,8 +431,6 @@ vis_begin:
         mov     [vs_end_at], rax
         mov     dword [vs_end_n], VQ_END
         call    qw_begin
-        mov     eax, [vs_out]
-        mov     [vs_width], eax
         RESTORE rbx, rbp, r12, r13, r14, r15
         ret
 .no_workers:
@@ -760,10 +765,37 @@ vis_model:
         jne     .other
         jmp     .fits
 .qwen:
+        cmp     dword [vs_kind], VK_QWEN3
+        je      .qwen3
         LSTR    rdx, ecx, "qwen2vl"
         call    str_eq
         jne     .other
         mov     edi, 1
+        call    qw_model
+        jmp     .fits
+.qwen3:
+        mov     rbx, rdi
+        mov     r12d, esi
+        LSTR    rdx, ecx, "qwen3vl"
+        call    str_eq
+        je      .qwen3_ok
+        mov     rdi, rbx
+        mov     esi, r12d
+        LSTR    rdx, ecx, "qwen3vlmoe"
+        call    str_eq
+        je      .qwen3_ok
+        mov     rdi, rbx
+        mov     esi, r12d
+        LSTR    rdx, ecx, "qwen35"
+        call    str_eq
+        je      .qwen3_ok
+        mov     rdi, rbx
+        mov     esi, r12d
+        LSTR    rdx, ecx, "qwen35moe"
+        call    str_eq
+        jne     .other
+.qwen3_ok:
+        mov     edi, 2
         call    qw_model
 .fits:
         mov     eax, [vs_out]

@@ -2324,6 +2324,10 @@ plan_build:                             ; after bind_tensors; n_ctx and n_batch 
         mov     ecx, [hp_embd]
         movss   xmm0, [rc_embd_scale]
         call    e_scale
+        cmp     dword [vs_deep_n], 0
+        je      .no_deep_begin
+        call    vis_plan_deep_begin
+.no_deep_begin:
         cmp     qword [model_slots + G_TYPES + SL.w], 0
         je      .no_types
         lea     rdi, [model_slots + G_TYPES]    ; all texts are of the first type
@@ -2361,6 +2365,10 @@ plan_build:                             ; after bind_tensors; n_ctx and n_batch 
         mov     rax, [plan_end]
         mov     [rcx+r14*8], rax
         call    [rc_layer]
+        cmp     r14d, [vs_deep_n]
+        jae     .no_deep_layer
+        call    vis_plan_deep
+.no_deep_layer:
         add     r15, LY_size
         inc     r14d
         cmp     r14d, [hp_layers]

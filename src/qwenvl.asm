@@ -1,13 +1,15 @@
 ; ======================================================================
-; qwenvl.asm - the picture encoders of the Qwen vision models (Qwen2-VL
-; and Qwen2.5-VL), and the rotary positions with three numbers that their
-; text models count (M-RoPE).
+; qwenvl.asm - the picture encoders of the Qwen vision models (Qwen2-VL,
+; Qwen2.5-VL and Qwen3-VL / Qwen3.5), and the rotary positions with three
+; numbers that their text models count (M-RoPE and interleaved M-RoPE).
 ;
-; The encoder is a transformer over patches of 14 x 14 pixels, taken in
-; squares of 2 x 2 that the end of it merges into one vector.  Its
-; attention turns queries and keys by row and column; in Qwen2.5 most
-; layers look only inside windows of 8 x 8 patches.  A picture keeps its
-; proportions, so every picture has its own number of vectors.
+; The encoder is a transformer over patches, taken in squares of 2 x 2
+; that the end of it merges into one vector.  Its attention turns queries
+; and keys by row and column; in Qwen2.5 most layers look only inside
+; windows of 8 x 8 patches; Qwen3-VL adds learned position embeddings
+; (resized bilinearly) and deepstack branches whose vectors are added to
+; the early layers of the text model.  A picture keeps its proportions,
+; so every picture has its own number of vectors.
 ;
 ; In the text model the vectors of a picture share one position "in time"
 ; and differ by row and column; what follows the picture goes on at the
@@ -18,6 +20,20 @@
 
 QW_PATCHES      equ 20000               ; no picture has more
 QW_ROPE_BYTES   equ 16384               ; of the cosines and sines of one token
+VIS_DEEP        equ 16                  ; deepstack branches of Qwen3-VL
+
+struc VD                                ; a deepstack feature branch
+  .layer        resd 1                  ; encoder layer index
+  .hid          resd 1                  ; hidden width of fc1 -> fc2
+  .hpad         resd 1
+  .pad          resd 1
+  .norm         resq 1
+  .normb        resq 1
+  .fc1          resq 1
+  .fc1b         resq 1
+  .fc2          resq 1
+  .fc2b         resq 1
+endstruc
 
 struc QV                                ; what one picture is encoded with: as VF, then more
   .vf           resb VF_size
@@ -43,6 +59,9 @@ qw_theta_ln:    dq 9.210340371976184    ; ln 10000
 qw_quick:       dd 1.702
 qw_suffix_qkv:  db "attn_qkv", 0
 qw_suffix_gate: db "ffn_gate", 0
+qw_ds_norm:     db "norm", 0
+qw_ds_fc1:      db "fc1", 0
+qw_ds_fc2:      db "fc2", 0
 
 section .bss
         alignb  8
@@ -50,6 +69,7 @@ vs_kind         resd 1                  ; VK_*
 vs_square       resd 1                  ; 1 = the tokens of a picture see each other, and are read together
 vs_hidden       resd 1                  ; of the projector
 vs_hpad         resd 1
+vs_hpad_max     resd 1                  ; largest hidden width across mm and deepstack
 vs_mpad         resd 1                  ; four patches, rounded up
 vs_opad         resd 1
 vs_pattern      resd 1                  ; every how many layers one looks at everything, 0 = every layer
@@ -61,9 +81,14 @@ vs_mm1          resq 1
 vs_mm1b         resq 1
 vs_pre          resq 1                  ; a norm before the layers, 0 = none
 vs_pre_b        resq 1
+vs_pos_f        resq 1                  ; Qwen3-VL learned position embeddings in floats (s * s * vs_dpad)
+vs_pos_side     resd 1                  ; s (patches to a side)
+vs_deep_n       resd 1                  ; deepstack branches of Qwen3-VL
+vs_dslice       resd 1                  ; floats per deepstack slice in B_P, rounded up to 16
 vs_act          resd 1                  ; of the network: 0 = quick GELU, 1 = GELU, 2 = SiLU
 vs_mrope        resd 1                  ; 1 = positions with three numbers, 2 = interleaved
 vs_sect         resd 4
+vs_deep         resb VIS_DEEP * VD_size
 vs_dims         resd 0x4000             ; of every picture: vectors to a row | rows << 16
 qw_rows         resb 3 * QW_ROPE_BYTES
 section CODE
@@ -91,6 +116,7 @@ qw_flag:
 ; rdi = suffix, esi = layer, edx = 1: the bias, ebx = floats it has -> rax, 0 when there is none
 qw_bias:
         call    vis_block_name
+qw_opt_vec:                             ; rdi, esi = name, ebx = floats -> rax or 0
         push    rdi
         push    rsi
         call    tensor_find
@@ -100,6 +126,57 @@ qw_bias:
         jz      .ret
         jmp     vis_vector
 .ret:
+        ret
+
+; rdi = suffix ("norm", "fc1", "fc2"), esi = layer, edx = 0 (.weight) or 1 (.bias)
+; -> vs_name = "v.deepstack.N.suffix.weight" or ".bias"; rdi = it, esi = bytes
+qw_deep_name:
+        SAVE    r12, r13
+        mov     r12, rdi
+        mov     r13d, edx
+        lea     rdi, [vs_name]
+        mov     dword [rdi], "v.de"
+        mov     dword [rdi+4], "epst"
+        mov     dword [rdi+8], "ack."
+        add     rdi, 12
+        mov     eax, esi
+        cmp     eax, 10
+        jb      .one
+        xor     edx, edx
+        mov     ecx, 10
+        div     ecx
+        add     al, '0'
+        stosb
+        mov     eax, edx
+.one:
+        add     al, '0'
+        stosb
+        mov     al, '.'
+        stosb
+.copy:
+        mov     al, [r12]
+        inc     r12
+        test    al, al
+        jz      .copied
+        stosb
+        jmp     .copy
+.copied:
+        test    r13d, r13d
+        jnz     .bias
+        mov     dword [rdi], ".wei"
+        mov     dword [rdi+4], "ght"
+        add     rdi, 7
+        jmp     .done
+.bias:
+        mov     dword [rdi], ".bia"
+        mov     byte [rdi+4], 's'
+        add     rdi, 5
+.done:
+        lea     rax, [vs_name]
+        sub     rdi, rax
+        mov     esi, edi
+        mov     rdi, rax
+        RESTORE r12, r13
         ret
 
 ; rax = a TN of the file -> rax = my TN of its rows ebp .. ebp + ecx - 1, each of edx numbers
@@ -285,6 +362,63 @@ qw_begin:
         mov     [vs_patch_w], rax
         mov     rdi, r15
         call    plat_free
+        mov     qword [vs_patch_b], 0
+        mov     qword [vs_pos_f], 0
+        mov     dword [vs_pos_side], 0
+        mov     dword [vs_deep_n], 0
+        mov     dword [vs_hpad_max], 0
+        cmp     dword [vs_kind], VK_QWEN3
+        jne     .pre_norm
+        mov     ebx, [vs_d]
+        LSTR    rdi, esi, "v.patch_embd.bias"
+        call    vis_vector
+        mov     [vs_patch_b], rax
+        ; learned position embeddings, decoded to floats for bilinear resizing
+        LSTR    rdi, esi, "v.position_embd.weight"
+        call    tensor_find
+        test    rax, rax
+        jz      vis_bad
+        mov     r14, rax
+        mov     ecx, [vs_d]
+        cmp     [r14+TN.ne0], rcx
+        jne     vis_bad
+        cmp     qword [r14+TN.ne2], 1
+        jne     vis_bad
+        mov     rax, [r14+TN.ne1]
+        mov     ecx, 1
+.sqrt:
+        mov     edx, ecx
+        imul    edx, ecx
+        cmp     rdx, rax
+        jae     .sqrtd
+        inc     ecx
+        cmp     ecx, 256
+        jbe     .sqrt
+        jmp     vis_bad
+.sqrtd:
+        cmp     rdx, rax
+        jne     vis_bad
+        mov     [vs_pos_side], ecx
+        mov     ebp, eax                ; rows = s * s
+        imul    eax, [vs_dpad]
+        call    vis_floats
+        mov     [vs_pos_f], rax
+        mov     r15, rax
+        xor     ebx, ebx
+.pos_row:
+        mov     rdi, r14
+        mov     esi, ebx
+        mov     eax, ebx
+        imul    eax, [vs_dpad]
+        lea     rdx, [r15+rax*4]
+        push    r14
+        mov     r14, [vs_scr]
+        call    tensor_row
+        pop     r14
+        inc     ebx
+        cmp     ebx, ebp
+        jb      .pos_row
+.pre_norm:
 
         ; the norm before the layers, when there is one
         mov     qword [vs_pre], 0
@@ -412,6 +546,87 @@ qw_begin:
         QW_BIAS vs_suffix_n1, VL.n1b, vs_d
         VIS_VECTOR vs_suffix_n2, VL.n2, vs_d, 0
         QW_BIAS vs_suffix_n2, VL.n2b, vs_d
+        ; Qwen3-VL deepstack branch at this encoder layer, when present
+        cmp     dword [vs_kind], VK_QWEN3
+        jne     .layer_next
+        lea     rdi, [qw_ds_fc1]
+        mov     esi, r12d
+        xor     edx, edx
+        call    qw_deep_name
+        call    tensor_find
+        test    rax, rax
+        jz      .layer_next
+        mov     r14, rax                ; fc1.weight
+        mov     eax, [vs_deep_n]
+        cmp     eax, VIS_DEEP
+        jae     vis_bad
+        imul    eax, eax, VD_size
+        lea     r15, [vs_deep]
+        add     r15, rax
+        mov     [r15+VD.layer], r12d
+        imul    ecx, dword [vs_d], 4
+        cmp     [r14+TN.ne0], rcx
+        jne     vis_bad
+        cmp     qword [r14+TN.ne2], 1
+        jne     vis_bad
+        mov     rax, [r14+TN.ne1]
+        lea     rcx, [rax-1]
+        cmp     rcx, 32768
+        jae     vis_bad
+        test    eax, 3
+        jnz     vis_bad
+        mov     [r15+VD.hid], eax
+        mov     ebp, eax
+        add     eax, 15
+        and     eax, -16
+        mov     [r15+VD.hpad], eax
+        cmp     eax, [vs_hpad_max]
+        jbe     .ds_hpad
+        mov     [vs_hpad_max], eax
+.ds_hpad:
+        mov     rax, r14
+        mov     ecx, ebp
+        imul    edx, dword [vs_d], 4
+        call    vis_fit
+        mov     [r15+VD.fc1], rax
+        lea     rdi, [qw_ds_fc1]
+        mov     esi, r12d
+        mov     edx, 1
+        call    qw_deep_name
+        mov     ebx, ebp
+        call    qw_opt_vec
+        mov     [r15+VD.fc1b], rax
+        lea     rdi, [qw_ds_fc2]
+        mov     esi, r12d
+        xor     edx, edx
+        call    qw_deep_name
+        mov     ecx, [vs_out]
+        mov     edx, ebp
+        call    vis_matrix
+        mov     [r15+VD.fc2], rax
+        lea     rdi, [qw_ds_fc2]
+        mov     esi, r12d
+        mov     edx, 1
+        call    qw_deep_name
+        mov     ebx, [vs_out]
+        call    qw_opt_vec
+        mov     [r15+VD.fc2b], rax
+        lea     rdi, [qw_ds_norm]
+        mov     esi, r12d
+        xor     edx, edx
+        call    qw_deep_name
+        imul    ebx, dword [vs_d], 4
+        call    vis_vector
+        mov     [r15+VD.norm], rax
+        lea     rdi, [qw_ds_norm]
+        mov     esi, r12d
+        mov     edx, 1
+        call    qw_deep_name
+        imul    ebx, dword [vs_d], 4
+        call    qw_opt_vec
+        mov     [r15+VD.normb], rax
+        inc     dword [vs_deep_n]
+.layer_next:
         add     r13, VL_size
         inc     r12d
         cmp     r12d, [vs_layers]
@@ -445,6 +660,10 @@ qw_begin:
         add     eax, 15
         and     eax, -16
         mov     [vs_hpad], eax
+        cmp     eax, [vs_hpad_max]
+        jbe     .hpad_ok
+        mov     [vs_hpad_max], eax
+.hpad_ok:
         mov     ecx, [vs_hidden]
         imul    edx, dword [vs_d], 4
         LSTR    rdi, esi, "mm.0.weight"
@@ -463,6 +682,10 @@ qw_begin:
         LSTR    rdi, esi, "mm.2.bias"
         call    vis_vector
         mov     [vs_mm1b], rax
+        mov     eax, [vs_deep_n]
+        inc     eax
+        imul    eax, [vs_out]
+        mov     [vs_width], eax
         call    vis_detach
         mov     dword [vs_on], 1
         RESTORE rbx, rbp, r12, r13, r14, r15
@@ -1086,41 +1309,46 @@ qw_merge:
         ret
 
 ; .m through the two matrices rdi, rsi with their biases rdx, rcx and GELU between them -> the vectors of
-; the squares, at their places in the result, slice r8d of every row
+; the squares, at their places in the result, slice r8d of every row, r9d = hidden width
 qw_project:
         SAVE    rbx, r12, r13, r14, rbp
+        sub     rsp, 16                 ; [rsp] hidden, [rsp+4] hpad
         mov     rbx, rdi
         mov     r12, rsi
         mov     r13, rdx
         mov     r14, rcx
         mov     ebp, r8d
+        mov     [rsp], r9d
+        lea     eax, [r9+15]
+        and     eax, -16
+        mov     [rsp+4], eax
         mov     rsi, [r15+QV.m]
         mov     edx, [vs_mpad]
         shl     edx, 2
         mov     rcx, [r15+QV.mh]
-        mov     r8d, [vs_hpad]
+        mov     r8d, [rsp+4]
         shl     r8d, 2
         mov     r9d, [r15+QV.units]
         call    vis_mul
-        mov     eax, [vs_hpad]
+        mov     eax, [rsp+4]
         shl     eax, 2
         mov     [vj_stride], rax
         mov     rdi, [r15+QV.mh]
         xor     esi, esi
         mov     rdx, r13
-        mov     ecx, [vs_hidden]
+        mov     ecx, [rsp]
         mov     r8d, [r15+QV.units]
         call    vis_add
         mov     rax, [r15+QV.mh]
         mov     [vj_dst], rax
-        mov     eax, [vs_hpad]
+        mov     eax, [rsp+4]
         mov     [vj_n], eax
         lea     rdi, [job_vis_gelu]
         mov     esi, [r15+QV.units]
         call    pool_run
         mov     rdi, r12
         mov     rsi, [r15+QV.mh]
-        mov     edx, [vs_hpad]
+        mov     edx, [rsp+4]
         shl     edx, 2
         mov     rcx, [r15+QV.mo]
         mov     r8d, [vs_opad]
@@ -1157,7 +1385,146 @@ qw_project:
         inc     ebx
         cmp     ebx, [r15+QV.units]
         jb      .unit
+        add     rsp, 16
         RESTORE rbx, r12, r13, r14, rbp
+        ret
+
+; Qwen3-VL: bilinear interpolation (align_corners) of vs_pos_f (s x s) to (gw x gh), added to VF.x
+; r15 = QV
+qw_add_pos:
+        SAVE    rbx, rbp, r12, r13, r14
+        sub     rsp, 24                 ; [rsp] sf_x, [rsp+4] sf_y, [rsp+8] s - 1
+        mov     r12d, [vs_pos_side]     ; s
+        lea     eax, [r12-1]
+        mov     [rsp+8], eax
+        ; sf_x = (gw > 1 && s > 1) ? float(gw - 1) / float(s - 1) : float(gw) / float(s)
+        mov     eax, [r15+QV.gw]
+        mov     ecx, r12d
+        cmp     eax, 1
+        jle     .sfx
+        cmp     ecx, 1
+        jle     .sfx
+        dec     eax
+        dec     ecx
+.sfx:
+        cvtsi2ss xmm0, eax
+        cvtsi2ss xmm1, ecx
+        divss   xmm0, xmm1
+        movss   [rsp], xmm0
+        mov     eax, [r15+QV.gh]
+        mov     ecx, r12d
+        cmp     eax, 1
+        jle     .sfy
+        cmp     ecx, 1
+        jle     .sfy
+        dec     eax
+        dec     ecx
+.sfy:
+        cvtsi2ss xmm0, eax
+        cvtsi2ss xmm1, ecx
+        divss   xmm0, xmm1
+        movss   [rsp+4], xmm0
+        mov     r13, [vs_pos_f]
+        xor     ebx, ebx                ; column
+.col:
+        mov     rax, [r15+QV.order]
+        mov     eax, [rax+rbx*4]
+        movzx   ecx, ax                 ; y
+        shr     eax, 16                 ; x
+        ; y0, y1, dy
+        cvtsi2ss xmm0, ecx
+        divss   xmm0, [rsp+4]
+        cvttss2si r8d, xmm0             ; y0
+        test    r8d, r8d
+        jns     .y0_ge0
+        xor     r8d, r8d
+.y0_ge0:
+        cmp     r8d, [rsp+8]
+        cmovg   r8d, [rsp+8]
+        lea     r9d, [r8+1]             ; y1
+        cmp     r9d, [rsp+8]
+        cmovg   r9d, [rsp+8]
+        cvtsi2ss xmm1, r8d
+        subss   xmm0, xmm1              ; dy
+        xorps   xmm2, xmm2
+        maxss   xmm0, xmm2
+        minss   xmm0, [f_one]           ; xmm0 = dy
+        ; x0, x1, dx
+        cvtsi2ss xmm1, eax
+        divss   xmm1, [rsp]
+        cvttss2si r10d, xmm1            ; x0
+        test    r10d, r10d
+        jns     .x0_ge0
+        xor     r10d, r10d
+.x0_ge0:
+        cmp     r10d, [rsp+8]
+        cmovg   r10d, [rsp+8]
+        lea     r11d, [r10+1]           ; x1
+        cmp     r11d, [rsp+8]
+        cmovg   r11d, [rsp+8]
+        cvtsi2ss xmm3, r10d
+        subss   xmm1, xmm3              ; dx
+        maxss   xmm1, xmm2
+        minss   xmm1, [f_one]           ; xmm1 = dx
+        ; weights: w00=(1-dx)(1-dy), w01=dx(1-dy), w10=(1-dx)dy, w11=dx*dy
+        movss   xmm2, [f_one]
+        subss   xmm2, xmm1              ; 1 - dx
+        movss   xmm3, [f_one]
+        subss   xmm3, xmm0              ; 1 - dy
+        movaps  xmm4, xmm2
+        mulss   xmm4, xmm3              ; w00
+        movaps  xmm5, xmm1
+        mulss   xmm5, xmm3              ; w01
+        movaps  xmm6, xmm2
+        mulss   xmm6, xmm0              ; w10
+        movaps  xmm7, xmm1
+        mulss   xmm7, xmm0              ; w11
+        shufps  xmm4, xmm4, 0
+        shufps  xmm5, xmm5, 0
+        shufps  xmm6, xmm6, 0
+        shufps  xmm7, xmm7, 0
+        ; four rows in vs_pos_f: r00 = y0*s+x0, r01 = y0*s+x1, r10 = y1*s+x0, r11 = y1*s+x1
+        imul    r8d, r12d
+        imul    r9d, r12d
+        lea     eax, [r8+r10]
+        imul    eax, [vs_dpad]
+        lea     rsi, [r13+rax*4]        ; p00
+        lea     eax, [r8+r11]
+        imul    eax, [vs_dpad]
+        lea     rdx, [r13+rax*4]        ; p01
+        lea     eax, [r9+r10]
+        imul    eax, [vs_dpad]
+        lea     r8, [r13+rax*4]         ; p10
+        lea     eax, [r9+r11]
+        imul    eax, [vs_dpad]
+        lea     r9, [r13+rax*4]         ; p11
+        mov     eax, ebx
+        imul    eax, [vs_dpad]
+        mov     rdi, [r15+VF.x]
+        lea     rdi, [rdi+rax*4]
+        xor     ecx, ecx
+.floats:
+        movups  xmm0, [rsi+rcx*4]
+        mulps   xmm0, xmm4
+        movups  xmm1, [rdx+rcx*4]
+        mulps   xmm1, xmm5
+        addps   xmm0, xmm1
+        movups  xmm1, [r8+rcx*4]
+        mulps   xmm1, xmm6
+        addps   xmm0, xmm1
+        movups  xmm1, [r9+rcx*4]
+        mulps   xmm1, xmm7
+        addps   xmm0, xmm1
+        addps   xmm0, [rdi+rcx*4]
+        movups  [rdi+rcx*4], xmm0
+        add     ecx, 4
+        cmp     ecx, [vs_d]
+        jb      .floats
+        inc     ebx
+        cmp     ebx, [r15+VF.n]
+        jb      .col
+        add     rsp, 24
+        RESTORE rbx, rbp, r12, r13, r14
         ret
 
 ; rdi = the picture, fitted (qw_size); rsi = floats for its vectors: vs_width for every square
@@ -1258,7 +1625,7 @@ qw_encode:
         mov     [r15+QV.sin], rax
         call    qw_angles
         QW_ROOM QV.m, r15+QV.units, [vs_mpad]
-        QW_ROOM QV.mh, r15+QV.units, [vs_hpad]
+        QW_ROOM QV.mh, r15+QV.units, [vs_hpad_max]
         QW_ROOM QV.mo, r15+QV.units, [vs_opad]
 
         mov     rdi, [vs_patch_w]
@@ -1272,6 +1639,22 @@ qw_encode:
         call    vis_mul
         mov     rdi, rbx
         call    plat_free
+        cmp     qword [vs_patch_b], 0
+        je      .no_pb
+        mov     eax, [vs_dpad]
+        shl     eax, 2
+        mov     [vj_stride], rax
+        mov     rdi, [r15+VF.x]
+        xor     esi, esi
+        mov     rdx, [vs_patch_b]
+        mov     ecx, [vs_d]
+        mov     r8d, [r15+VF.n]
+        call    vis_add
+.no_pb:
+        cmp     qword [vs_pos_f], 0
+        je      .no_pos
+        call    qw_add_pos
+.no_pos:
 
         mov     eax, [vs_kind]
         cmp     eax, VK_QWEN25
@@ -1291,10 +1674,39 @@ qw_encode:
         mov     r9d, [r15+VF.n]
         call    vis_norm
 .layers:
+        xor     r13d, r13d              ; deepstack index
         xor     r14d, r14d
         lea     rbx, [vs_layer]
 .layer:
         call    qw_layer
+        cmp     r13d, [vs_deep_n]
+        jae     .no_deep
+        imul    eax, r13d, VD_size
+        lea     rbp, [vs_deep]
+        add     rbp, rax
+        cmp     [rbp+VD.layer], r14d
+        jne     .no_deep
+        mov     rsi, [r15+VF.x]
+        call    qw_merge
+        mov     eax, [vs_mpad]
+        shl     eax, 2
+        mov     [vj_stride], rax
+        mov     rdi, [r15+QV.m]
+        mov     rsi, rdi
+        mov     rdx, [rbp+VD.norm]
+        mov     rcx, [rbp+VD.normb]
+        imul    r8d, dword [vs_d], 4
+        mov     r9d, [r15+QV.units]
+        call    vis_norm
+        mov     rdi, [rbp+VD.fc1]
+        mov     rsi, [rbp+VD.fc2]
+        mov     rdx, [rbp+VD.fc1b]
+        mov     rcx, [rbp+VD.fc2b]
+        lea     r8d, [r13+1]
+        mov     r9d, [rbp+VD.hid]
+        call    qw_project
+        inc     r13d
+.no_deep:
         add     rbx, VL_size
         inc     r14d
         cmp     r14d, [vs_layers]
@@ -1318,6 +1730,7 @@ qw_encode:
         mov     rdx, [vs_mm0b]
         mov     rcx, [vs_mm1b]
         xor     r8d, r8d
+        mov     r9d, [vs_hidden]
         call    qw_project
 
         xor     ebx, ebx
@@ -1349,6 +1762,20 @@ qw_encode:
 qw_model:
         SAVE    rbx, r12
         mov     r12d, edi
+        ; check deepstack layer count matches the projector
+        xor     ebx, ebx
+        LSTR    rdi, esi, ".n_deepstack_layers"
+        call    kv_arch
+        test    rax, rax
+        jz      .deep_checked
+        mov     rdi, rax
+        call    kv_int
+        mov     ebx, eax
+.deep_checked:
+        cmp     ebx, [vs_deep_n]
+        jne     vis_model.other
+        cmp     ebx, [hp_layers]
+        ja      vis_bad
         LSTR    rdi, esi, ".rope.dimension_sections"
         call    kv_arch
         test    rax, rax
@@ -1374,6 +1801,80 @@ qw_model:
         mov     [vs_mrope], r12d
 .none:
         RESTORE rbx, r12
+        ret
+
+; Plan hooks for Qwen3-VL deepstack: fill B_P before layer 0, add one slice to B_X after each early layer
+vis_plan_deep_begin:
+        mov     eax, [hp_embd]
+        add     eax, 15
+        and     eax, -16
+        mov     [vs_dslice], eax
+        imul    eax, [vs_deep_n]
+        lea     rdi, [vis_deep_load]
+        mov     esi, REF(B_P, 0)
+        xor     edx, edx
+        mov     ecx, eax
+        xor     r8d, r8d
+        xor     r9d, r9d
+        jmp     col_op
+
+vis_plan_deep:                          ; r14d = layer (< vs_deep_n)
+        mov     edx, r14d
+        imul    edx, [vs_dslice]
+        or      edx, REF(B_P, 0)
+        mov     esi, REF(B_X, 0)
+        mov     ecx, [hp_embd]
+        jmp     e_add
+
+; col_op: copies deepstack slices 1 .. vs_deep_n of picture token ebx into B_P, or zeros for text
+vis_deep_load:
+        AT      r12, to
+        mov     rax, [d_tokens]
+        mov     esi, [rax+rbx*4]
+        cmp     esi, IMG_BASE
+        jb      .zero
+        mov     eax, esi
+        sub     eax, IMG_BASE
+        shr     eax, 16                 ; picture serial
+        movzx   esi, si                 ; vector index
+        lea     rdi, [vs_pics]
+        mov     ecx, VI_MOST
+.look:
+        cmp     [rdi+VI.serial], eax
+        jne     .other
+        cmp     qword [rdi+VI.vec], 0
+        je      .other
+        cmp     esi, [rdi+VI.n]
+        jae     .zero
+        imul    esi, [vs_width]
+        add     esi, [vs_out]           ; slice 1 begins behind the main vector
+        mov     r8, [rdi+VI.vec]
+        lea     rsi, [r8+rsi*4]
+        mov     r9, r12
+        mov     r10d, [vs_deep_n]
+.slice:
+        mov     rdi, r9
+        mov     ecx, [vs_out]
+        rep     movsd
+        mov     ecx, [vs_dslice]
+        sub     ecx, [vs_out]
+        xor     eax, eax
+        rep     stosd
+        mov     eax, [vs_dslice]
+        lea     r9, [r9+rax*4]
+        dec     r10d
+        jnz     .slice
+        ret
+.other:
+        add     rdi, VI_size
+        dec     ecx
+        jnz     .look
+.zero:
+        mov     rdi, r12
+        mov     ecx, [vs_dslice]
+        imul    ecx, [vs_deep_n]
+        xor     eax, eax
+        rep     stosd
         ret
 
 ; The cosines and sines of the token at cache position esi: rdi = RC, rdx = where.  What rope_row does,
