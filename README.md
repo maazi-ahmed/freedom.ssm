@@ -102,7 +102,7 @@ The thoughts of models that think are in `reasoning_content`, apart from the ans
 
 ## What it runs
 
-**Models:** GGUF files of 174 architectures, among them Llama 2 to 4, Mistral, Qwen 2 to 4, Gemma 1 to 4 and 3n, Phi 2 to 4, DeepSeek V2 to V3.2, GLM 4 and 5, Granite 3 and 4, SmolLM, LFM 2 and 3, Kimi Linear, Raon 1, Ling 3, ZAYA1, Command R, OLMo, Falcon, Mamba, Jamba, RWKV 6 and 7, Nemotron, Hunyuan, MiniMax M2, Step 3.5, Grok, Inkling 2, NemoChonk, gpt-oss, Chameleon and the ternary Bonsai models. For embeddings and for judging documents: BERT and its relatives (BGE, E5, GTE, Nomic, Jina, ModernBERT, EuroBERT, NeoBERT), EmbeddingGemma, Qwen 3 Embedding and Reranker, LFM 2.5 Embedding. T5 and FLAN-T5 read a question with one half of the model and write the reply with the other; the reading half alone (`t5encoder`) makes vectors, and every token sees the whole text there, as T5 was trained (the embedding tool of llama.cpp lets it look backwards only: `--attention causal`). Dream, LLaDA and RND1 do not write from left to right, they fill in a whole text step by step: `freedom run MODEL -p TEXT -c 512`, with the `--diffusion-...` options of llama.cpp (not on the server yet). The [whole list](#architectures) is below. A model of another kind is refused with a message that says what is missing. Pictures are read by Gemma 3 so far: `freedom run MODEL --mmproj PROJECTOR.gguf --image photo.jpg -p TEXT` (PNG, JPEG and BMP; the encoder runs on the processor), and in the chat window `/image photo.jpg` sends one with the next message. `freedom serve MODEL --mmproj PROJECTOR.gguf` takes pictures as `data:` URLs in chat requests (OpenAI, Responses and Anthropic forms), and from http(s) addresses only with `--image-urls`; it then answers one request at a time. No other picture models yet, no sound.
+**Models:** GGUF files of 174 architectures, among them Llama 2 to 4, Mistral, Qwen 2 to 4, Gemma 1 to 4 and 3n, Phi 2 to 4, DeepSeek V2 to V3.2, GLM 4 and 5, Granite 3 and 4, SmolLM, LFM 2 and 3, Kimi Linear, Raon 1, Ling 3, ZAYA1, Command R, OLMo, Falcon, Mamba, Jamba, RWKV 6 and 7, Nemotron, Hunyuan, MiniMax M2, Step 3.5, Grok, Inkling 2, NemoChonk, gpt-oss, Chameleon and the ternary Bonsai models. For embeddings and for judging documents: BERT and its relatives (BGE, E5, GTE, Nomic, Jina, ModernBERT, EuroBERT, NeoBERT), EmbeddingGemma, Qwen 3 Embedding and Reranker, LFM 2.5 Embedding. T5 and FLAN-T5 read a question with one half of the model and write the reply with the other; the reading half alone (`t5encoder`) makes vectors, and every token sees the whole text there, as T5 was trained (the embedding tool of llama.cpp lets it look backwards only: `--attention causal`). Dream, LLaDA and RND1 do not write from left to right, they fill in a whole text step by step: `freedom run MODEL -p TEXT -c 512`, with the `--diffusion-...` options of llama.cpp (not on the server yet). The [whole list](#architectures) is below. A model of another kind is refused with a message that says what is missing. Pictures are read by Gemma 3, Qwen2-VL, Qwen2.5-VL, Qwen3-VL (and Qwen3-VL-MoE) and Qwen3.5: `freedom run MODEL --mmproj PROJECTOR.gguf --image photo.jpg -p TEXT` (PNG, JPEG and BMP; the encoder runs on the processor, the text layers on graphics processors too), and in the chat window `/image photo.jpg` sends one with the next message. `freedom serve MODEL --mmproj PROJECTOR.gguf` takes pictures as `data:` URLs in chat requests (OpenAI, Responses and Anthropic forms), and from http(s) addresses only with `--image-urls`; it then answers one request at a time. No other picture models yet, no sound.
 
 **Weights:** all types that llama.cpp has: Q2_K to Q6_K, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, IQ1_S to IQ4_XS, MXFP4 (gpt-oss), NVFP4, TQ1_0, TQ2_0, Q1_0, Q2_0, PTQ1_0, F8_E4M3, F16, BF16, F32, and PQ2_0, which only its makers have. Large models in several files (`...-00001-of-00003.gguf`) are read as they are.
 
@@ -210,6 +210,9 @@ The program for ARM64 is made from the same source: a tool translates it, instru
 | `gemma.asm`, `gemma3n.asm`, `qwen4.asm`, `deepseek.asm`, `large4.asm`, `hunyuan4.asm`, `kimi.asm`, `kimi3.asm`, `minimax.asm`, `inkling.asm`, `nemochonk.asm`, `hyper.asm`, `deepseek4.asm`, `deepseek41.asm`, `engram.asm`, `steer.asm`, `plamo2.asm`, `hrm.asm`, `chameleon.asm`, `graniteswitch.asm`, `metis.asm`, `zaya1.asm`, `variants.asm` | what only some families have |
 | `sparse.asm`, `turn.asm` | attention that chooses what it looks at; matrices that were turned before they were rounded |
 | `vulkan.asm`, `spirv.asm`, `shaders.asm`, `gpu.inc`, `offload.asm`, `devices.asm` | graphics processors: Vulkan, the programs for them and how they are made, which layers go there |
+| `net.asm`, `worker.asm` | several computers sharing the layers of one model |
+| `image.asm`, `jpeg.inc`, `bmp.inc`, `resize.inc`, `vision.asm`, `qwenvl.asm` | pictures: reading files, resizing, encoders and projectors (Gemma 3, Qwen-VL) |
+| `bench.asm`, `loadgen.asm` | measuring speed, alone and on the server under load |
 | `threads.asm`, `engine.asm` | the processor cores, the memory |
 | `sample.asm`, `probs.asm` | the choice of the next token, and how likely it was |
 | `chat.asm`, `request.asm` | conversations and requests |
@@ -242,15 +245,16 @@ python tests/server.py      downloads, the terminal, the server       (no intern
 python tests/program.py     options, Ctrl+C, damaged model files
 python tests/decimals.py    decimal numbers, compared with Python
 python tests/gpu.py         layers on graphics processors, compared with the processor
+python tests/workers.py     one model on several computers
 python tests/lint.py        a mistake that NASM does not find
 ```
 
-They need Python with numpy, and make their own small models. The others compare with llama.cpp and need its libraries; how to use them is written at their beginning: `archs.py` (all architectures), `weights.py` (all types of weights), `ref_embed.c` (vectors), `tokens.py`, `templates.py`, `replies.py` (thoughts and tool calls, with the chat templates of real models), `grammars.py`, `sampling.py`, `diffuse.py` (models that fill in blanks), `accuracy.py` and `speed.py` (real models), `kernel_check.c` (every inner loop against plain C). `trace.py` shows the first step that differs, for whoever adds an architecture.
+They need Python with numpy, and make their own small models. The others compare with llama.cpp and need its libraries; how to use them is written at their beginning: `archs.py` (all architectures), `weights.py` (all types of weights), `vision.py` (pictures), `ref_embed.c` (vectors), `tokens.py`, `templates.py`, `replies.py` (thoughts and tool calls, with the chat templates of real models), `grammars.py`, `sampling.py`, `diffuse.py` (models that fill in blanks), `accuracy.py` and `speed.py` (real models), `kernel_check.c` (every inner loop against plain C). `trace.py` shows the first step that differs, for whoever adds an architecture.
 
 ## What is missing
 
 - Inner loops made for ARM processors. The program for them works, but it could be faster.
-- Graphics processors on macOS; pictures for more than Gemma 3; sound.
+- Graphics processors on macOS; other picture models besides Gemma 3 and Qwen-VL; sound.
 
 ## Architectures
 
