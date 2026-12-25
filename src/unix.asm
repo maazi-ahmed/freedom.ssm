@@ -743,16 +743,6 @@ plat_gone:                              ; rdi = socket -> eax = 1: the other sid
         RESTORE rbx
         ret
 
-plat_send_now:                          ; rdi = socket, rsi = data, edx = bytes -> eax = bytes sent without waiting, 0 = none
-        mov     r10d, SEND_QUIET | SEND_NOW
-        xor     r8d, r8d
-        xor     r9d, r9d
-        SYS     sendto
-        test    rax, rax
-        mov     ecx, 0
-        cmovle  eax, ecx
-        ret
-
 plat_no_more:                           ; rdi = socket: nothing more will be sent
         mov     esi, 1
         SYS     shutdown

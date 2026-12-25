@@ -89,6 +89,7 @@ mbss_begin:
         IMPORT  recvfrom, "_recvfrom", LONG
         IMPORT  sendto, "_sendto", LONG
         IMPORT  poll, "_poll", INT
+        IMPORT  fcntl, "_fcntl", INT
         IMPORT  shutdown, "_shutdown", INT
         IMPORT  pipe, "_pipe", INT
         IMPORT  spawn, "_posix_spawnp", INT

@@ -1167,6 +1167,16 @@ accept_one:                             ; edi = socket that listens -> eax = a c
         SYS     accept4
         ret
 
+plat_send_now:                          ; rdi = socket, rsi = data, edx = bytes -> eax = bytes sent without waiting, 0 = none
+        mov     r10d, SEND_QUIET | SEND_NOW
+        xor     r8d, r8d
+        xor     r9d, r9d
+        SYS     sendto
+        test    rax, rax
+        mov     ecx, 0
+        cmovle  eax, ecx
+        ret
+
 new_pipe:                               ; rdi = place for two dwords: the end to read, the end to write -> SF set: there is none
         mov     esi, O_CLOEXEC
         SYS     pipe2

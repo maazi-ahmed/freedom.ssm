@@ -37,7 +37,6 @@ SOCK_REUSE      equ 4                   ;   the port is free as soon as the prog
 SOCK_RECV_TIME  equ 0x1006
 SOCK_SEND_TIME  equ 0x1005
 SEND_QUIET      equ 0                   ; (the signal for a side that is gone is passed over)
-SEND_NOW        equ 0x80                ; do not wait when the buffer is full
 
 SIG_DISK        equ 10                  ; a file that is used as memory cannot be read
 CRASH_PLACE     equ 24                  ; where the address is that was wrong
@@ -390,6 +389,44 @@ accept_one:                             ; edi = socket that listens -> eax = a c
         xor     esi, esi
         xor     edx, edx
         SYS     accept
+        ret
+
+plat_send_now:                          ; rdi = socket, rsi = data, edx = bytes -> eax = bytes sent without waiting, 0 = none
+        SAVE    rbx, r12, r13, r14      ; (macOS ignores MSG_DONTWAIT on TCP sends, so O_NONBLOCK is set around the call)
+        mov     ebx, edi
+        mov     r12, rsi
+        mov     r13d, edx
+        mov     esi, 3                  ; F_GETFL
+        xor     edx, edx
+        SYS     fcntl
+        test    eax, eax
+        js      .none
+        mov     r14d, eax
+        mov     edi, ebx
+        mov     esi, 4                  ; F_SETFL
+        mov     edx, r14d
+        or      edx, 4                  ; O_NONBLOCK
+        SYS     fcntl
+        mov     edi, ebx
+        mov     rsi, r12
+        mov     edx, r13d
+        xor     r10d, r10d
+        xor     r8d, r8d
+        xor     r9d, r9d
+        SYS     sendto
+        mov     r12, rax
+        mov     edi, ebx
+        mov     esi, 4                  ; F_SETFL
+        mov     edx, r14d
+        SYS     fcntl
+        xor     eax, eax
+        test    r12, r12
+        cmovg   eax, r12d
+        jmp     .ret
+.none:
+        xor     eax, eax
+.ret:
+        RESTORE rbx, r12, r13, r14
         ret
 
 new_pipe:                               ; rdi = place for two dwords: the end to read, the end to write -> SF set: there is none
