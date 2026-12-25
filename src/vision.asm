@@ -8,19 +8,23 @@
 ; has, IMG_BASE | picture << 16 | vector.  Two different pictures never get
 ; the same numbers, so the cache is never taken for the wrong one.
 ;
-; So far: Gemma 3 (SigLIP).  The encoder runs on the processor, in floats;
-; its matrices, the products of attention included, go through the job of
-; mul.asm with a scratch memory of their own.
+; Encoders: Gemma 3 (SigLIP) here, Qwen2-VL and Qwen2.5-VL in qwenvl.asm.
+; They run on the processor, in floats; their matrices, the products of
+; attention included, go through the job of mul.asm with a scratch memory
+; of their own.
 ;
 ; The file comes from strangers: every name, shape and count is checked
 ; before anything is taken or read.
 ; ======================================================================
 
 IMG_BASE        equ 0x40000000
+VK_GEMMA3       equ 0                   ; kinds of encoders
+VK_QWEN2        equ 1                   ; qwen2vl_merger
+VK_QWEN25       equ 2                   ; qwen2.5vl_merger
 VI_MOST         equ 64                  ; pictures that are kept
 VIS_ARGS        equ 16                  ; --image options
 VIS_LAYERS      equ 64
-VIS_TNS         equ VIS_LAYERS * 6 + 8
+VIS_TNS         equ VIS_LAYERS * 8 + 16
 VIS_SIDE        equ 2048
 VIS_CHUNK       equ 64                  ; queries whose scores are made at once
 VIS_SCR         equ 1 << 17             ; bytes of scratch for each thread
@@ -43,6 +47,8 @@ struc VL                                ; a layer of the encoder
   .n1b          resq 1
   .n2           resq 1
   .n2b          resq 1
+  .gate         resq 1                  ; of a network with a gate, else 0
+  .gateb        resq 1
 endstruc
 
 struc VI                                ; a picture that was encoded
@@ -51,6 +57,8 @@ struc VI                                ; a picture that was encoded
   .n            resd 1
   .serial       resd 1
   .used         resq 1                  ; when it was asked for last
+  .nx           resd 1                  ; vectors to a row, rows
+  .ny           resd 1
 endstruc
 
 section .bss
@@ -74,6 +82,11 @@ vs_grid         resd 1                  ; patches to a side
 vs_merge        resd 1
 vs_tokens       resd 1                  ; vectors of a picture
 vs_out          resd 1                  ; their width, the text model's
+vs_width        resd 1                  ; floats that are kept for a vector (more with features for later layers)
+vs_beg_at       resq 1                  ; the marks around a picture, and their bytes
+vs_beg_n        resd 1
+vs_end_n        resd 1
+vs_end_at       resq 1
 vs_pp           resd 1                  ; floats of a patch, rounded up to 16
 vs_eps          resd 1
 vs_mean         resd 3
@@ -122,10 +135,15 @@ VIS_MARK        equ $ - vs_mark
 vs_begin:       db "<start_of_image>"
 vs_end:         db "<end_of_image>"
 VIS_END         equ $ - vs_end
+vq_beg:         db "<|vision_start|>"
+VQ_BEG          equ $ - vq_beg
+vq_end:         db "<|vision_end|>"
+VQ_END          equ $ - vq_end
 vs_data:        db "data:"
 vs_base64:      db ";base64"
 vs_http:        db "http://"
 vs_https:       db "https://"
+vs_thin:        db "the picture is too long and thin for this model", 0
 vs_suffix_q:    db "attn_q", 0
 vs_suffix_k:    db "attn_k", 0
 vs_suffix_v:    db "attn_v", 0
@@ -159,7 +177,7 @@ vis_key:                                ; rdi, esi = key -> rax = its value
 vis_bad:
         DIE     "the file of --mmproj lacks something or is not what it says"
 vis_other:
-        DIE     "this kind of --mmproj file is not supported yet (only Gemma 3)"
+        DIE     "this kind of --mmproj file is not supported yet (Gemma 3, Qwen2-VL and Qwen2.5-VL are)"
 
 vis_three:                              ; rdi, esi = key, rdx = three floats
         SAVE    rbx
@@ -363,6 +381,8 @@ vis_matrix:
 vis_begin:
         cmp     qword [opt_mmproj], 0
         je      .none
+        cmp     qword [opt_workers], 0  ; a worker is sent tokens only, and knows no pictures
+        jne     .no_workers
         SAVE    rbx, rbp, r12, r13, r14, r15
         mov     edi, VIS_ROW
         call    plat_alloc
@@ -378,9 +398,46 @@ vis_begin:
         call    kv_text
         mov     rdi, rax
         mov     esi, edx
+        mov     r12, rax
+        mov     r13d, edx
         LSTR    rdx, ecx, "gemma3"
         call    str_eq
+        je      .gemma
+        mov     ebx, VK_QWEN25
+        mov     rdi, r12
+        mov     esi, r13d
+        LSTR    rdx, ecx, "qwen2.5vl_merger"
+        call    str_eq
+        je      .qwen
+        mov     ebx, VK_QWEN2
+        mov     rdi, r12
+        mov     esi, r13d
+        LSTR    rdx, ecx, "qwen2vl_merger"
+        call    str_eq
         jne     vis_other
+.qwen:
+        mov     [vs_kind], ebx
+        lea     rax, [vq_beg]
+        mov     [vs_beg_at], rax
+        mov     dword [vs_beg_n], VQ_BEG
+        lea     rax, [vq_end]
+        mov     [vs_end_at], rax
+        mov     dword [vs_end_n], VQ_END
+        call    qw_begin
+        mov     eax, [vs_out]
+        mov     [vs_width], eax
+        RESTORE rbx, rbp, r12, r13, r14, r15
+        ret
+.no_workers:
+        DIE     "--mmproj does not go with --workers: the workers would not know the pictures"
+.gemma:
+        lea     rax, [vs_begin]
+        mov     [vs_beg_at], rax
+        mov     dword [vs_beg_n], vs_end - vs_begin
+        lea     rax, [vs_end]
+        mov     [vs_end_at], rax
+        mov     dword [vs_end_n], VIS_END
+        mov     dword [vs_square], 1
         LSTR    rdi, esi, "clip.use_gelu"
         call    vis_key
         test    eax, eax
@@ -595,6 +652,8 @@ vis_begin:
         mov     [vs_soft], rax
         call    vis_projection
         call    vis_detach
+        mov     eax, [vs_out]
+        mov     [vs_width], eax
         mov     dword [vs_on], 1
         RESTORE rbx, rbp, r12, r13, r14, r15
 .none:
@@ -691,11 +750,22 @@ vis_model:
         cmp     dword [vs_on], 0
         je      .none
         SAVE    rbx, r12
+        mov     dword [vs_mrope], 0
         mov     rdi, [arch_name]
         mov     esi, [arch_len]
+        cmp     dword [vs_kind], VK_GEMMA3
+        jne     .qwen
         LSTR    rdx, ecx, "gemma3"
         call    str_eq
         jne     .other
+        jmp     .fits
+.qwen:
+        LSTR    rdx, ecx, "qwen2vl"
+        call    str_eq
+        jne     .other
+        mov     edi, 1
+        call    qw_model
+.fits:
         mov     eax, [vs_out]
         cmp     eax, [hp_embd]
         jne     .other
@@ -988,6 +1058,14 @@ vis_attention:
         inc     ecx
         cmp     ecx, [vs_dh]
         jb      .key_float
+        xor     eax, eax
+.key_pad:
+        cmp     ecx, [vs_dhpad]
+        jae     .key_padded
+        mov     [rdi+rcx*4], eax
+        inc     ecx
+        jmp     .key_pad
+.key_padded:
         mov     ecx, [vs_dpad]
         lea     rsi, [rsi+rcx*4]
         mov     ecx, [vs_dhpad]
@@ -1526,6 +1604,8 @@ vis_picture:
         jnz     .wrong
         lea     rdi, [rsp+SHA_size+64]
         lea     rsi, [rsp+SHA_size+64+PIC_size]
+        cmp     dword [vs_kind], VK_GEMMA3
+        jne     .fit_qwen
         mov     eax, [vs_size]
         mov     [rsi+PIC.w], eax
         mov     [rsi+PIC.h], eax
@@ -1533,6 +1613,27 @@ vis_picture:
         mov     ecx, PAD_CEIL
         xor     r8d, r8d                ; black
         call    pic_fit
+        jmp     .fitted
+.fit_qwen:
+        mov     edi, [rdi+PIC.w]
+        mov     esi, [rsp+SHA_size+64+PIC.h]
+        call    qw_size
+        lea     rdi, [rsp+SHA_size+64]
+        lea     rsi, [rsp+SHA_size+64+PIC_size]
+        mov     [rsi+PIC.w], eax
+        mov     [rsi+PIC.h], edx
+        imul    eax, edx                ; (a very thin picture can ask for too many patches)
+        mov     ecx, [vs_patch]
+        imul    ecx, ecx
+        xor     edx, edx
+        div     ecx
+        cmp     eax, QW_PATCHES
+        ja      .thin
+        mov     edx, RS_BICUBIC
+        mov     ecx, PAD_NONE
+        xor     r8d, r8d
+        call    pic_fit
+.fitted:
         lea     rdi, [rsp+SHA_size+64]
         call    pic_free
         ; the place that was not asked for the longest
@@ -1552,21 +1653,47 @@ vis_picture:
         mov     qword [rbx+VI.vec], 0
         call    plat_free
 .room:
-        mov     edi, [vs_tokens]
-        imul    edi, [vs_out]
-        shl     rdi, 2
-        add     rdi, 64
+        ; its vectors: rows and columns of them
+        mov     eax, [vs_tokens]
+        mov     ecx, 1
+        cmp     dword [vs_kind], VK_GEMMA3
+        je      .counted_vectors
+        mov     ecx, [vs_patch]
+        add     ecx, ecx
+        mov     eax, [rsp+SHA_size+64+PIC_size+PIC.w]
+        xor     edx, edx
+        div     ecx
+        mov     esi, eax
+        mov     eax, [rsp+SHA_size+64+PIC_size+PIC.h]
+        xor     edx, edx
+        div     ecx
+        mov     ecx, eax
+        mov     eax, esi
+.counted_vectors:
+        mov     [rbx+VI.nx], eax
+        mov     [rbx+VI.ny], ecx
+        imul    eax, ecx
+        mov     [rbx+VI.n], eax
+        imul    eax, [vs_width]
+        lea     rdi, [rax*4+64]
         call    plat_alloc
         mov     r14, rax
         lea     rdi, [rsp+SHA_size+64+PIC_size]
         mov     rsi, rax
+        cmp     dword [vs_kind], VK_GEMMA3
+        jne     .encode_qwen
         call    vis_encode
+        jmp     .encoded
+.encode_qwen:
+        call    qw_encode
+.encoded:
         lea     rdi, [rsp+SHA_size+64+PIC_size]
         call    pic_free
+        mov     r15, rbx
         call    vis_dump
         ; as the model wants them: it multiplies what it looks up, and these are not looked up
-        mov     eax, [vs_tokens]
-        imul    eax, [vs_out]
+        mov     eax, [rbx+VI.n]
+        imul    eax, [vs_width]
         movss   xmm1, [vs_text_scale]
         shufps  xmm1, xmm1, 0
         xor     ecx, ecx
@@ -1582,8 +1709,6 @@ vis_picture:
         mov     ecx, 32
         rep     movsb
         mov     [rbx+VI.vec], r14
-        mov     eax, [vs_tokens]
-        mov     [rbx+VI.n], eax
         mov     eax, [vs_serial]
         inc     eax
         cmp     eax, 0x3FFF
@@ -1594,12 +1719,19 @@ vis_picture:
 .numbered:
         mov     [vs_serial], eax
         mov     [rbx+VI.serial], eax
+        mov     ecx, [rbx+VI.ny]        ; where its rows end, for the positions of the text model
+        shl     ecx, 16
+        or      ecx, [rbx+VI.nx]
+        lea     rdx, [vs_dims]
+        mov     [rdx+rax*4], ecx
 .known:
         inc     qword [vs_clock]
         mov     rax, [vs_clock]
         mov     [rbx+VI.used], rax
         mov     rax, rbx
         jmp     .done
+.thin:
+        lea     rax, [vs_thin]
 .wrong:
         mov     rdx, rax
         xor     eax, eax
@@ -1660,17 +1792,17 @@ vis_dump:
         je      .cannot
         mov     rbx, rax
         mov     rdi, rax
-        lea     rsi, [vs_tokens]
+        lea     rsi, [r15+VI.n]
         mov     edx, 4
         call    plat_write_file
         mov     rdi, rbx
-        lea     rsi, [vs_out]
+        lea     rsi, [vs_width]
         mov     edx, 4
         call    plat_write_file
         mov     rdi, rbx
         mov     rsi, r14
-        mov     edx, [vs_tokens]
-        imul    edx, [vs_out]
+        mov     edx, [r15+VI.n]
+        imul    edx, [vs_width]
         shl     rdx, 2
         call    plat_write_file
         mov     rdi, rbx
@@ -1697,7 +1829,7 @@ vis_row:
         je      .other
         cmp     esi, [rdi+VI.n]
         jae     .gone
-        imul    esi, [vs_out]
+        imul    esi, [vs_width]
         mov     rax, [rdi+VI.vec]
         lea     rsi, [rax+rsi*4]
         mov     rdi, rdx
@@ -2354,8 +2486,8 @@ vis_turn:
         mov     edx, r14d
         call    turn_add_text
 .begin:
-        lea     rdi, [vs_begin]
-        mov     esi, vs_end - vs_begin
+        mov     rdi, [vs_beg_at]
+        mov     esi, [vs_beg_n]
         mov     edx, 1 | 2
         call    turn_add_text
         lea     rax, [vq]
@@ -2378,8 +2510,8 @@ vis_turn:
         inc     eax
         dec     ecx
         jnz     .place
-        lea     rdi, [vs_end]
-        mov     esi, VIS_END
+        mov     rdi, [vs_end_at]
+        mov     esi, [vs_end_n]
         mov     edx, 1 | 2
         call    turn_add_text
         lea     eax, [rbp+VIS_MARK]

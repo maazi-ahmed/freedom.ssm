@@ -1345,6 +1345,8 @@ cache_can_move:                         ; -> eax = 1
         xor     eax, eax
         cmp     qword [state_total], 0
         jne     .ret
+        cmp     dword [vs_mrope], 0     ; positions that are counted over pictures cannot be moved
+        jne     .ret
         cmp     dword [peers_n], 0      ; a worker's part of the cache cannot be moved from here
         jne     .ret
         cmp     dword [rc_whole], 0

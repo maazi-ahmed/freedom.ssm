@@ -76,21 +76,37 @@ int main(int argc, char **argv) {
     out = fopen(argv[7], "wb"); if (!out) return 1;
     struct llama_batch batch = llama_batch_init(1024, 0, 1);
     struct llama_batch vectors = llama_batch_init(1024, width, 1);
+    const mtmd_image_tokens *img_toks = mtmd_input_chunk_get_tokens_image(image);
+    bool use_mrope = mtmd_decode_use_mrope(vision);
+    bool non_causal = mtmd_decode_use_non_causal(vision, image);
+    static llama_pos pos4[4 * 4096];
     int pos = 0;
     for (int part = 0; part < 3; part++) {
         int n = part == 0 ? nb : part == 1 ? n_image : na;
         struct llama_batch *b = part == 1 ? &vectors : &batch;
         if (!n) continue;
         b->n_tokens = n;
-        for (int i = 0; i < n; i++) {
-            if (part != 1) b->token[i] = part == 0 ? before[i] : after[i];
-            b->pos[i] = pos + i; b->n_seq_id[i] = 1; b->seq_id[i][0] = 0; b->logits[i] = 1;
+        if (part == 1 && use_mrope) {
+            b->pos = pos4;
+            for (int i = 0; i < n; i++) {
+                struct mtmd_decoder_pos dp = mtmd_image_tokens_get_decoder_pos(img_toks, pos, i);
+                pos4[i]         = dp.t;
+                pos4[i + n]     = dp.y;
+                pos4[i + n * 2] = dp.x;
+                pos4[i + n * 3] = dp.z;
+                b->n_seq_id[i] = 1; b->seq_id[i][0] = 0; b->logits[i] = 1;
+            }
+        } else {
+            for (int i = 0; i < n; i++) {
+                if (part != 1) b->token[i] = part == 0 ? before[i] : after[i];
+                b->pos[i] = pos + i; b->n_seq_id[i] = 1; b->seq_id[i][0] = 0; b->logits[i] = 1;
+            }
         }
         if (part == 1) memcpy(b->embd, embd, (size_t)n * width * 4);
-        llama_set_causal_attn(ctx, part != 1);
+        llama_set_causal_attn(ctx, !(part == 1 && non_causal));
         if (llama_decode(ctx, *b)) { fprintf(stderr, "cannot read the tokens\n"); return 1; }
         scores(ctx, n, vocab, out);
-        pos += n;
+        pos += part == 1 ? (int)mtmd_input_chunk_get_n_pos(image) : n;
     }
     fclose(out);
     return 0;

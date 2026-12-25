@@ -206,7 +206,7 @@ job_attention:                          ; one chunk per token and head
         lea     r13d, [rcx+1]
         cmp     dword [rc_both], BOTH_NONE
         jne     .both
-        cmp     dword [vs_on], 0
+        cmp     dword [vs_square], 0
         je      .window
         ; a token of a picture sees the whole picture: those that follow, too
         mov     rdi, [d_tokens]

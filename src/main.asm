@@ -123,6 +123,7 @@
         SOURCE  "loadgen.asm"
         SOURCE  "image.asm"
         SOURCE  "vision.asm"
+        SOURCE  "qwenvl.asm"
 
 TOKENS_MAX      equ CTX_MAX
 
@@ -207,7 +208,7 @@ eval_tokens:
         cmova   esi, ebx
         sub     ebx, esi
         jz      .uncut
-        cmp     dword [vs_on], 0
+        cmp     dword [vs_square], 0
         je      .uncut
         mov     rdi, r12
         call    vis_cut                 ; a picture is read in one batch

@@ -800,6 +800,8 @@ shift_cut:
         mov     r13d, esi
         cmp     dword [opt_shift], 0
         je      .full
+        cmp     dword [vs_on], 0        ; pictures cannot be cut in two
+        jne     .full
         mov     ebx, [opt_keep]
         test    ebx, ebx
         js      .full                   ; -1: all are kept

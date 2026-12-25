@@ -9,7 +9,7 @@ Both sides use the GELU of llama.cpp's table, and llama.cpp no flash attention, 
 The table knows numbers of 16 bits only: now and then one falls to the other side of a step, more often
 the larger the encoder, and the scores after a picture are allowed five times what its vectors are.
 """
-import argparse, importlib.util, os, random, struct, subprocess, sys, types, zlib
+import argparse, importlib.util, math, os, random, struct, subprocess, sys, types, zlib
 from array import array
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -85,12 +85,88 @@ def gemma3(path, rng, text_width, v):
     archs.write_gguf(path, meta, w.list)
 
 
+def qwen(path, rng, text_width, v):
+    """A Qwen2-VL or Qwen2.5-VL encoder: v = width, heads, ff, layers, patch; pattern = with windows (2.5)"""
+    d, ff, patch, new = v['width'], v['ff'], v['patch'], 'pattern' in v
+    w = Weights(rng, v.get('kind', F32))
+    for name in ('v.patch_embd.weight', 'v.patch_embd.weight.1'):
+        w.add(name, [patch, patch, 3, d], 0.03)
+
+    def linear(name, a, b, spread):
+        w.add(name + '.weight', [a, b], spread)
+        w.add(name + '.bias', [b])
+
+    def norm(name):
+        w.add(name + '.weight', [d], 0.1, 1.0)
+        if not new: w.add(name + '.bias', [d])
+
+    if v.get('pre'): norm('v.pre_ln')
+    for i in range(v['layers']):
+        p = f'v.blk.{i}.'
+        norm(p + 'ln1')
+        norm(p + 'ln2')
+        if v.get('joined'):
+            linear(p + 'attn_qkv', d, 3 * d, 0.15)
+        else:
+            for n in ('attn_q', 'attn_k', 'attn_v'): linear(p + n, d, d, 0.15)
+        linear(p + 'attn_out', d, d, 0.15)
+        up, down = ('ffn_down', 'ffn_up') if v.get('swapped') else ('ffn_up', 'ffn_down')
+        linear(p + up, d, ff, 0.1)
+        linear(p + down, ff, d, 0.1)
+        if new: linear(p + 'ffn_gate', d, ff, 0.1)
+    norm('v.post_ln')
+    linear('mm.0', 4 * d, v['hidden'], 0.05)
+    linear('mm.2', v['hidden'], text_width, 0.03)
+    meta = {'general.architecture': 'clip', 'clip.has_vision_encoder': True,
+            'clip.projector_type': 'qwen2.5vl_merger' if new else 'qwen2vl_merger',
+            'clip.vision.image_size': 560, 'clip.vision.patch_size': patch,
+            'clip.vision.embedding_length': d, 'clip.vision.feed_forward_length': ff,
+            'clip.vision.block_count': v['layers'], 'clip.vision.attention.head_count': v['heads'],
+            'clip.vision.attention.layer_norm_epsilon': 1e-6, 'clip.vision.projection_dim': text_width,
+            'clip.vision.image_mean': [0.48145466, 0.4578275, 0.40821073],
+            'clip.vision.image_std': [0.26862954, 0.26130258, 0.27577711]}
+    if new:
+        meta['clip.use_silu'] = True
+        meta['clip.vision.n_wa_pattern'] = v['pattern']
+    elif v.get('gelu'):
+        meta['clip.use_gelu'] = True
+    for key in ('image_min_pixels', 'image_max_pixels'):
+        if key in v: meta['clip.vision.' + key] = v[key]
+    archs.write_gguf(path, meta, w.list)
+
+
+def vectors(family, v, w, h):
+    """how many a picture of w x h gets"""
+    if family == 'gemma3': return (v['side'] // v['patch'] // v['merge']) ** 2
+    f = 2 * v['patch']
+    low, high = v.get('image_min_pixels', 8 * f * f), v.get('image_max_pixels', 4096 * f * f)
+    high = min(high, 2116 * f * f)
+    low = min(low, high)
+    wb, hb = max(f, round(w / f) * f), max(f, round(h / f) * f)
+    if wb * hb > high:
+        beta = math.sqrt(w * h / high)
+        wb, hb = max(f, math.floor(w / beta / f) * f), max(f, math.floor(h / beta / f) * f)
+    elif wb * hb < low:
+        beta = math.sqrt(low / (w * h))
+        wb, hb = math.ceil(w * beta / f) * f, math.ceil(h * beta / f) * f
+    return (wb // f) * (hb // f)
+
+
 # projector, sizes of the picture
 CASES = [
     ('gemma3', dict(width=32, heads=2, ff=64, layers=1, patch=14, side=56, merge=2), (56, 56)),
     ('gemma3', dict(width=48, heads=4, ff=100, layers=3, patch=14, side=112, merge=2, bias=True), (200, 90)),
     ('gemma3', dict(width=64, heads=4, ff=128, layers=2, patch=16, side=128, merge=4, kind=F16), (37, 301)),
     ('gemma3', dict(width=128, heads=2, ff=256, layers=2, patch=8, side=96, merge=1, kind=F16, bias=True), (128, 72)),
+    ('qwen2', dict(width=32, heads=2, ff=64, hidden=64, layers=1, patch=14), (112, 56)),
+    ('qwen2', dict(width=64, heads=4, ff=128, hidden=96, layers=3, patch=14, pre=True), (90, 201)),
+    ('qwen2', dict(width=48, heads=4, ff=96, hidden=64, layers=2, patch=14, kind=F16, gelu=True, swapped=True), (30, 40)),
+    ('qwen25', dict(width=32, heads=2, ff=64, hidden=64, layers=2, patch=14, pattern=2), (112, 112)),
+    ('qwen25', dict(width=64, heads=4, ff=100, hidden=96, layers=4, patch=14, pattern=2), (300, 170)),
+    ('qwen25', dict(width=48, heads=2, ff=96, hidden=64, layers=3, patch=14, pattern=8, kind=F16,
+                    image_max_pixels=40 * 28 * 28), (333, 500)),
+    ('qwen25', dict(width=32, heads=4, ff=64, hidden=32, layers=2, patch=16, pattern=2,
+                    image_min_pixels=60 * 32 * 32), (64, 45)),
 ]
 
 
@@ -132,14 +208,15 @@ def main():
         if a.only and str(k) not in a.only: continue
         rng = random.Random(10 + k)
         p = lambda name: os.path.abspath(os.path.join(a.work, f'{k}-{name}'))
-        label = f'{k} {family} width {v["width"]} side {v["side"]} merge {v["merge"]}'
-        archs.make(types.SimpleNamespace(tiny=a.tiny), family, '', p('text.gguf'))
-        width = archs.meta(family, False)['embedding_length']
-        gemma3(p('mmproj.gguf'), rng, width, v)
+        text, first = ('gemma3', 0x40010000) if family == 'gemma3' else ('qwen2vl', 0x40010000)
+        label = f'{k} {family} width {v["width"]} layers {v["layers"]} picture {w}x{h}'
+        archs.make(types.SimpleNamespace(tiny=a.tiny), text, '' if text == 'gemma3' else '-output.bias', p('text.gguf'))
+        width = archs.meta(text, False)['embedding_length']
+        (gemma3 if family == 'gemma3' else qwen)(p('mmproj.gguf'), rng, width, v)
         png(p('picture.png'), w, h, rng)
-        tokens = (v['side'] // v['patch'] // v['merge']) ** 2
+        tokens = vectors(family, v, w, h)
         for name, ids in (('before', before), ('after', after),
-                          ('ids', before + [0x40010000 + i for i in range(tokens)] + after)):
+                          ('ids', before + [first + i for i in range(tokens)] + after)):
             open(p(name + '.txt'), 'w').write(' '.join(map(str, ids)))
         try:
             run([a.ref, p('text.gguf'), p('mmproj.gguf'), p('picture.png'), p('before.txt'), p('after.txt'),
@@ -152,7 +229,7 @@ def main():
         except RuntimeError as e:
             ok1, ok2, said1, said2 = False, False, str(e), ''
         wrong += not (ok1 and ok2)
-        print(f'{label:52} {"ok " if ok1 and ok2 else "FAIL"} {said1}; {said2}', flush=True)
+        print(f'{label:52} {tokens:4} vectors {"ok " if ok1 and ok2 else "FAIL"} {said1}; {said2}', flush=True)
     print(f'{wrong} wrong')
     sys.exit(bool(wrong))
 

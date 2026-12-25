@@ -883,7 +883,13 @@ rope_prepare:                           ; cosines and sines for the tokens of th
         mov     esi, [d_pos]
         add     esi, r12d
         mov     rdx, r13
+        cmp     dword [vs_mrope], 0
+        jne     .three
         call    rope_row
+        jmp     .turned
+.three:                                 ; positions with three numbers, when there are pictures
+        call    vis_rope_row
+.turned:
         add     r13, [r15+RC.stride]
         inc     r12d
         cmp     r12d, [d_n]
